@@ -1,0 +1,23 @@
+# flock-factory-tools
+
+Tools that run the Flock software factory: runtime CLI, Open Review Format tool, project init and doctor, Claude Code integration, diff viewer and eval runner.
+
+They run factories defined with [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) v0.2.0 + [Open Factory Profile](https://github.com/flock-community/open-factory-profile) 0.1, and record reviews in [Open Review Format](https://github.com/flock-community/open-review-format) 0.1. The factory itself lives in [flock-factory](https://github.com/flock-community/flock-factory).
+
+Status: **design only**. Read [DESIGN.md](DESIGN.md); implementation follows its milestones M1–M7.
+
+```text
+factory orf …        append, fold, check and export review logs
+factory validate     check a factory tree against the specs
+factory run …        the controller: start, next, done, choose, answer, status
+factory sync         put agents, skills and hooks where Claude Code finds them
+factory hook …       entry points for Claude Code hooks
+factory doctor       is this repo factory-ready?
+factory init         write the files a repo needs, once
+factory view         graded diff of a run
+factory eval         compare two factory versions on a benchmark suite
+```
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).
