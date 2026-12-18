@@ -846,6 +846,43 @@ fn an_interrupted_worker_stops_drive_and_resume_goes_on_in_the_same_round() {
 }
 
 #[test]
+fn resume_puts_the_branch_back_at_the_recorded_head() {
+    let env = Env::new("resume-head");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [{ "write": { "half.txt": "half\n" }, "exit": 143 }, done("tickets written")],
+    }));
+    let run = env.start(&[]);
+    let drove = env.drive("drive", &run, &[]);
+    assert_eq!(drove.code, 3, "{}\n{}", drove.stdout, drove.stderr);
+    let recorded = env.state(&run)["head"].as_str().unwrap().to_string();
+    // What a dead worker could have left: a commit of its own on the run's branch.
+    let worktree = env.run_dir(&run).join("worktree");
+    env.git_in(&worktree, &["add", "-A"]);
+    env.git_in(&worktree, &["commit", "-q", "-m", "left behind"]);
+    let branch = format!("factory/{run}");
+    assert_ne!(env.git(&["rev-parse", &branch]).trim(), recorded);
+
+    let resumed = env.spawn("resume", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    assert_eq!(env.git(&["rev-parse", &branch]).trim(), recorded);
+    assert!(!worktree.join("half.txt").exists());
+    let log = env.git(&["log", "--format=%s", &branch]);
+    assert!(!log.contains("left behind"), "{log}");
+    // Put back before the stage started again, not caught afterwards as a worker's commit.
+    assert_eq!(env.of(&run, "work-rejected"), Vec::<Value>::new());
+    let rounds: Vec<Value> = env
+        .of(&run, "stage-started")
+        .iter()
+        .map(|s| json!([s["round"], s["mode"]]))
+        .collect();
+    assert_eq!(rounds, [json!([1, "start"]), json!([1, "restart"])]);
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    let resumed = resumed.wait();
+    assert_eq!(resumed.code, 0, "{}\n{}", resumed.stdout, resumed.stderr);
+}
+
+#[test]
 fn a_worker_past_its_time_limit_is_ended_with_its_group_and_fails_the_stage() {
     let env = Env::new("worker-timeout");
     let child = env.root.join("grandchild.pid");
@@ -1016,7 +1053,13 @@ fn a_run_is_named_unless_exactly_one_is_unfinished() {
 
     let without = env.run(&["run", "drive", &first]);
     assert_eq!(without.code, 2);
-    assert!(without.stderr.contains("M4"), "{}", without.stderr);
+    assert!(
+        without
+            .stderr
+            .contains("run `factory sync <factory>` first"),
+        "{}",
+        without.stderr
+    );
 }
 
 // ---- M4: the quiet point, the review, who answers, stopping, publishing

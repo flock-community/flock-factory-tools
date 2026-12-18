@@ -132,6 +132,7 @@ fn result(exit_code: i32, structured_output: Option<Value>) -> LaunchResult {
         turns: None,
         timed_out: false,
         command_line: None,
+        ..LaunchResult::default()
     }
 }
 

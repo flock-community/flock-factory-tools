@@ -468,3 +468,50 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
     assert_eq!(event["pushed"], true);
     assert_eq!(event["pull_request"], "https://example.com/pr/1");
 }
+
+// ---- what a launcher reports beyond the exit code
+
+#[test]
+fn a_launchers_error_is_the_stage_failures_reason_and_denials_are_in_the_events() {
+    let w = World::new("denials");
+    w.launcher.choose("ticket");
+    w.launcher.then("ticket", |_| runtime::LaunchResult {
+        error: Some("the worker's synced files don't match .factory/sync.lock".into()),
+        ..exit(127)
+    });
+    w.launcher.then("ticket", |_| runtime::LaunchResult {
+        denials: vec![runtime::Denial::new(
+            "Bash",
+            &json!({ "command": "git commit -m mine" }),
+        )],
+        ..done("tickets written")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let exits = w.of("worker-exited");
+    assert_eq!(
+        exits[0]["outcome"]["reason"],
+        "the worker ended with exit code 127: the worker's synced files don't match .factory/sync.lock"
+    );
+    assert!(exits[0].get("denials").is_none(), "no denials, no field");
+    assert_eq!(
+        exits[1]["denials"],
+        json!([{ "tool": "Bash", "input": r#"{"command":"git commit -m mine"}"# }])
+    );
+}
+
+#[test]
+fn an_event_written_before_denials_existed_still_reads() {
+    let line = json!({
+        "at": "2026-12-18T10:00:00Z", "type": "worker-exited", "stage": "ticket", "round": 1,
+        "launch": 1, "session": "s", "exit_code": 0, "is_error": false, "timed_out": false,
+        "cost_usd": null, "turns": null, "command_line": null,
+        "outcome": { "status": "done", "summary": "ok" }
+    });
+    let record: runtime::Record = serde_json::from_value(line).unwrap();
+    assert!(matches!(
+        record.event,
+        runtime::Event::WorkerExited { ref denials, .. } if denials.is_empty()
+    ));
+}

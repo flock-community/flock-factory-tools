@@ -40,9 +40,9 @@ pub(crate) const GATE_COMMAND: &str = r#"---
 description: Answer a gate or a question of a factory run
 argument-hint: "<id> <answer> [notes]"
 ---
-The `UserPromptSubmit` hook has already passed this answer to the runtime (`factory run answer $ARGUMENTS`) before this message reached you. Show the user what the hook reported, as it is.
+If you see this, the factory's `UserPromptSubmit` hook did not run: it answers `/gate` and stops the message before it reaches you. Tell the user that nothing was answered, to run `factory sync` in this repository and commit `.claude/`, and to answer now with `factory run answer $ARGUMENTS` in a terminal of their own.
 
-Never run `factory run answer` yourself, also not to retry: only a person answers. If the hook reported an error, show it and stop.
+Never run `factory run answer` yourself, also not to help: only a person answers.
 "#;
 
 /// `.claude/settings.json` with the two control-room hooks added, and whether that changed it.

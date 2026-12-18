@@ -110,3 +110,55 @@ fn a_missing_directory_or_no_argument_exits_2() {
         "a file is not a factory directory"
     );
 }
+
+/// The example tree with its guard folder's `settings.json` replaced: every worker uses it.
+fn with_guard_settings(name: &str, settings: &str) -> Output {
+    let dir = scratch(name);
+    copy_tree(&example(), &dir);
+    fs::write(dir.join("hooks/claude-code/guard/settings.json"), settings).unwrap();
+    validate(&[&dir])
+}
+
+const EVERY_WORKER: &str = "worker builder, foreman, ops, qa, retro, reviewer, risk, ticket-writer, verifier, hooks/claude-code/guard/settings.json";
+
+fn settings_error(out: &Output, problem: &str) {
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert_eq!(out.stdout, "");
+    assert_eq!(
+        out.stderr,
+        format!("error[claude-code-settings] {EVERY_WORKER}: {problem}\n")
+    );
+}
+
+#[test]
+fn an_ask_rule_exits_1() {
+    let out = with_guard_settings("ask", r#"{ "permissions": { "ask": ["Bash(rm:*)"] } }"#);
+    settings_error(
+        &out,
+        "`permissions.ask`: nobody can be asked in a headless run; use allow or deny",
+    );
+}
+
+#[test]
+fn an_unknown_top_level_key_exits_1() {
+    let out = with_guard_settings(
+        "top-level",
+        r#"{ "permissions": { "deny": [] }, "env": { "A": "1" } }"#,
+    );
+    settings_error(
+        &out,
+        "`env`: a hook folder's settings may hold only `hooks` and `permissions`",
+    );
+}
+
+#[test]
+fn an_absolute_path_in_a_rule_exits_1() {
+    let out = with_guard_settings(
+        "absolute",
+        r#"{ "permissions": { "deny": ["Edit(/etc/**)"] } }"#,
+    );
+    settings_error(
+        &out,
+        "`permissions.deny[0]` `Edit(/etc/**)`: a path pattern must be relative to the workspace root: no leading `/`, `//` or `~`, no `..`",
+    );
+}

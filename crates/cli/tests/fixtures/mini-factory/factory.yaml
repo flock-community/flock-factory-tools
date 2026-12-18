@@ -1,0 +1,38 @@
+schemaVersion: "0.2.0"
+name: mini-factory
+description: A small factory for the Claude Code launcher tests.
+x-profile: "open-factory-profile@0.1"
+x-version: "1.0.0"
+
+repositories:
+  - { owner: example, name: mini-factory }
+
+hooks:
+  - format: claude-code
+    path: hooks/claude-code/guard
+    repository: { owner: example, name: mini-factory }
+
+workerDefaults:
+  harness: { type: claude-code, model: haiku }
+
+blueprint:
+  worker: foreman
+  start:
+    to:
+      - { stage: define, when: "The run starts from an idea." }
+      - { stage: build,  when: "The run starts from a ticket." }
+  stages:
+    define:
+      worker: writer
+      prompt: Write the ticket to docs/ticket.md. Ask when the idea leaves something open.
+      x-questions: true
+      to: build
+    build:
+      worker: builder
+      prompt: { file: stages/build.md }
+      x-max-rounds: 3
+      to: review
+    review:
+      worker: reviewer
+      prompt: Review the change and append one comment with `factory review append`.
+      to: end

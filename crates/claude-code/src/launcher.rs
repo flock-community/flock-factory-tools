@@ -1,0 +1,356 @@
+//! The Claude Code launcher (DESIGN §4, "Starting a worker"): one headless `claude -p` per
+//! launch, with every flag given explicitly and the result read without a model.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use runtime::{Denial, LaunchRequest, LaunchResult, Launcher, WorkerRun, WriteRules};
+use serde_json::{Map, Value};
+
+use crate::error::Error;
+use crate::lock::verify_worker;
+use crate::pattern::WritePolicy;
+use crate::{CLAUDE_CODE_VERSION, worker_dir};
+
+/// Turns per stage start until the profile has a key for it (DESIGN §4).
+pub const MAX_TURNS: u32 = 100;
+/// US dollars per stage start until the profile has a key for it (DESIGN §4).
+pub const MAX_BUDGET_USD: f64 = 5.0;
+
+/// What one launch may spend. The time limit is the runtime's: Claude Code has none.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    /// `--max-turns`.
+    pub max_turns: u32,
+    /// `--max-budget-usd`.
+    pub max_budget_usd: f64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_turns: MAX_TURNS,
+            max_budget_usd: MAX_BUDGET_USD,
+        }
+    }
+}
+
+/// How much of Claude Code's own error text a launch result keeps.
+const ERROR_CHARS: usize = 500;
+
+/// Runs each worker as `claude -p` in the run's worktree, from the files `sync` wrote for it.
+pub struct ClaudeLauncher {
+    program: PathBuf,
+    product_repo: PathBuf,
+    limits: Limits,
+    timeout: Duration,
+    path: Option<OsString>,
+}
+
+impl ClaudeLauncher {
+    /// A launcher that starts `program` (normally `claude`) for the workers synced into
+    /// `product_repo`; each launch gets `limits` and `timeout`.
+    pub fn new(
+        program: impl Into<PathBuf>,
+        product_repo: impl Into<PathBuf>,
+        limits: Limits,
+        timeout: Duration,
+    ) -> ClaudeLauncher {
+        ClaudeLauncher {
+            program: program.into(),
+            product_repo: product_repo.into(),
+            limits,
+            timeout,
+            path: None,
+        }
+    }
+
+    /// Puts `dir` first on the workers' `PATH`, so `factory review append` in a worker is the
+    /// `factory` that drives the run, whatever else the `PATH` holds.
+    pub fn with_tools_first(mut self, dir: &Path) -> ClaudeLauncher {
+        let mut dirs = vec![dir.to_path_buf()];
+        if let Some(path) = std::env::var_os("PATH") {
+            dirs.extend(std::env::split_paths(&path));
+        }
+        self.path = std::env::join_paths(dirs).ok();
+        self
+    }
+
+    /// The arguments after `claude` for this launch, in DESIGN §4's order.
+    pub fn arguments(&self, request: &LaunchRequest) -> Result<Vec<String>, Error> {
+        let dir = worker_dir(&self.product_repo, &request.worker);
+        let file = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let launch = read_json(&dir.join("worker.json"))?;
+        let list = |key: &str| -> Vec<String> {
+            launch[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        };
+        let mut args: Vec<String> = vec![
+            "-p".into(),
+            "--settings".into(),
+            file("settings.json"),
+            "--setting-sources".into(),
+            "project,local".into(),
+            // Both lists hold bare tool names, so a comma never splits a rule.
+            "--tools".into(),
+            list("tools").join(","),
+            "--disallowedTools".into(),
+            list("disallowedTools").join(","),
+            "--permission-mode".into(),
+            "dontAsk".into(),
+            "--permission-prompts".into(),
+            "none".into(),
+        ];
+        if let Some(model) = launch["model"].as_str().filter(|m| !m.is_empty()) {
+            args.extend(["--model".into(), model.to_string()]);
+        }
+        args.extend([
+            "--append-system-prompt-file".into(),
+            file("prompt.md"),
+            "--strict-mcp-config".into(),
+            "--mcp-config".into(),
+            file("mcp.json"),
+            "--json-schema".into(),
+            request.purpose.result_schema().to_string(),
+            "--output-format".into(),
+            "json".into(),
+            "--max-turns".into(),
+            self.limits.max_turns.to_string(),
+            "--max-budget-usd".into(),
+            self.limits.max_budget_usd.to_string(),
+        ]);
+        match &request.resume {
+            Some(resume) => args.extend(["--resume".into(), resume.session.clone()]),
+            None => args.extend(["--session-id".into(), request.session.clone()]),
+        }
+        Ok(args)
+    }
+
+    fn command_line(&self, args: &[String]) -> String {
+        let mut line = shell_word(&self.program.to_string_lossy());
+        for arg in args {
+            line.push(' ');
+            line.push_str(&shell_word(arg));
+        }
+        line
+    }
+}
+
+impl Launcher for ClaudeLauncher {
+    fn launch(&self, request: &LaunchRequest) -> LaunchResult {
+        let program = self.program.to_string_lossy().into_owned();
+        let args = match verify_worker(&self.product_repo, &request.worker)
+            .and_then(|()| self.arguments(request))
+        {
+            Ok(args) => args,
+            Err(Error::Stale(differences)) => {
+                let message = format!(
+                    "the worker's synced files don't match .factory/sync.lock ({}); run `factory sync <factory> <product-repo>`",
+                    differences.join(", ")
+                );
+                return runtime::not_started(request, &program, &message);
+            }
+            Err(error) => {
+                let message = error.to_string().trim_end().replace('\n', "; ");
+                return runtime::not_started(request, &program, &message);
+            }
+        };
+        let line = self.command_line(&args);
+        let mut command = Command::new(&self.program);
+        command.args(&args).env_remove("CLAUDECODE");
+        if let Some(path) = &self.path {
+            command.env("PATH", path);
+        }
+        let input = request.input.clone().into_bytes();
+        match runtime::run_worker(&mut command, request, input, self.timeout) {
+            Ok(ran) => read_result(&ran, line),
+            Err(error) => runtime::not_started(request, &line, &error.to_string()),
+        }
+    }
+}
+
+/// DESIGN §4's order: the exit code, whether stdout is one JSON object, `is_error` and
+/// `subtype`, then `structured_output`. The runtime's machine draws the conclusion; this only
+/// says what was there and, where it can, why something wasn't.
+pub fn read_result(ran: &WorkerRun, command_line: String) -> LaunchResult {
+    let mut result = LaunchResult {
+        exit_code: ran.exit_code,
+        timed_out: ran.timed_out,
+        command_line: Some(command_line),
+        ..LaunchResult::default()
+    };
+    let text = String::from_utf8_lossy(&ran.stdout);
+    let fields = match serde_json::from_str::<Value>(text.trim()) {
+        Ok(Value::Object(fields)) => fields,
+        _ => {
+            // A refused session id or a SIGTERM leaves stdout empty; stderr says which.
+            let what = if text.trim().is_empty() {
+                "Claude Code printed no result"
+            } else {
+                "Claude Code's stdout is not one JSON object"
+            };
+            result.error = Some(match last_line(&ran.stderr) {
+                Some(line) => format!("{what}; stderr: {line}"),
+                None => what.to_string(),
+            });
+            return result;
+        }
+    };
+    let subtype = fields
+        .get("subtype")
+        .and_then(Value::as_str)
+        .unwrap_or("no subtype");
+    result.is_error = fields
+        .get("is_error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    result.structured_output = fields
+        .get("structured_output")
+        .filter(|output| !output.is_null())
+        .cloned();
+    result.session_id = fields
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    result.cost_usd = fields.get("total_cost_usd").and_then(Value::as_f64);
+    result.turns = fields.get("num_turns").and_then(Value::as_u64);
+    result.denials = denials(&fields);
+    if result.is_error {
+        result.error = Some(cut(&format!(
+            "Claude Code ended with `{subtype}`{}",
+            errors(&fields)
+        )));
+    } else if result.structured_output.is_none() {
+        result.error = Some(format!(
+            "Claude Code ended with `{subtype}` but `structured_output` is null"
+        ));
+    }
+    result
+}
+
+fn denials(fields: &Map<String, Value>) -> Vec<Denial> {
+    fields
+        .get("permission_denials")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|denial| {
+            Denial::new(
+                denial["tool_name"].as_str().unwrap_or("unknown"),
+                &denial["tool_input"],
+            )
+        })
+        .collect()
+}
+
+fn errors(fields: &Map<String, Value>) -> String {
+    let list: Vec<&str> = fields
+        .get("errors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if list.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", list.join("; "))
+    }
+}
+
+fn last_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .map(cut)
+}
+
+fn cut(text: &str) -> String {
+    let mut short: String = text.chars().take(ERROR_CHARS).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    short
+}
+
+/// Quoted for a POSIX shell only where needed, so the audit trail's line can be run again.
+fn shell_word(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./,:=@+%".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+fn read_json(path: &Path) -> Result<Value, Error> {
+    let text = fs::read_to_string(path).map_err(|e| crate::error::io(path, e))?;
+    serde_json::from_str(&text).map_err(|e| Error::Io(format!("{}: {e}", path.display())))
+}
+
+/// `claude --version` must be [`CLAUDE_CODE_VERSION`]: every flag and every result field was
+/// checked against that version only.
+pub fn check_version(program: &Path) -> Result<(), String> {
+    let shown = program.display();
+    let output = Command::new(program)
+        .arg("--version")
+        .env_remove("CLAUDECODE")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => format!(
+                "`{shown}` was not found; install Claude Code {CLAUDE_CODE_VERSION} and put `claude` on the PATH"
+            ),
+            _ => format!("cannot run `{shown} --version`: {error}"),
+        })?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let found = text.split_whitespace().next().unwrap_or_default();
+    if output.status.success() && found == CLAUDE_CODE_VERSION {
+        Ok(())
+    } else if found.is_empty() {
+        Err(format!(
+            "`{shown} --version` printed no version; Claude Code {CLAUDE_CODE_VERSION} is required"
+        ))
+    } else {
+        Err(format!(
+            "Claude Code {found} is installed; these tools are checked against {CLAUDE_CODE_VERSION} only, install exactly that version"
+        ))
+    }
+}
+
+/// The write rules `sync` fixed for each worker, for the runtime's quiet-point check.
+pub struct SyncedWriteRules {
+    policies: BTreeMap<String, WritePolicy>,
+}
+
+impl SyncedWriteRules {
+    /// Loads the policy of each of `workers` from `.factory/workers/<name>/`.
+    pub fn load<'a>(
+        product_repo: &Path,
+        workers: impl IntoIterator<Item = &'a str>,
+    ) -> Result<SyncedWriteRules, Error> {
+        let mut policies = BTreeMap::new();
+        for worker in workers {
+            let policy = WritePolicy::load(&worker_dir(product_repo, worker))?;
+            policies.insert(worker.to_string(), policy);
+        }
+        Ok(SyncedWriteRules { policies })
+    }
+}
+
+impl WriteRules for SyncedWriteRules {
+    fn covers(&self, worker: &str, path: &str) -> bool {
+        self.policies
+            .get(worker)
+            .is_some_and(|policy| policy.covers(path))
+    }
+}

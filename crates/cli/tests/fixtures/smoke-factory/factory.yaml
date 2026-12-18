@@ -1,0 +1,26 @@
+schemaVersion: "0.2.0"
+name: smoke-factory
+description: Two stages with real Claude Code workers, for the smoke test.
+x-profile: "open-factory-profile@0.1"
+x-version: "1.0.0"
+
+repositories:
+  - { owner: example, name: smoke-factory }
+
+workerDefaults:
+  harness: { type: claude-code, model: haiku }
+
+blueprint:
+  worker: foreman
+  start:
+    to:
+      - { stage: build, when: "Always." }
+  stages:
+    build:
+      worker: builder
+      prompt: { file: stages/build.md }
+      to: review
+    review:
+      worker: reviewer
+      prompt: { file: stages/review.md }
+      to: end

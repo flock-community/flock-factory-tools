@@ -4,7 +4,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -77,6 +77,93 @@ impl Commands for ShellCommands {
     }
 }
 
+/// How a worker process ended, for a launcher to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerRun {
+    /// The exit code, a signal `n` as `128 + n`.
+    pub exit_code: i32,
+    /// It ran past its time limit and was stopped.
+    pub timed_out: bool,
+    /// Everything it printed on stdout.
+    pub stdout: Vec<u8>,
+    /// What it printed on stderr in this launch; all of it is also in `stderr.log`.
+    pub stderr: String,
+}
+
+/// Runs one worker process for `request` to its end: in the worktree, in a process group of
+/// its own, with `input` on stdin and its stderr appended to `stderr.log` in the worker's
+/// directory. While it runs, the request's `pid` file names it. Past `limit` it gets SIGINT,
+/// [`INTERRUPT_GRACE`] to print a result, and then its group is ended. Every launcher that
+/// starts a process goes through here, so `resume` and Ctrl-C find every worker the same way.
+pub fn run_worker(
+    command: &mut Command,
+    request: &LaunchRequest,
+    input: Vec<u8>,
+    limit: Duration,
+) -> io::Result<WorkerRun> {
+    fs::create_dir_all(&request.dir)?;
+    let log = request.dir.join("stderr.log");
+    let stderr = OpenOptions::new().append(true).create(true).open(&log)?;
+    let before = stderr.metadata()?.len();
+    command
+        .current_dir(&request.worktree)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(stderr);
+    let mut child = spawn_group(command)?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("no stdout"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A writer of its own: a program that never reads stdin must still time out.
+        thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
+    let reading = read_all(stdout);
+    let pid_file = request.pid_file();
+    // Without a start time the pid can't be told from a later process with the same id;
+    // a worker that is gone already needs no record.
+    if let Ok(Some(started)) = PsProcesses.start_time(child.id()) {
+        let _ = write_whole(
+            &pid_file,
+            &json!({ "pid": child.id(), "started": started }).to_string(),
+        );
+    }
+    let ended = finish(&mut child, limit, Some(INTERRUPT_GRACE));
+    let _ = fs::remove_file(&pid_file);
+    let (status, timed_out) = ended?;
+    let stdout = joined(reading).unwrap_or_default();
+    let stderr = fs::read(&log)
+        .map(|bytes| {
+            let from = usize::try_from(before).unwrap_or(0).min(bytes.len());
+            String::from_utf8_lossy(&bytes[from..]).into_owned()
+        })
+        .unwrap_or_default();
+    Ok(WorkerRun {
+        exit_code: exit_code(status),
+        timed_out,
+        stdout,
+        stderr,
+    })
+}
+
+/// Records in `stderr.log` why a worker didn't start, and reports it as a shell would.
+pub fn not_started(request: &LaunchRequest, command_line: &str, error: &str) -> LaunchResult {
+    let _ = append_line(
+        &request.dir.join("stderr.log"),
+        &format!("factory: cannot start {command_line}: {error}"),
+    );
+    LaunchResult {
+        exit_code: NOT_STARTED,
+        is_error: true,
+        command_line: Some(command_line.to_string()),
+        error: Some(error.to_string()),
+        ..LaunchResult::default()
+    }
+}
+
 /// Starts each worker as a program, in the worktree and in a process group of its own.
 ///
 /// The program gets the [`LaunchRequest`] as JSON on stdin and prints one JSON object on
@@ -100,85 +187,27 @@ impl ProgramLauncher {
     fn command_line(&self) -> String {
         self.program.display().to_string()
     }
-
-    fn start(
-        &self,
-        request: &LaunchRequest,
-    ) -> io::Result<(Child, JoinHandle<io::Result<Vec<u8>>>)> {
-        fs::create_dir_all(&request.dir)?;
-        let stderr = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(request.dir.join("stderr.log"))?;
-        let mut command = Command::new(&self.program);
-        command
-            .current_dir(&request.worktree)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(stderr);
-        let mut child = spawn_group(&mut command)?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("no stdout"))?;
-        let input = serde_json::to_vec(request)?;
-        if let Some(mut stdin) = child.stdin.take() {
-            // A writer of its own: a program that never reads stdin must still time out.
-            thread::spawn(move || {
-                let _ = stdin.write_all(&input);
-            });
-        }
-        Ok((child, read_all(stdout)))
-    }
-
-    fn not_started(&self, request: &LaunchRequest, error: &io::Error) -> LaunchResult {
-        let _ = append_line(
-            &request.dir.join("stderr.log"),
-            &format!("factory: cannot start {}: {error}", self.command_line()),
-        );
-        LaunchResult {
-            exit_code: NOT_STARTED,
-            is_error: true,
-            structured_output: None,
-            session_id: None,
-            cost_usd: None,
-            turns: None,
-            timed_out: false,
-            command_line: Some(self.command_line()),
-        }
-    }
 }
 
 impl Launcher for ProgramLauncher {
     fn launch(&self, request: &LaunchRequest) -> LaunchResult {
-        let (mut child, reading) = match self.start(request) {
-            Ok(started) => started,
-            Err(error) => return self.not_started(request, &error),
+        let input = match serde_json::to_vec(request) {
+            Ok(input) => input,
+            Err(error) => return not_started(request, &self.command_line(), &error.to_string()),
         };
-        let pid_file = request.pid_file();
-        // Without a start time the pid can't be told from a later process with the same id;
-        // a worker that is gone already needs no record.
-        if let Ok(Some(started)) = PsProcesses.start_time(child.id()) {
-            let _ = write_whole(
-                &pid_file,
-                &json!({ "pid": child.id(), "started": started }).to_string(),
-            );
-        }
-        let ended = finish(&mut child, self.limit, Some(INTERRUPT_GRACE));
-        let _ = fs::remove_file(&pid_file);
-        let (status, timed_out) = match ended {
-            Ok(ended) => ended,
-            Err(error) => return self.not_started(request, &error),
+        let mut command = Command::new(&self.program);
+        let ran = match run_worker(&mut command, request, input, self.limit) {
+            Ok(ran) => ran,
+            Err(error) => return not_started(request, &self.command_line(), &error.to_string()),
         };
-        let stdout = joined(reading).unwrap_or_default();
-        let fields = serde_json::from_slice::<Value>(&stdout)
+        let fields = serde_json::from_slice::<Value>(&ran.stdout)
             .ok()
             .and_then(|value| match value {
                 Value::Object(fields) => Some(fields),
                 _ => None,
             })
             .unwrap_or_default();
-        result(exit_code(status), timed_out, &fields, self.command_line())
+        result(ran.exit_code, ran.timed_out, &fields, self.command_line())
     }
 }
 
@@ -207,6 +236,7 @@ fn result(
         turns: fields.get("turns").and_then(Value::as_u64),
         timed_out,
         command_line: Some(line),
+        ..LaunchResult::default()
     }
 }
 

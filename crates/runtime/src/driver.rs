@@ -133,8 +133,9 @@ impl<'a> Driver<'a> {
         self.run(false, &mut |_| false)
     }
 
-    /// `drive` for a run whose driver is gone: takes over a stale lock, puts the worktree back
-    /// at the last commit and starts the stages that were running again, in the same round.
+    /// `drive` for a run whose driver is gone: takes over a stale lock, puts the branch and the
+    /// worktree back at the head the runtime recorded and starts the stages that were running
+    /// again, in the same round.
     pub fn resume(&mut self) -> Result<Progress, Error> {
         self.run(true, &mut |_| false)
     }
@@ -172,7 +173,13 @@ impl<'a> Driver<'a> {
         }
         if resume && !self.state.status.finished() {
             // First the worktree, then the state: a failed restore leaves the run interrupted.
-            self.seams.workspace.restore().map_err(seam("workspace"))?;
+            // Back to the head the runtime recorded, not wherever a dead worker left HEAD.
+            let workspace = self.seams.workspace;
+            match &self.state.head {
+                Some(head) => workspace.reset(head),
+                None => workspace.restore(),
+            }
+            .map_err(seam("workspace"))?;
             self.fact(Fact::Resumed)?;
         }
         loop {

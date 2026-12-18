@@ -1,12 +1,14 @@
 //! The seams: every effect the driver has on the world outside the run directory.
 
+use std::fs::File;
 use std::hash::{BuildHasher, Hasher, RandomState};
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 /// Why a seam could not do its work. The driver stops and returns it; nothing is retried.
@@ -62,6 +64,32 @@ pub struct LaunchRequest {
     pub resume: Option<Resume>,
 }
 
+impl Purpose {
+    /// The JSON Schema of the result the runtime reads (DESIGN §3, "Worker result"). A stage's
+    /// worker may always answer `questions`: whether its stage allows them is the runtime's
+    /// call, not the schema's.
+    pub fn result_schema(&self) -> Value {
+        match self {
+            Purpose::Stage => json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["done", "questions"] },
+                    "summary": { "type": "string" },
+                    "questions": { "type": "array", "items": { "type": "string" } },
+                },
+                "required": ["status"],
+                "additionalProperties": false,
+            }),
+            Purpose::Choice { eligible, .. } => json!({
+                "type": "object",
+                "properties": { "choice": { "type": "string", "enum": eligible } },
+                "required": ["choice"],
+                "additionalProperties": false,
+            }),
+        }
+    }
+}
+
 impl LaunchRequest {
     /// Where the launcher records the worker's process as soon as it has started it:
     /// `{"pid": …, "started": …}`, the form of the run's `lock`, with the start time as
@@ -94,7 +122,7 @@ pub struct Answered {
 }
 
 /// How a worker ended.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct LaunchResult {
     /// The process's exit code; 143 means interrupted, unless `timed_out`.
     pub exit_code: i32,
@@ -119,6 +147,42 @@ pub struct LaunchResult {
     /// The command line, for the audit trail.
     #[serde(default)]
     pub command_line: Option<String>,
+    /// What went wrong, in the launcher's words, when it knows more than the exit code says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Tool calls the harness denied; the worker carried on without them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denials: Vec<Denial>,
+}
+
+/// A tool call the harness denied.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Denial {
+    /// The tool, as in `Bash` or `Write`.
+    pub tool: String,
+    /// Its input as JSON, cut to [`Denial::INPUT_CHARS`] characters.
+    pub input: String,
+}
+
+impl Denial {
+    /// Enough to see what was tried; the events are an audit trail, not a transcript.
+    pub const INPUT_CHARS: usize = 300;
+
+    /// A denial with its input cut short.
+    pub fn new(tool: &str, input: &Value) -> Denial {
+        let text = match input {
+            Value::Null => String::new(),
+            other => other.to_string(),
+        };
+        let mut input: String = text.chars().take(Denial::INPUT_CHARS).collect();
+        if input.len() < text.len() {
+            input.push('…');
+        }
+        Denial {
+            tool: tool.to_string(),
+            input,
+        }
+    }
 }
 
 /// The run's worktree and branch.
@@ -273,25 +337,44 @@ pub struct RandomIds;
 
 impl Ids for RandomIds {
     fn session_id(&self) -> String {
-        // std has no random numbers, but every `RandomState` is seeded from the system's.
-        let word = |salt: u64| {
-            let mut hasher = RandomState::new().build_hasher();
-            hasher.write_u64(salt);
-            hasher.finish()
-        };
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos() as u64);
-        let (high, low) = (word(nanos), word(u64::from(std::process::id())));
+        let mut bytes = [0u8; 16];
+        if File::open("/dev/urandom")
+            .and_then(|mut random| random.read_exact(&mut bytes))
+            .is_err()
+        {
+            bytes = hashed_bytes();
+        }
+        // RFC 9562: version 4 in the high nibble of byte 6, variant `10` in byte 8.
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         format!(
-            "{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}",
-            high >> 32,
-            (high >> 16) & 0xffff,
-            high & 0x0fff,
-            0x8000 | ((low >> 48) & 0x3fff),
-            low & 0xffff_ffff_ffff
+            "{}-{}-{}-{}-{}",
+            &hex[0..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..32]
         )
     }
+}
+
+/// Where there is no `/dev/urandom`: std has no random numbers, but every `RandomState` is
+/// seeded from the system's.
+fn hashed_bytes() -> [u8; 16] {
+    let word = |salt: u64| {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u64(salt);
+        hasher.finish()
+    };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos() as u64);
+    let (high, low) = (word(nanos), word(u64::from(std::process::id())));
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&high.to_be_bytes());
+    bytes[8..].copy_from_slice(&low.to_be_bytes());
+    bytes
 }
 
 /// The process table as `ps` shows it.

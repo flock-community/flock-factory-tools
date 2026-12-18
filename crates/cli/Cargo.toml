@@ -18,6 +18,7 @@ test = false
 doc = false
 
 [dependencies]
+claude-code.workspace = true
 orf-cli.workspace = true
 profile.workspace = true
 runtime.workspace = true

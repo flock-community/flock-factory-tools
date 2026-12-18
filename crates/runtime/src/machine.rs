@@ -554,17 +554,22 @@ fn classify(stage: &Stage, result: &LaunchResult) -> Outcome {
     if result.exit_code == INTERRUPTED {
         return Outcome::Interrupted;
     }
+    // What the launcher knows beyond the exit code, such as a stale synced file.
+    let detail = |reason: String| match &result.error {
+        Some(error) => failed(&format!("{reason}: {error}")),
+        None => failed(&reason),
+    };
     if result.exit_code != 0 {
-        return failed(&format!(
+        return detail(format!(
             "the worker ended with exit code {}",
             result.exit_code
         ));
     }
     if result.is_error {
-        return failed("the worker's result says is_error");
+        return detail("the worker's result says is_error".into());
     }
     let Some(output) = &result.structured_output else {
-        return failed("the worker ended with no structured output");
+        return detail("the worker ended with no structured output".into());
     };
     let malformed = |what: &str| failed(&format!("malformed structured output: {what}"));
     match output.get("status").and_then(|status| status.as_str()) {
@@ -600,7 +605,10 @@ fn classify(stage: &Stage, result: &LaunchResult) -> Outcome {
 
 /// The foreman's answer: an eligible target, or why not, with what it said.
 fn verdict(eligible: &[String], result: &LaunchResult) -> Result<String, (Option<String>, String)> {
-    let refuse = |reason: String| Err((None, reason));
+    let refuse = |reason: String| match &result.error {
+        Some(error) => Err((None, format!("{reason}: {error}"))),
+        None => Err((None, reason)),
+    };
     if result.timed_out {
         return refuse("the foreman timed out".into());
     }
@@ -828,6 +836,7 @@ impl Turn<'_> {
                 cost_usd: exit.result.cost_usd,
                 turns: exit.result.turns,
                 command_line: exit.result.command_line,
+                denials: exit.result.denials,
                 outcome,
             });
         }
@@ -1093,6 +1102,7 @@ impl Turn<'_> {
             cost_usd: result.cost_usd,
             turns: result.turns,
             command_line: result.command_line.clone(),
+            denials: result.denials.clone(),
             choice,
             accepted: verdict.is_ok() && !interrupted,
             interrupted,

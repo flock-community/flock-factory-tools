@@ -31,12 +31,15 @@ pub use input::{
     REVIEW_BODY_CHARS, REVIEW_THREADS, answers_input, choice_input, render_causes, review_input,
     stage_input,
 };
-pub use program::{CHECK_TIMEOUT, INTERRUPT_GRACE, ProgramLauncher, ShellCommands, WORKER_TIMEOUT};
+pub use program::{
+    CHECK_TIMEOUT, INTERRUPT_GRACE, ProgramLauncher, ShellCommands, WORKER_TIMEOUT, WorkerRun,
+    not_started, run_worker,
+};
 pub use publish::{GitPublisher, pull_request};
 pub use review::{open_threads, sign};
 pub use run::{FailedCheck, NewRun, StatusReport, answer, create, questions, status};
 pub use seam::{
-    Answered, AnyPath, Clock, CommandRequest, CommandResult, Commands, Ids, LaunchRequest,
+    Answered, AnyPath, Clock, CommandRequest, CommandResult, Commands, Denial, Ids, LaunchRequest,
     LaunchResult, Launcher, Processes, PsProcesses, Publication, PublishRequest, Publisher,
     Purpose, RandomIds, Resume, Review, SeamError, SeamResult, SystemClock, Workspace, WriteRules,
 };

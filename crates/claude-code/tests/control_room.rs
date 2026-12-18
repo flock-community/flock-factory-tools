@@ -46,7 +46,11 @@ fn a_fresh_repository_gets_both_hooks_and_both_commands() {
     assert!(factory.contains("    factory run drive\n"));
     assert!(factory.contains("`factory run status` and `factory run questions`"));
     let gate = read(&repo, ".claude/commands/gate.md");
-    assert!(gate.contains("`UserPromptSubmit` hook has already passed"));
+    // The hook answers `/gate` and blocks the prompt; the command only exists for its hint.
+    assert!(gate.contains("argument-hint: \"<id> <answer> [notes]\""));
+    assert!(gate.contains("the factory's `UserPromptSubmit` hook did not run"));
+    assert!(gate.contains("`factory sync`"));
+    assert!(gate.contains("`factory run answer $ARGUMENTS` in a terminal"));
     assert!(gate.contains("Never run `factory run answer` yourself"));
 }
 

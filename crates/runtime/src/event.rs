@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::seam::Publication;
+use crate::seam::{Denial, Publication};
 use crate::state::{Cause, FactoryRef, Item, Outcome};
 
 /// One line of `events.jsonl`.
@@ -109,6 +109,9 @@ pub enum Event {
         turns: Option<u64>,
         /// The command line, when the launcher reports it.
         command_line: Option<String>,
+        /// Tool calls the harness denied.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        denials: Vec<Denial>,
         /// What the runtime read from the result.
         outcome: Outcome,
     },
@@ -224,6 +227,9 @@ pub enum Event {
         turns: Option<u64>,
         /// The command line, when the launcher reports it.
         command_line: Option<String>,
+        /// Tool calls the harness denied.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        denials: Vec<Denial>,
         /// What it chose, if it answered.
         choice: Option<String>,
         /// Whether the choice is an eligible target.

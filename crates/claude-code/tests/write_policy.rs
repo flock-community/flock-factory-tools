@@ -21,7 +21,6 @@ fn double_star_spans_any_number_of_segments() {
 #[test]
 fn star_and_question_mark_stay_within_a_segment() {
     assert!(matches("*.md", "README.md"));
-    assert!(!matches("*.md", "docs/README.md"));
     assert!(matches("docs/*", "docs/a"));
     assert!(!matches("docs/*", "docs/a/b"));
     assert!(matches("a?c", "abc"));
@@ -29,7 +28,27 @@ fn star_and_question_mark_stay_within_a_segment() {
     assert!(!matches("a?c", "ac"));
     assert!(!matches("a?c", "a/c"));
     assert!(matches("*", "Makefile"));
-    assert!(!matches("*", "src/Makefile"));
+}
+
+#[test]
+fn a_pattern_without_a_slash_matches_at_any_depth() {
+    assert!(matches("*.lock", "Cargo.lock"));
+    assert!(matches("*.lock", "deep/down/yarn.lock"));
+    assert!(matches("*.md", "docs/README.md"));
+    assert!(!matches("*.md", "docs/README.mdx"));
+    assert!(matches("build.gradle.kts", "sub/build.gradle.kts"));
+    assert!(matches("a?c", "x/abc"));
+    assert!(matches("*", "src/Makefile"));
+}
+
+#[test]
+fn a_pattern_with_a_slash_stays_anchored_at_the_root() {
+    assert!(matches("docs/*.md", "docs/a.md"));
+    assert!(!matches("docs/*.md", "x/docs/a.md"));
+    assert!(!matches("src/**", "other/src/a.kt"));
+    assert!(matches("./*.md", "README.md"));
+    assert!(!matches("./*.md", "docs/README.md"));
+    assert!(matches("**/secret", "a/secret"));
 }
 
 #[test]
@@ -62,13 +81,19 @@ fn covers_a_tree_minus_a_denied_tree_inside_it() {
 }
 
 #[test]
-fn covers_top_level_files_only_where_named() {
-    let p = policy(&["build.gradle.kts", "*.md"], &["SECURITY.md"]);
+fn covers_files_by_name_at_any_depth_and_by_path_at_the_root_only() {
+    let p = policy(
+        &["build.gradle.kts", "*.md", "./settings.gradle.kts"],
+        &["SECURITY.md"],
+    );
     assert!(p.covers("build.gradle.kts"));
+    assert!(p.covers("sub/build.gradle.kts"));
     assert!(p.covers("README.md"));
+    assert!(p.covers("docs/README.md"));
     assert!(!p.covers("SECURITY.md"));
-    assert!(!p.covers("docs/README.md"));
-    assert!(!p.covers("sub/build.gradle.kts"));
+    assert!(!p.covers("docs/SECURITY.md"));
+    assert!(p.covers("settings.gradle.kts"));
+    assert!(!p.covers("sub/settings.gradle.kts"));
 }
 
 #[test]

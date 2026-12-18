@@ -7,8 +7,10 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use orf_cli::OrfCommand;
 
+mod hook;
 mod review;
 mod run;
+mod sync;
 
 #[derive(Parser, Debug)]
 #[command(name = "factory", version)]
@@ -36,6 +38,20 @@ enum Command {
         #[command(subcommand)]
         command: run::RunCommand,
     },
+    /// Write the workers' files, skills and control room into a product repository.
+    ///
+    /// Exit codes: 0 synced; 1 the factory or its settings are invalid; 2 anything else.
+    Sync {
+        /// The directory holding `factory.yaml`.
+        factory: PathBuf,
+        /// The product repository [default: the git repository you are in].
+        product_repo: Option<PathBuf>,
+    },
+    /// Claude Code hooks of the control room, run by Claude Code with the hook's JSON on stdin.
+    Hook {
+        #[command(subcommand)]
+        command: hook::HookCommand,
+    },
     /// For workers: write to the run's review as yourself.
     Review {
         #[command(subcommand)]
@@ -48,7 +64,12 @@ fn main() -> ExitCode {
         Command::Orf { command } => orf_cli::run(command),
         Command::Validate { dir } => validate(&dir),
         Command::Run { command } => run::run(command),
+        Command::Hook { command } => hook::run(command),
         Command::Review { command } => review::run(command),
+        Command::Sync {
+            factory,
+            product_repo,
+        } => sync::run(&factory, product_repo),
     }
 }
 
@@ -66,6 +87,14 @@ fn validate(dir: &Path) -> ExitCode {
     }
     match loaded.factory {
         Some(factory) => {
+            // Claude Code ignores a settings file it finds invalid, and every deny rule with it.
+            let problems = claude_code::validate(&factory);
+            for problem in &problems {
+                eprintln!("error[claude-code-settings] {problem}");
+            }
+            if !problems.is_empty() {
+                return ExitCode::from(1);
+            }
             println!(
                 "{} {}: {} stages, {} workers",
                 factory.name,

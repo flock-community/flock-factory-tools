@@ -9,10 +9,16 @@ use crate::error::{Error, io};
 
 /// Whether `path` (relative, `/`-separated) matches `pattern`: `**` is any number of path
 /// segments, `*` any characters within one segment, `?` one character. Nothing else is special.
+/// A pattern without a `/` matches at any depth; one with a `/`, `./x` included, is anchored at
+/// the workspace root.
 pub fn matches(pattern: &str, path: &str) -> bool {
-    // Claude Code reads `./x` as relative to the workspace, the same as `x`.
+    // Claude Code's path rules follow gitignore, where only a slash anchors a pattern.
+    let anchored = pattern.contains('/');
     let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
-    let pattern: Vec<&str> = pattern.split('/').collect();
+    let mut pattern: Vec<&str> = pattern.split('/').collect();
+    if !anchored {
+        pattern.insert(0, "**");
+    }
     let path: Vec<&str> = path.split('/').collect();
     segments(&pattern, &path)
 }

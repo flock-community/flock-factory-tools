@@ -22,6 +22,10 @@
 //! Called as `gh` (through a link of that name) it is a fake GitHub CLI: it appends its
 //! arguments and the content of its `--body-file` to `FACTORY_TEST_GH_LOG`, prints a pull
 //! request URL and exits with `FACTORY_TEST_GH_EXIT` (default 0).
+//!
+//! Called as `claude` it is a fake Claude Code: see [`claude`]. It records `{argv, stdin, cwd,
+//! session}` as the request and plays the same plays; `factory` in the script may be a plain
+//! name, found on the `PATH` the launcher gave it.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -34,10 +38,13 @@ use serde_json::{Value, json};
 
 fn main() -> ExitCode {
     let called = std::env::args().next().unwrap_or_default();
-    let result = if Path::new(&called).file_name().is_some_and(|n| n == "gh") {
-        gh()
-    } else {
-        play()
+    let name = Path::new(&called)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned());
+    let result = match name.as_deref() {
+        Some("gh") => gh(),
+        Some("claude") => claude(Path::new(&called)),
+        _ => play(),
     };
     match result {
         Ok(code) => ExitCode::from(code),
@@ -103,133 +110,15 @@ fn play() -> Result<u8, String> {
         Some("choice") => format!("choice:{stage}"),
         _ => stage.to_string(),
     };
-    let calls = PathBuf::from(script["calls"].as_str().ok_or("no calls file")?);
-    let index = fs::read_to_string(&calls)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|call| call["key"] == key.as_str())
-        .count();
-    record(&calls, &json!({ "key": key, "request": request }))?;
-
-    let plays = script["plays"][&key].as_array();
-    let play = match plays {
-        Some(plays) if !plays.is_empty() => plays[index.min(plays.len() - 1)].clone(),
-        _ if key.starts_with("choice:") => return Err(format!("no play for {key}")),
-        _ => json!({}),
-    };
     let worktree = PathBuf::from(request["worktree"].as_str().ok_or("no worktree")?);
     let dir = PathBuf::from(request["dir"].as_str().ok_or("no dir")?);
-
-    if let Some(files) = play["write"].as_object() {
-        for (path, content) in files {
-            let path = worktree.join(path);
-            match content.as_str() {
-                Some(text) => {
-                    if let Some(parent) = path.parent() {
-                        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                    }
-                    fs::write(&path, text).map_err(|e| e.to_string())?;
-                }
-                None => {
-                    let _ = fs::remove_file(&path);
-                }
-            }
-        }
-    }
-    if let Some(script) = play["shell"].as_str() {
-        let output = Command::new("sh")
-            .args(["-c", script])
-            .current_dir(&worktree)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| e.to_string())?;
-        record(
-            &calls,
-            &json!({ "key": format!("shell:{key}"), "request": outcome(&output) }),
-        )?;
-    }
-    let factory = script["factory"].as_str().ok_or("no factory binary")?;
-    if let Some(events) = play["orf"].as_array() {
-        for (number, event) in events.iter().enumerate() {
-            let text = event.to_string();
-            let mut command = Command::new(factory);
-            command.args(["review", "append"]).current_dir(&worktree);
-            // Each form in turn: a file, stdin (a review worker can't write files), inline.
-            let output = match number % 3 {
-                0 => {
-                    let file = dir.join(format!("orf-{index}-{number}.json"));
-                    fs::write(&file, &text).map_err(|e| e.to_string())?;
-                    command.arg(&file).stdin(Stdio::null()).output()
-                }
-                1 => {
-                    let mut child = command
-                        .arg("-")
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::piped())
-                        .spawn()
-                        .map_err(|e| e.to_string())?;
-                    if let Some(mut stdin) = child.stdin.take() {
-                        stdin
-                            .write_all(text.as_bytes())
-                            .map_err(|e| e.to_string())?;
-                    }
-                    child.wait_with_output()
-                }
-                _ => command.arg(&text).stdin(Stdio::null()).output(),
-            }
-            .map_err(|e| e.to_string())?;
-            let mut result = outcome(&output);
-            result["form"] = json!(["file", "stdin", "inline"][number % 3]);
-            record(
-                &calls,
-                &json!({ "key": format!("orf:{key}"), "request": result }),
-            )?;
-        }
-    }
-    if let Some(commands) = play["factory"].as_array() {
-        for args in commands {
-            let args: Vec<&str> = args
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            let output = Command::new(factory)
-                .args(&args)
-                .current_dir(&worktree)
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|e| e.to_string())?;
-            let mut result = outcome(&output);
-            result["args"] = json!(args);
-            record(
-                &calls,
-                &json!({ "key": format!("factory:{key}"), "request": result }),
-            )?;
-        }
-    }
-    if let Some(pid_file) = play["child"].as_str() {
-        let child = Command::new("sleep")
-            .arg("60")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let temp = format!("{pid_file}.tmp");
-        fs::write(&temp, child.id().to_string()).map_err(|e| e.to_string())?;
-        fs::rename(&temp, pid_file).map_err(|e| e.to_string())?;
-    }
-    if let Some(millis) = play["sleep_ms"].as_u64() {
-        sleep(Duration::from_millis(millis));
-    }
-    if let Some(text) = play["stdout"].as_str() {
+    let play = Play::new(&script, &key, &request, &worktree, &dir)?;
+    play.act()?;
+    if let Some(text) = play.play["stdout"].as_str() {
         print!("{text}");
     } else {
-        let mut result = match &play["result"] {
-            Value::Object(_) => play["result"].clone(),
+        let mut result = match &play.play["result"] {
+            Value::Object(_) => play.play["result"].clone(),
             _ => json!({
                 "structured_output": { "status": "done", "summary": format!("{key} done") },
                 "cost_usd": 0.01,
@@ -241,8 +130,249 @@ fn play() -> Result<u8, String> {
         }
         println!("{result}");
     }
-    let code = play["exit"].as_u64().unwrap_or(0);
-    u8::try_from(code).map_err(|e| e.to_string())
+    play.exit()
+}
+
+/// Claude Code 2.1.352 as far as the launcher sees it: `--version`, the flags, stdin, and
+/// one result object on stdout. The key of a play is the worker, read from `--settings`
+/// (`.factory/workers/<worker>/settings.json`), or `choice:<worker>` when the result schema
+/// asks for a choice. The script is `FACTORY_TEST_WORKER_SCRIPT`, else `script.json` beside
+/// the link; its `version` replaces the version this fake reports. A play's `result` is
+/// merged over a successful result; `session_id` defaults to the `--session-id` or
+/// `--resume` value.
+fn claude(called: &Path) -> Result<u8, String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let script_path = std::env::var_os("FACTORY_TEST_WORKER_SCRIPT")
+        .map(PathBuf::from)
+        .or_else(|| called.parent().map(|dir| dir.join("script.json")))
+        .ok_or("no script: set FACTORY_TEST_WORKER_SCRIPT or call claude by its path")?;
+    let script: Value = read_json(&script_path)?;
+    if args.iter().any(|arg| arg == "--version") {
+        let version = script["version"].as_str().unwrap_or("2.1.352");
+        println!("{version} (Claude Code)");
+        return Ok(0);
+    }
+    let value = |flag: &str| {
+        args.iter()
+            .position(|arg| arg == flag)
+            .and_then(|at| args.get(at + 1))
+            .cloned()
+    };
+    let mut stdin = String::new();
+    std::io::stdin()
+        .read_to_string(&mut stdin)
+        .map_err(|e| e.to_string())?;
+    let settings = PathBuf::from(value("--settings").ok_or("no --settings")?);
+    let worker = settings
+        .parent()
+        .and_then(Path::file_name)
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or("--settings is not in a worker's directory")?;
+    let choice = value("--json-schema").is_some_and(|schema| schema.contains("\"choice\""));
+    let key = if choice {
+        format!("choice:{worker}")
+    } else {
+        worker
+    };
+    let session = value("--session-id")
+        .or_else(|| value("--resume"))
+        .unwrap_or_default();
+    let worktree = std::env::current_dir().map_err(|e| e.to_string())?;
+    let request = json!({ "argv": args, "stdin": stdin, "cwd": worktree, "session": session });
+    let dir = script_path
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or("the script has no directory")?;
+    let play = Play::new(&script, &key, &request, &worktree, &dir)?;
+    play.act()?;
+    if let Some(text) = play.play["stdout"].as_str() {
+        print!("{text}");
+    } else {
+        let structured = if choice {
+            json!({ "choice": "nowhere" })
+        } else {
+            json!({ "status": "done", "summary": format!("{key} done") })
+        };
+        let mut result = json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "num_turns": 2,
+            "total_cost_usd": 0.02,
+            "session_id": session,
+            "structured_output": structured,
+            "permission_denials": [],
+        });
+        if let Value::Object(fields) = &play.play["result"] {
+            for (name, field) in fields {
+                result[name] = field.clone();
+            }
+        }
+        println!("{result}");
+    }
+    play.exit()
+}
+
+/// One launch's play: what the scripted worker does before it prints its result.
+struct Play<'a> {
+    play: Value,
+    key: String,
+    index: usize,
+    script: &'a Value,
+    calls: PathBuf,
+    worktree: &'a Path,
+    dir: &'a Path,
+}
+
+impl<'a> Play<'a> {
+    /// The n-th play of `key`, after recording this launch's `request` in `calls`.
+    fn new(
+        script: &'a Value,
+        key: &str,
+        request: &Value,
+        worktree: &'a Path,
+        dir: &'a Path,
+    ) -> Result<Play<'a>, String> {
+        let calls = PathBuf::from(script["calls"].as_str().ok_or("no calls file")?);
+        let index = fs::read_to_string(&calls)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|call| call["key"] == key)
+            .count();
+        record(&calls, &json!({ "key": key, "request": request }))?;
+        let plays = script["plays"][key].as_array();
+        let play = match plays {
+            Some(plays) if !plays.is_empty() => plays[index.min(plays.len() - 1)].clone(),
+            _ if key.starts_with("choice:") => return Err(format!("no play for {key}")),
+            _ => json!({}),
+        };
+        Ok(Play {
+            play,
+            key: key.to_string(),
+            index,
+            script,
+            calls,
+            worktree,
+            dir,
+        })
+    }
+
+    fn exit(&self) -> Result<u8, String> {
+        let code = self.play["exit"].as_u64().unwrap_or(0);
+        u8::try_from(code).map_err(|e| e.to_string())
+    }
+
+    /// Everything but the result, in the order the module documents.
+    fn act(&self) -> Result<(), String> {
+        let (play, key, index, calls) = (&self.play, &self.key, self.index, &self.calls);
+        let (worktree, dir) = (self.worktree, self.dir);
+        if let Some(files) = play["write"].as_object() {
+            for (path, content) in files {
+                let path = worktree.join(path);
+                match content.as_str() {
+                    Some(text) => {
+                        if let Some(parent) = path.parent() {
+                            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                        }
+                        fs::write(&path, text).map_err(|e| e.to_string())?;
+                    }
+                    None => {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+        if let Some(script) = play["shell"].as_str() {
+            let output = Command::new("sh")
+                .args(["-c", script])
+                .current_dir(worktree)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| e.to_string())?;
+            record(
+                calls,
+                &json!({ "key": format!("shell:{key}"), "request": outcome(&output) }),
+            )?;
+        }
+        let factory = self.script["factory"].as_str().ok_or("no factory binary")?;
+        if let Some(events) = play["orf"].as_array() {
+            for (number, event) in events.iter().enumerate() {
+                let text = event.to_string();
+                let mut command = Command::new(factory);
+                command.args(["review", "append"]).current_dir(worktree);
+                // Each form in turn: a file, stdin (a review worker can't write files), inline.
+                let output = match number % 3 {
+                    0 => {
+                        let file = dir.join(format!("orf-{index}-{number}.json"));
+                        fs::write(&file, &text).map_err(|e| e.to_string())?;
+                        command.arg(&file).stdin(Stdio::null()).output()
+                    }
+                    1 => {
+                        let mut child = command
+                            .arg("-")
+                            .stdin(Stdio::piped())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::piped())
+                            .spawn()
+                            .map_err(|e| e.to_string())?;
+                        if let Some(mut stdin) = child.stdin.take() {
+                            stdin
+                                .write_all(text.as_bytes())
+                                .map_err(|e| e.to_string())?;
+                        }
+                        child.wait_with_output()
+                    }
+                    _ => command.arg(&text).stdin(Stdio::null()).output(),
+                }
+                .map_err(|e| e.to_string())?;
+                let mut result = outcome(&output);
+                result["form"] = json!(["file", "stdin", "inline"][number % 3]);
+                record(
+                    calls,
+                    &json!({ "key": format!("orf:{key}"), "request": result }),
+                )?;
+            }
+        }
+        if let Some(commands) = play["factory"].as_array() {
+            for args in commands {
+                let args: Vec<&str> = args
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let output = Command::new(factory)
+                    .args(&args)
+                    .current_dir(worktree)
+                    .stdin(Stdio::null())
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                let mut result = outcome(&output);
+                result["args"] = json!(args);
+                record(
+                    calls,
+                    &json!({ "key": format!("factory:{key}"), "request": result }),
+                )?;
+            }
+        }
+        if let Some(pid_file) = play["child"].as_str() {
+            let child = Command::new("sleep")
+                .arg("60")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            let temp = format!("{pid_file}.tmp");
+            fs::write(&temp, child.id().to_string()).map_err(|e| e.to_string())?;
+            fs::rename(&temp, pid_file).map_err(|e| e.to_string())?;
+        }
+        if let Some(millis) = play["sleep_ms"].as_u64() {
+            sleep(Duration::from_millis(millis));
+        }
+        Ok(())
+    }
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {

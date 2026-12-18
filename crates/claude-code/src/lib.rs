@@ -1,8 +1,10 @@
 //! Claude Code integration (DESIGN §4): `sync` turns a factory into the files headless workers
-//! and the control room need in a product repository.
+//! and the control room need in a product repository, and [`ClaudeLauncher`] starts each worker
+//! from them.
 
 mod control;
 mod error;
+mod launcher;
 mod lock;
 mod pattern;
 mod skills;
@@ -19,7 +21,10 @@ use profile::Factory;
 
 pub use control::CONTROL_HOOKS;
 pub use error::Error;
-pub use lock::verify;
+pub use launcher::{
+    ClaudeLauncher, Limits, MAX_BUDGET_USD, MAX_TURNS, SyncedWriteRules, check_version, read_result,
+};
+pub use lock::{SyncLock, read_lock, verify, verify_worker};
 pub use pattern::{WritePolicy, matches};
 pub use worker::RUNTIME_DENY;
 
@@ -27,6 +32,12 @@ use error::io;
 
 /// The Claude Code version the generated files were checked against (DESIGN §4).
 pub const CLAUDE_CODE_VERSION: &str = "2.1.352";
+
+/// What `sync` would refuse in the factory's hook folders and worker models, one message each.
+/// `factory validate` reports them too, so a factory fails before any sync.
+pub fn validate(factory: &Factory) -> Vec<String> {
+    validate::factory(factory)
+}
 
 /// Where repo `x` of `x-skill-sources` is fetched from: a git URL or a local path.
 pub type Locate = Box<dyn Fn(&str) -> Result<String, String>>;

@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
@@ -13,8 +13,8 @@ use clap::{Args, Subcommand};
 use profile::Factory;
 use runtime::{
     AnyPath, CheckPurpose, Driver, Error, Event, GitPublisher, GitWorkspace, Item, ItemKind,
-    NewRun, Outcome, ProgramLauncher, Progress, PsProcesses, RandomIds, Record, RefReview, Seams,
-    ShellCommands, StartMode, Store, SystemClock,
+    Launcher, NewRun, Outcome, ProgramLauncher, Progress, PsProcesses, RandomIds, Record,
+    RefReview, Seams, ShellCommands, StartMode, Store, SystemClock, WriteRules,
 };
 use time::OffsetDateTime;
 
@@ -27,8 +27,11 @@ const STOP_POLL: Duration = Duration::from_millis(50);
 pub enum RunCommand {
     /// Create a run in the product repository you are in, and print its id.
     ///
+    /// When the repository was synced, the synced files must match `.factory/sync.lock`, be
+    /// for this factory and version, and be committed.
+    ///
     /// Exit codes: 0 created; 1 the factory has errors, or the ticket has an unfinished run;
-    /// 2 not in a git repository, usage, or another error.
+    /// 2 not in a git repository, the synced files refused, usage, or another error.
     Start {
         /// The directory holding `factory.yaml`.
         factory: PathBuf,
@@ -43,12 +46,13 @@ pub enum RunCommand {
         ticket: Option<String>,
     },
     /// Drive a run until it is done or failed, waiting at gates. Prints every event. Ctrl-C
-    /// ends its workers and leaves the run for `resume`.
+    /// ends its workers and leaves the run for `resume`. Workers are Claude Code, from the
+    /// files `factory sync` wrote, unless `--launcher` names a program.
     ///
     /// Exit codes: 0 done; 1 failed; 3 interrupted, needs `resume`; 2 anything else.
     Drive(DriveArgs),
-    /// Drive a run whose driver is gone: stop its leftover workers, put the worktree back at
-    /// the last commit and start the current stages again.
+    /// Drive a run whose driver is gone: stop its leftover workers, put the branch and the
+    /// worktree back at the last commit the runtime recorded and start the current stages again.
     ///
     /// Exit codes: as for `drive`.
     Resume(DriveArgs),
@@ -90,13 +94,19 @@ pub struct DriveArgs {
     /// Seconds a worker may run before its process group is ended.
     #[arg(long, value_name = "SECONDS", default_value_t = 3600.0)]
     worker_timeout: f64,
+    /// Claude Code's `--max-turns` for each stage start.
+    #[arg(long, value_name = "N", default_value_t = claude_code::MAX_TURNS, conflicts_with = "launcher")]
+    max_turns: u32,
+    /// Claude Code's `--max-budget-usd` for each stage start.
+    #[arg(long, value_name = "USD", default_value_t = claude_code::MAX_BUDGET_USD, conflicts_with = "launcher")]
+    max_budget_usd: f64,
 }
 
 /// Why a command stopped, with its exit code.
-struct Fail(u8, String);
+pub(crate) struct Fail(pub u8, pub String);
 
 impl Fail {
-    fn usage(message: impl Into<String>) -> Fail {
+    pub(crate) fn usage(message: impl Into<String>) -> Fail {
         Fail(2, message.into())
     }
 }
@@ -159,7 +169,7 @@ fn human() -> Result<(), Fail> {
 }
 
 /// The product repository's main checkout, from wherever this was called.
-fn product() -> Result<PathBuf, Fail> {
+pub(crate) fn product() -> Result<PathBuf, Fail> {
     let here = std::env::current_dir().map_err(|e| Fail::usage(e.to_string()))?;
     runtime::product_repo(&here).map_err(|e| Fail::usage(e.to_string()))
 }
@@ -240,6 +250,7 @@ fn start(
             .map_err(|e| Fail::usage(format!("{}: {e}", file.display())))?,
         (None, None) => return Err(Fail::usage("give --idea or --input")),
     };
+    synced_for_start(&repo, &factory)?;
     let seam = |e: runtime::SeamError| Fail::usage(e.to_string());
     runtime::check_identity(&repo).map_err(seam)?;
     runtime::exclude_run_directory(&repo).map_err(seam)?;
@@ -289,34 +300,127 @@ fn start(
     Ok(0)
 }
 
-fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
-    let Some(program) = args.launcher else {
+/// DESIGN §4: when the repository was synced, a run starts only from what `sync` wrote, for
+/// this factory, and committed, since the run's worktree holds only what is committed.
+fn synced_for_start(repo: &Path, factory: &Factory) -> Result<(), Fail> {
+    let Some(lock) = claude_code::read_lock(repo).map_err(|e| Fail::usage(e.to_string()))? else {
+        return Ok(());
+    };
+    claude_code::verify(repo, repo).map_err(|e| Fail::usage(e.to_string().trim_end()))?;
+    if lock.factory != factory.name || lock.version != factory.version {
+        return Err(Fail::usage(format!(
+            "the repository was synced for {} {}, not {} {}; run `factory sync` and commit .claude/",
+            lock.factory, lock.version, factory.name, factory.version
+        )));
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["status", "--porcelain", "--"])
+        .args(SYNCED_PATHS)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Fail::usage(format!("cannot run git: {e}")))?;
+    let changed = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() || !changed.trim().is_empty() {
+        return Err(Fail::usage(format!(
+            "commit the synced files first: the run's worktree holds only what is committed\n{}",
+            changed.trim_end()
+        )));
+    }
+    Ok(())
+}
+
+/// What `sync` writes in the product repository that the run's worktree must have.
+const SYNCED_PATHS: [&str; 3] = [
+    ".claude/skills",
+    ".claude/commands",
+    ".claude/settings.json",
+];
+
+/// A drive's launcher and the write rules its workers are checked against.
+type Workers = (Box<dyn Launcher>, Box<dyn WriteRules>);
+
+/// The launcher and the write rules of a drive: a given program with no rules, or Claude Code
+/// with the rules `sync` fixed.
+fn workers(
+    args: &DriveArgs,
+    repo: &Path,
+    factory: &Factory,
+    worktree: &Path,
+) -> Result<Workers, Fail> {
+    let limit = Duration::from_secs_f64(args.worker_timeout);
+    if let Some(program) = &args.launcher {
+        // Workers start in the worktree: a relative path must not be read from there.
+        let program = if program.components().count() > 1 {
+            fs::canonicalize(program)
+                .map_err(|e| Fail::usage(format!("{}: {e}", program.display())))?
+        } else {
+            program.clone()
+        };
+        return Ok((
+            Box::new(ProgramLauncher::new(program, limit)),
+            Box::new(AnyPath),
+        ));
+    }
+    if !(args.max_budget_usd.is_finite() && args.max_budget_usd > 0.0) || args.max_turns == 0 {
         return Err(Fail::usage(
-            "give --launcher <program>; Claude Code as the default launcher arrives in M4",
+            "--max-turns and --max-budget-usd take positive numbers",
+        ));
+    }
+    let lock = claude_code::read_lock(repo).map_err(|e| Fail::usage(e.to_string()))?;
+    let Some(lock) = lock else {
+        return Err(Fail::usage(
+            "this repository was never synced: run `factory sync <factory>` first, and commit .claude/",
         ));
     };
+    if lock.factory != factory.name || lock.version != factory.version {
+        return Err(Fail::usage(format!(
+            "the repository was synced for {} {}, not {} {}; run `factory sync` first",
+            lock.factory, lock.version, factory.name, factory.version
+        )));
+    }
+    claude_code::check_version(Path::new(CLAUDE)).map_err(Fail::usage)?;
+    claude_code::verify(repo, worktree).map_err(|e| Fail::usage(e.to_string().trim_end()))?;
+    let rules =
+        claude_code::SyncedWriteRules::load(repo, factory.workers.keys().map(String::as_str))
+            .map_err(|e| Fail::usage(e.to_string().trim_end()))?;
+    let limits = claude_code::Limits {
+        max_turns: args.max_turns,
+        max_budget_usd: args.max_budget_usd,
+    };
+    let mut launcher = claude_code::ClaudeLauncher::new(CLAUDE, repo, limits, limit);
+    // `factory review append` in a worker must be this factory, also when it isn't installed.
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        launcher = launcher.with_tools_first(&dir);
+    }
+    Ok((Box::new(launcher), Box::new(rules)))
+}
+
+/// Claude Code, as found on the `PATH`.
+const CLAUDE: &str = "claude";
+
+fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
     if !(args.worker_timeout.is_finite() && args.worker_timeout > 0.0) {
         return Err(Fail::usage(
             "--worker-timeout takes a positive number of seconds",
         ));
     }
-    // Workers start in the worktree: a relative path must not be read from there.
-    let program = if program.components().count() > 1 {
-        fs::canonicalize(&program)
-            .map_err(|e| Fail::usage(format!("{}: {e}", program.display())))?
-    } else {
-        program
-    };
     let repo = product()?;
-    let store = resolve(&repo, args.run)?;
+    let store = resolve(&repo, args.run.clone())?;
     let state = store.state()?;
     let factory = load(Path::new(&state.factory.reference), 2)?;
+    let (launcher, write_rules) = workers(&args, &repo, &factory, &store.worktree())?;
     let review = RefReview::new(&repo, &state.id).map_err(|e| Fail::usage(e.to_string()))?;
     let workspace = GitWorkspace::open(store.worktree(), &state.branch);
-    let launcher = ProgramLauncher::new(program, Duration::from_secs_f64(args.worker_timeout));
     let publisher = GitPublisher::new(&repo);
     let seams = Seams {
-        launcher: &launcher,
+        launcher: launcher.as_ref(),
         workspace: &workspace,
         review: &review,
         commands: &ShellCommands,
@@ -324,8 +428,7 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
         clock: &SystemClock,
         ids: &RandomIds,
         processes: &PsProcesses,
-        // A plain program has no write rules; Claude Code workers will bring theirs.
-        write_rules: &AnyPath,
+        write_rules: write_rules.as_ref(),
     };
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
@@ -423,6 +526,17 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
     for record in &report.history {
         let _ = writeln!(out, "  {}", describe(record));
     }
+    let _ = writeln!(out, "summaries:");
+    if run.summaries.is_empty() {
+        let _ = writeln!(out, "  none");
+    }
+    // Whole: a define run's tickets exist nowhere else.
+    for summary in &run.summaries {
+        let _ = writeln!(out, "  {}, round {}:", summary.stage, summary.round);
+        for line in summary.summary.lines() {
+            let _ = writeln!(out, "    {line}");
+        }
+    }
     let _ = writeln!(out, "failed checks:");
     if report.failed_checks.is_empty() {
         let _ = writeln!(out, "  none");
@@ -518,7 +632,7 @@ fn node(stage: &Option<String>) -> &str {
 }
 
 /// One event as one line.
-fn describe(record: &Record) -> String {
+pub(crate) fn describe(record: &Record) -> String {
     let detail = match &record.event {
         Event::RunCreated { id, branch, .. } => format!("run-created {id} on {branch}"),
         Event::RunStarted { base, .. } => format!("run-started at {}", short(base)),
@@ -542,6 +656,7 @@ fn describe(record: &Record) -> String {
             exit_code,
             timed_out,
             outcome,
+            denials,
             ..
         } => {
             let outcome = match outcome {
@@ -551,7 +666,13 @@ fn describe(record: &Record) -> String {
                 Outcome::Interrupted => "interrupted".to_string(),
             };
             let limit = if *timed_out { ", timed out" } else { "" };
-            format!("worker-exited {stage} round {round}: {outcome} (exit {exit_code}{limit})")
+            let denied = match denials.len() {
+                0 => String::new(),
+                n => format!(", {n} tool calls denied"),
+            };
+            format!(
+                "worker-exited {stage} round {round}: {outcome} (exit {exit_code}{limit}{denied})"
+            )
         }
         Event::Interrupted { stages, requested } => {
             let how = if *requested { " (stop requested)" } else { "" };

@@ -1,0 +1,73 @@
+//! `factory sync`: writes what headless workers and the control room need into a product
+//! repository (DESIGN §4, "What a worker may do").
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use claude_code::{Error, Options};
+
+use crate::run::{Fail, product};
+
+pub fn run(factory_dir: &Path, product_repo: Option<PathBuf>) -> ExitCode {
+    match sync(factory_dir, product_repo) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Fail(code, message)) => {
+            eprintln!("factory sync: {}", message.trim_end());
+            ExitCode::from(code)
+        }
+    }
+}
+
+fn sync(factory_dir: &Path, product_repo: Option<PathBuf>) -> Result<(), Fail> {
+    let repo = match product_repo {
+        Some(repo) => repo,
+        None => product()?,
+    };
+    if !factory_dir.join("factory.yaml").is_file() {
+        return Err(Fail(
+            1,
+            format!("no factory.yaml in {}", factory_dir.display()),
+        ));
+    }
+    let loaded = profile::load(factory_dir);
+    for diagnostic in &loaded.diagnostics {
+        eprintln!("{diagnostic}");
+    }
+    let factory = match loaded.factory {
+        Some(factory) if !loaded.has_errors() => factory,
+        _ => {
+            return Err(Fail(
+                1,
+                format!("the factory in {} has errors", factory_dir.display()),
+            ));
+        }
+    };
+    claude_code::check_version(Path::new("claude")).map_err(Fail::usage)?;
+    let options = Options::from_env().map_err(|e| Fail::usage(e.to_string()))?;
+    let report = claude_code::sync(&factory, &repo, &options).map_err(|error| match error {
+        Error::Invalid(_) => Fail(1, error.to_string()),
+        _ => Fail::usage(error.to_string()),
+    })?;
+    println!(
+        "synced {} {} into {}",
+        factory.name,
+        factory.version,
+        repo.display()
+    );
+    for (what, paths) in [
+        ("written", &report.written),
+        ("removed", &report.removed),
+        ("fetched", &report.fetched),
+    ] {
+        if !paths.is_empty() {
+            println!("{what}:");
+            for path in paths {
+                println!("  {path}");
+            }
+        }
+    }
+    println!(
+        "now commit .claude/ (`git add .claude && git commit`): a run's worktree has only what is committed"
+    );
+    Ok(())
+}

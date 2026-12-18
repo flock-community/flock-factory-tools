@@ -390,9 +390,14 @@ fn an_interrupted_worker_is_resumed_in_the_same_round() {
     assert_eq!(w.launcher.order().len(), 3);
     assert_eq!(w.workspace.restores(), 0);
 
+    let recorded = w.state().head.unwrap();
     assert_eq!(w.resume(), Progress::Waiting);
     w.only(ItemKind::Gate);
-    assert_eq!(w.workspace.restores(), 1);
+    assert_eq!(
+        w.workspace.resets(),
+        [recorded],
+        "back at the recorded head"
+    );
     for stage in ["build", "acceptance-tests"] {
         let calls = w.launcher.stage(stage);
         assert_eq!(calls.len(), 2, "{stage}");
@@ -1103,9 +1108,15 @@ fn a_stale_lock_is_taken_over_by_resume_only() {
     );
 
     w.processes.alive(4242, "later");
+    let recorded = w.state().head.unwrap();
     assert_eq!(w.resume(), Progress::Done);
     assert!(!lock.exists());
-    assert_eq!(w.workspace.restores(), 1);
+    assert_eq!(
+        w.workspace.resets(),
+        [recorded],
+        "back at the head the runtime recorded"
+    );
+    assert_eq!(w.workspace.restores(), 0);
 }
 
 #[test]

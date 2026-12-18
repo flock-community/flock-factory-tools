@@ -65,6 +65,7 @@ pub fn output(structured_output: Value) -> LaunchResult {
         turns: Some(4),
         timed_out: false,
         command_line: None,
+        ..LaunchResult::default()
     }
 }
 
