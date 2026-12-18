@@ -1,8 +1,9 @@
 //! The `orf` binary itself; `factory orf` is tested against the same output in crates/cli.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn orf(args: &[&str]) -> (i32, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_orf"))
@@ -64,4 +65,278 @@ fn orf_usage_errors_exit_2() {
         .0,
         2
     );
+}
+
+// --- a log under a git ref ---
+
+/// A fresh git repository in the system temp directory (not under `target/`, which sits
+/// inside a repository in a checkout), removed when dropped.
+struct Repo(PathBuf);
+
+impl Repo {
+    fn new(name: &str) -> Repo {
+        let repo = Repo::plain(name);
+        git(&repo.0, &["init", "-q", "-b", "main"]);
+        repo
+    }
+
+    fn plain(name: &str) -> Repo {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "orf-cli-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Repo(dir)
+    }
+
+    fn path(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// `orf` with git's user and system configuration hidden, so nothing depends on them.
+fn orf_in(dir: &Path, args: &[&str]) -> (i32, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_orf"))
+        .current_dir(dir)
+        .args(args)
+        .env("HOME", dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    (
+        output.status.code().unwrap(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+/// Each line of the example as its own event file, in order.
+fn event_files(repo: &Repo, name: &str) -> Vec<PathBuf> {
+    let dir = repo.0.join(format!("events-{name}"));
+    fs::create_dir_all(&dir).unwrap();
+    fs::read_to_string(example(&format!("{name}.review.jsonl")))
+        .unwrap()
+        .lines()
+        .enumerate()
+        .map(|(i, line)| {
+            let file = dir.join(format!("{i}.json"));
+            fs::write(&file, line).unwrap();
+            file
+        })
+        .collect()
+}
+
+#[test]
+fn appending_each_example_to_a_ref_gives_its_view() {
+    for name in ["minimal", "full", "rework"] {
+        let repo = Repo::new(name);
+        let events = event_files(&repo, name);
+        for event in &events {
+            let (code, stdout, stderr) = orf_in(
+                &repo.0,
+                &[
+                    "append",
+                    "--ref",
+                    "refs/orf/demo",
+                    "--repo",
+                    repo.path(),
+                    event.to_str().unwrap(),
+                ],
+            );
+            assert_eq!(
+                (code, stdout.as_str(), stderr.as_str()),
+                (0, "", ""),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            git(&repo.0, &["rev-list", "--count", "refs/orf/demo"]),
+            format!("{}\n", events.len())
+        );
+        let (code, stdout, _) = orf_in(&repo.0, &["view", "--ref", "refs/orf/demo"]);
+        assert_eq!(code, 0, "{name}");
+        assert_eq!(
+            stdout,
+            fs::read_to_string(example(&format!("{name}.review.json"))).unwrap()
+        );
+
+        let file = example(&format!("{name}.review.jsonl"));
+        for check in [
+            vec!["no-open-blocking"],
+            vec!["tag-below", "attention", "0.7"],
+        ] {
+            let mut from_ref = vec!["check", "--ref", "refs/orf/demo"];
+            from_ref.extend(&check);
+            let mut from_file = vec!["check", file.as_str()];
+            from_file.extend(&check);
+            assert_eq!(
+                orf_in(&repo.0, &from_ref),
+                orf(&from_file),
+                "{name} {check:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_files_and_the_index_are_left_alone() {
+    let repo = Repo::new("untouched");
+    let events = event_files(&repo, "minimal");
+    let status = git(&repo.0, &["status", "--porcelain", "--untracked-files=all"]);
+    for event in &events {
+        orf_in(
+            &repo.0,
+            &["append", "--ref", "refs/orf/x", event.to_str().unwrap()],
+        );
+    }
+    assert_eq!(
+        git(&repo.0, &["status", "--porcelain", "--untracked-files=all"]),
+        status
+    );
+    assert_eq!(
+        git(&repo.0, &["for-each-ref", "--format=%(refname)"]),
+        "refs/orf/x\n"
+    );
+}
+
+#[test]
+fn a_ref_that_does_not_exist_is_an_empty_log() {
+    let repo = Repo::new("empty");
+    for args in [
+        vec!["view", "--ref", "refs/orf/none"],
+        vec!["check", "--ref", "refs/orf/none", "no-open-blocking"],
+    ] {
+        let (code, stdout, stderr) = orf_in(&repo.0, &args);
+        assert_eq!(code, 3, "{args:?}: {stderr}");
+        assert_eq!(stdout, "");
+    }
+    assert_eq!(
+        git(&repo.0, &["for-each-ref"]),
+        "",
+        "reading creates nothing"
+    );
+}
+
+#[test]
+fn a_refused_append_to_a_ref_exits_1_and_moves_nothing() {
+    let repo = Repo::new("refused");
+    let events = event_files(&repo, "full");
+    let first = events[0].to_str().unwrap();
+    assert_eq!(
+        orf_in(&repo.0, &["append", "--ref", "refs/orf/x", first]).0,
+        0
+    );
+    let before = git(&repo.0, &["rev-parse", "refs/orf/x"]);
+    // The last event of `full` targets comments that are not in the log yet.
+    let last = events.last().unwrap().to_str().unwrap();
+    let (code, _, stderr) = orf_in(&repo.0, &["append", "--ref", "refs/orf/x", last]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.starts_with("error["), "{stderr}");
+    // The same event twice: exit 0, no second commit.
+    assert_eq!(
+        orf_in(&repo.0, &["append", "--ref", "refs/orf/x", first]).0,
+        0
+    );
+    assert_eq!(git(&repo.0, &["rev-parse", "refs/orf/x"]), before);
+}
+
+#[test]
+fn ref_usage_errors_exit_2() {
+    let repo = Repo::new("usage");
+    let plain = Repo::plain("not-a-repo");
+    let events = event_files(&repo, "minimal");
+    let event = events[0].to_str().unwrap();
+    let log = example("full.review.jsonl");
+    for (args, says) in [
+        (vec!["append", event], "--ref"),
+        (
+            vec!["append", &log, event, "--ref", "refs/orf/x"],
+            "not both",
+        ),
+        (vec!["append", "--repo", repo.path(), &log, event], "--ref"),
+        (vec!["view"], "--ref"),
+        (
+            vec!["view", &log, "--ref", "refs/orf/x"],
+            "cannot be used with",
+        ),
+        (
+            vec!["view", &log, "--repo", repo.path()],
+            "--repo goes with --ref",
+        ),
+        (
+            vec!["check", &log, "--ref", "refs/orf/x", "no-open-blocking"],
+            "cannot be used with",
+        ),
+        (vec!["check", "--ref", "refs/orf/x"], "COMMAND"),
+        (
+            vec!["view", "--ref", "refs/heads/main"],
+            "branches and tags",
+        ),
+        (
+            vec!["append", "--ref", "refs/tags/v1", event],
+            "branches and tags",
+        ),
+        (vec!["view", "--ref", "orf/x"], "refs/"),
+        (vec!["view", "--ref", "refs/orf/a..b"], "check-ref-format"),
+        (
+            vec!["view", "--ref", "refs/orf/x", "--repo", plain.path()],
+            "git init",
+        ),
+        (
+            vec![
+                "append",
+                "--ref",
+                "refs/orf/x",
+                "--repo",
+                plain.path(),
+                event,
+            ],
+            "git init",
+        ),
+    ] {
+        let (code, stdout, stderr) = orf_in(&repo.0, &args);
+        assert_eq!(code, 2, "{args:?}: {stderr}");
+        assert_eq!(stdout, "", "{args:?}");
+        assert!(stderr.contains(says), "{args:?}: {stderr}");
+    }
+    assert_eq!(git(&repo.0, &["for-each-ref"]), "", "nothing was written");
+    assert_eq!(
+        fs::read_dir(&plain.0).unwrap().count(),
+        0,
+        "nothing was written"
+    );
+}
+
+#[test]
+fn without_git_the_ref_form_says_so_and_exits_2() {
+    let repo = Repo::new("no-git");
+    let output = Command::new(env!("CARGO_BIN_EXE_orf"))
+        .args(["view", "--ref", "refs/orf/x", "--repo", repo.path()])
+        .env("PATH", repo.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("install git"), "{stderr}");
 }

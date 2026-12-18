@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::event::{parse_log, same_json};
 use crate::fold::{FoldOptions, State, fold_state};
+use crate::refstore::RefError;
 use crate::rule::{Diagnostic, Rule, Severity};
 use crate::schema::validate_event_schema;
 use crate::view::validate_view;
@@ -29,6 +30,8 @@ pub enum AppendError {
     Io(io::Error),
     /// The writer rules refuse the event, or the existing log is not valid.
     Refused(Vec<Diagnostic>),
+    /// The log under a git ref could not be read or moved.
+    Ref(RefError),
 }
 
 impl fmt::Display for AppendError {
@@ -39,11 +42,18 @@ impl fmt::Display for AppendError {
                 let lines: Vec<String> = diagnostics.iter().map(ToString::to_string).collect();
                 write!(f, "{}", lines.join("\n"))
             }
+            AppendError::Ref(error) => write!(f, "{error}"),
         }
     }
 }
 
 impl std::error::Error for AppendError {}
+
+impl From<RefError> for AppendError {
+    fn from(error: RefError) -> Self {
+        AppendError::Ref(error)
+    }
+}
 
 impl From<io::Error> for AppendError {
     fn from(error: io::Error) -> Self {
@@ -150,15 +160,21 @@ pub fn append(log: &Path, event: &Value) -> Result<Appended, AppendError> {
 }
 
 fn write_line(file: &mut File, text: &str, event: &Value) -> io::Result<()> {
+    file.write_all(with_line(text, event)?.as_bytes())?;
+    file.flush()?;
+    file.sync_all()
+}
+
+/// What to add to a log holding `text` to append `event`: one compact line in its key order,
+/// after a newline if the log doesn't end with one.
+pub(crate) fn with_line(text: &str, event: &Value) -> io::Result<String> {
     let mut line = String::new();
     if !text.is_empty() && !text.ends_with('\n') {
         line.push('\n');
     }
     line.push_str(&serde_json::to_string(event)?);
     line.push('\n');
-    file.write_all(line.as_bytes())?;
-    file.flush()?;
-    file.sync_all()
+    Ok(line)
 }
 
 /// The normal fold (with deferral) and its errors; warnings are dropped.

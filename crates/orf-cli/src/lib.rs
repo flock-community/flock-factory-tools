@@ -8,10 +8,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::Subcommand;
+use clap::{ArgGroup, Args, Subcommand};
 use orf::{
-    AppendError, Diagnostic, FoldOptions, Severity, append, check_anchors, fold, no_open_blocking,
-    parse_log, parse_unified_diff, tag_below, to_pretty,
+    AppendError, Diagnostic, FoldOptions, RefLog, Severity, append, check_anchors, fold,
+    no_open_blocking, parse_log, parse_unified_diff, tag_below, to_pretty,
 };
 use serde_json::Value;
 
@@ -24,27 +24,51 @@ const INCOMPLETE: u8 = 3;
 #[derive(Subcommand, Debug)]
 pub enum OrfCommand {
     /// Append one event (a file holding one JSON object) to a log.
+    #[command(
+        override_usage = "orf append <LOG> <EVENT>\n       orf append --ref <REF> [--repo <DIR>] <EVENT>"
+    )]
     Append {
-        /// The `*.review.jsonl` log; created when missing.
-        log: PathBuf,
-        /// File holding the event.
-        event: PathBuf,
+        /// The `*.review.jsonl` log (created when missing), then the file holding the event;
+        /// with `--ref`, only the event file.
+        #[arg(value_name = "LOG|EVENT", num_args = 1..=2, required = true)]
+        files: Vec<PathBuf>,
+        #[command(flatten)]
+        at: RefArgs,
     },
     /// Fold a log and print the view.
+    #[command(group = ArgGroup::new("source").required(true))]
     View {
         /// The `*.review.jsonl` log.
-        log: PathBuf,
+        #[arg(group = "source")]
+        log: Option<PathBuf>,
+        #[command(flatten)]
+        at: RefArgs,
         /// Unified diff to check anchors against.
         #[arg(long)]
         diff: Option<PathBuf>,
     },
     /// Gate checks over the folded view.
+    #[command(group = ArgGroup::new("source").required(true))]
     Check {
         /// The `*.review.jsonl` log.
-        log: PathBuf,
+        #[arg(group = "source")]
+        log: Option<PathBuf>,
+        #[command(flatten)]
+        at: RefArgs,
         #[command(subcommand)]
         check: CheckCommand,
     },
+}
+
+/// A log under a git ref instead of a file: every append is a commit on the ref.
+#[derive(Args, Debug)]
+pub struct RefArgs {
+    /// Use the log under this git ref, as in `refs/orf/<id>`, instead of a file.
+    #[arg(long = "ref", value_name = "REF", group = "source")]
+    pub git_ref: Option<String>,
+    /// The repository holding the ref [default: the current directory].
+    #[arg(long, value_name = "DIR", requires = "git_ref")]
+    pub repo: Option<PathBuf>,
 }
 
 /// The checks of Open Factory Profile §2.
@@ -65,10 +89,56 @@ pub enum CheckCommand {
 /// Run one `orf` command; diagnostics and failures go to stderr, a view to stdout.
 pub fn run(command: OrfCommand) -> ExitCode {
     ExitCode::from(match command {
-        OrfCommand::Append { log, event } => run_append(&log, &event),
-        OrfCommand::View { log, diff } => run_view(&log, diff.as_deref()),
-        OrfCommand::Check { log, check } => run_check(&log, &check),
+        OrfCommand::Append { files, at } => run_append(files, at),
+        OrfCommand::View { log, at, diff } => run_view(log, at, diff.as_deref()),
+        OrfCommand::Check { log, at, check } => run_check(log, at, &check),
     })
+}
+
+/// Where a log is: a file, or a ref in a repository.
+enum Log {
+    File(PathBuf),
+    Ref(RefLog),
+}
+
+impl Log {
+    /// Clap allows exactly one of a file and `--ref` for `view` and `check`; `append` is
+    /// checked here, and so is `--repo` beside a file, which clap's `requires` lets through
+    /// once the file conflicts with `--ref`.
+    fn locate(file: Option<PathBuf>, at: RefArgs) -> Result<Log, u8> {
+        match (file, at.git_ref) {
+            (Some(_), None) if at.repo.is_some() => Err(usage("--repo goes with --ref")),
+            (Some(file), None) => Ok(Log::File(file)),
+            (None, Some(name)) => {
+                let repo = at.repo.unwrap_or_else(|| PathBuf::from("."));
+                RefLog::new(repo, &name).map(Log::Ref).map_err(|error| {
+                    eprintln!("orf: {error}");
+                    USAGE_OR_IO
+                })
+            }
+            (Some(_), Some(_)) => Err(usage("give either a log file or --ref, not both")),
+            (None, None) => Err(usage("give a log file or --ref")),
+        }
+    }
+
+    /// The log's text; a ref that doesn't exist yet is an empty log.
+    fn text(&self) -> Result<String, u8> {
+        match self {
+            Log::File(path) => read(path),
+            Log::Ref(log) => match log.read() {
+                Ok(snapshot) => Ok(snapshot.map(|s| s.text).unwrap_or_default()),
+                Err(error) => {
+                    eprintln!("orf: {error}");
+                    Err(USAGE_OR_IO)
+                }
+            },
+        }
+    }
+}
+
+fn usage(message: &str) -> u8 {
+    eprintln!("orf: {message}");
+    USAGE_OR_IO
 }
 
 fn unit_interval(text: &str) -> Result<f64, String> {
@@ -78,33 +148,48 @@ fn unit_interval(text: &str) -> Result<f64, String> {
     }
 }
 
-fn run_append(log: &Path, event: &Path) -> u8 {
-    let text = match read(event) {
+fn run_append(mut files: Vec<PathBuf>, at: RefArgs) -> u8 {
+    let event = files.pop().expect("clap requires at least one file");
+    let log = match Log::locate(files.pop(), at) {
+        Ok(log) => log,
+        Err(code) => return code,
+    };
+    let text = match read(&event) {
         Ok(text) => text,
         Err(code) => return code,
     };
-    let event: Value = match serde_json::from_str(&text) {
-        Ok(event) => event,
+    let parsed: Value = match serde_json::from_str(&text) {
+        Ok(parsed) => parsed,
         Err(error) => {
             eprintln!("orf: {} is not one JSON value: {error}", event.display());
             return USAGE_OR_IO;
         }
     };
-    match append(log, &event) {
+    let appended = match &log {
+        Log::File(path) => append(path, &parsed).map_err(|error| match error {
+            AppendError::Io(error) => AppendError::Io(io::Error::new(
+                error.kind(),
+                format!("{}: {error}", path.display()),
+            )),
+            other => other,
+        }),
+        Log::Ref(log) => log.append(&parsed),
+    };
+    match appended {
         Ok(_) => OK,
-        Err(AppendError::Io(error)) => {
-            eprintln!("orf: {}: {error}", log.display());
-            USAGE_OR_IO
-        }
         Err(AppendError::Refused(diagnostics)) => {
             report(&diagnostics);
             FAILED
         }
+        Err(error) => {
+            eprintln!("orf: {error}");
+            USAGE_OR_IO
+        }
     }
 }
 
-fn run_view(log: &Path, diff: Option<&Path>) -> u8 {
-    let (view, mut diagnostics) = match load(log) {
+fn run_view(log: Option<PathBuf>, at: RefArgs, diff: Option<&Path>) -> u8 {
+    let (view, mut diagnostics) = match load(log, at) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
@@ -135,8 +220,8 @@ fn run_view(log: &Path, diff: Option<&Path>) -> u8 {
     }
 }
 
-fn run_check(log: &Path, check: &CheckCommand) -> u8 {
-    let (view, diagnostics) = match load(log) {
+fn run_check(log: Option<PathBuf>, at: RefArgs, check: &CheckCommand) -> u8 {
+    let (view, diagnostics) = match load(log, at) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
@@ -160,8 +245,8 @@ fn run_check(log: &Path, check: &CheckCommand) -> u8 {
 }
 
 /// Fold the log as a reader does (with deferral); report its diagnostics.
-fn load(log: &Path) -> Result<(Option<Value>, Vec<Diagnostic>), u8> {
-    let text = read(log)?;
+fn load(log: Option<PathBuf>, at: RefArgs) -> Result<(Option<Value>, Vec<Diagnostic>), u8> {
+    let text = Log::locate(log, at)?.text()?;
     let (events, mut diagnostics) = parse_log(&text);
     let folded = fold(&events, FoldOptions::default());
     diagnostics.extend(folded.diagnostics);

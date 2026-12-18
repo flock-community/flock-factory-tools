@@ -459,3 +459,73 @@ fn factory_orf_gives_the_same_output_as_orf() {
         )
     );
 }
+
+// --- a log under a git ref ---
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn factory_orf_passes_ref_logs_through() {
+    // In the system temp directory: `target/` sits inside a repository in a checkout.
+    let repo = std::env::temp_dir().join(format!("factory-orf-ref-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&repo);
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    let dir = path(&repo);
+    let text = read(&example("full.review.jsonl"));
+    for (i, event) in text.lines().enumerate() {
+        let file = repo.join(format!("{i}.json"));
+        fs::write(&file, event).unwrap();
+        let out = factory_orf(&[
+            "append",
+            "--ref",
+            "refs/orf/demo",
+            "--repo",
+            dir,
+            path(&file),
+        ]);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+    }
+    let out = factory_orf(&["view", "--ref", "refs/orf/demo", "--repo", dir]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.stdout, read(&example("full.review.json")));
+    assert_eq!(
+        git(&repo, &["rev-list", "--count", "refs/orf/demo"]),
+        format!("{}\n", text.lines().count())
+    );
+    let out = factory_orf(&[
+        "check",
+        "--ref",
+        "refs/orf/demo",
+        "--repo",
+        dir,
+        "no-open-blocking",
+    ]);
+    assert_eq!(out.code, 1);
+    assert_eq!(
+        factory_orf(&["view", "--ref", "refs/orf/none", "--repo", dir]).code,
+        3
+    );
+    for args in [
+        vec!["view", "--ref", "refs/heads/main", "--repo", dir],
+        vec![
+            "view",
+            &example("full.review.jsonl"),
+            "--ref",
+            "refs/orf/demo",
+        ],
+        vec!["append", "--ref", "refs/orf/demo"],
+    ] {
+        assert_eq!(factory_orf(&args).code, 2, "{args:?}");
+    }
+    let _ = fs::remove_dir_all(&repo);
+}
