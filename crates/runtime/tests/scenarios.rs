@@ -1108,6 +1108,38 @@ fn a_stale_lock_is_taken_over_by_resume_only() {
     assert_eq!(w.workspace.restores(), 1);
 }
 
+#[test]
+fn resume_ends_the_workers_a_dead_driver_left_behind() {
+    let w = World::new("leftover");
+    w.launcher.choose("ticket");
+    assert_eq!(w.drive(), Progress::Waiting);
+    let workers = w.store.dir().join("workers");
+    let pid = |dir: &str, text: &str| {
+        let file = workers.join(dir).join("pid");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, text).unwrap();
+        file
+    };
+    // Alive with the recorded start time: the worker. The same pid with another start time,
+    // or a pid that is gone, is someone else or no one.
+    w.processes.alive(5001, "then");
+    w.processes.alive(5002, "later");
+    let files = [
+        pid("ticket-1", r#"{"pid":5001,"started":"then"}"#),
+        pid("start/choice-1", r#"{"pid":5002,"started":"then"}"#),
+        pid("build-1", r#"{"pid":5003,"started":"then"}"#),
+        pid("risk-1", "half a"),
+    ];
+
+    assert!(w.try_drive().is_ok(), "drive leaves them alone");
+    assert!(w.processes.ended().is_empty());
+    assert!(files.iter().all(|file| file.exists()));
+
+    assert_eq!(w.resume(), Progress::Waiting);
+    assert_eq!(w.processes.ended(), [5001]);
+    assert!(files.iter().all(|file| !file.exists()));
+}
+
 // ---- events and state on disk
 
 #[test]

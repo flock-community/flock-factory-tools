@@ -26,11 +26,11 @@ pub(crate) struct AnswerFile {
     pub notes: Option<String>,
 }
 
-/// `lock`.
+/// `lock`, and a worker's `pid` file.
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
-struct LockFile {
-    pid: u32,
-    started: String,
+pub(crate) struct LockFile {
+    pub pid: u32,
+    pub started: String,
 }
 
 /// The run's lock, held by this process until dropped.
@@ -174,6 +174,32 @@ impl Store {
             "-- failed\n"
         });
         self.write(&path, &text)
+    }
+
+    /// Every `pid` file under `workers/`, with the process it names when it can be read.
+    pub(crate) fn worker_pids(&self) -> Result<Vec<(PathBuf, Option<LockFile>)>, Error> {
+        let mut found = Vec::new();
+        let mut dirs = vec![self.dir.join("workers")];
+        while let Some(dir) = dirs.pop() {
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(io_error(&dir)(error)),
+            };
+            for entry in entries {
+                let path = entry.map_err(io_error(&dir))?.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.file_name().is_some_and(|name| name == "pid") {
+                    let held = fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|text| serde_json::from_str(&text).ok());
+                    found.push((path, held));
+                }
+            }
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(found)
     }
 
     pub(crate) fn has_answer(&self, id: &str) -> bool {

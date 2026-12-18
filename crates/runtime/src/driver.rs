@@ -56,12 +56,16 @@ pub enum Progress {
     Interrupted,
 }
 
+/// Called with every event once it is written.
+type Observer<'a> = Box<dyn FnMut(&Record) + 'a>;
+
 /// Drives one run.
 pub struct Driver<'a> {
     factory: &'a Factory,
     store: Store,
     seams: Seams<'a>,
     state: RunState,
+    observer: Option<Observer<'a>>,
 }
 
 fn seam(seam: &'static str) -> impl FnOnce(SeamError) -> Error {
@@ -85,7 +89,13 @@ impl<'a> Driver<'a> {
             store,
             seams,
             state,
+            observer: None,
         })
+    }
+
+    /// Calls `observer` with every event once it is in `events.jsonl`.
+    pub fn observe(&mut self, observer: impl FnMut(&Record) + 'a) {
+        self.observer = Some(Box::new(observer));
     }
 
     /// The run's state as this driver last wrote or read it.
@@ -132,6 +142,9 @@ impl<'a> Driver<'a> {
         if self.store.snapshot().as_ref() != Some(&self.state) {
             self.store.write_state(&self.state)?;
         }
+        if resume {
+            self.stop_leftover_workers()?;
+        }
         if resume && !self.state.status.finished() {
             // First the worktree, then the state: a failed restore leaves the run interrupted.
             self.seams.workspace.restore().map_err(seam("workspace"))?;
@@ -143,6 +156,26 @@ impl<'a> Driver<'a> {
                 progress => return Ok(progress),
             }
         }
+    }
+
+    /// Ends the process group of every worker whose `pid` file is still there: its driver
+    /// died before it. Only a process with the recorded start time is that worker.
+    fn stop_leftover_workers(&self) -> Result<(), Error> {
+        let processes = self.seams.processes;
+        for (file, held) in self.store.worker_pids()? {
+            if let Some(held) = held
+                && processes
+                    .start_time(held.pid)
+                    .map_err(seam("process table"))?
+                    == Some(held.started)
+            {
+                processes
+                    .end_group(held.pid)
+                    .map_err(seam("process table"))?;
+            }
+            std::fs::remove_file(&file).map_err(|source| Error::Io { path: file, source })?;
+        }
+        Ok(())
     }
 
     fn advance(&mut self) -> Result<Progress, Error> {
@@ -221,6 +254,9 @@ impl<'a> Driver<'a> {
         self.store.append(&records)?;
         for record in &records {
             self.state.apply(&record.event);
+        }
+        if let Some(observer) = self.observer.as_mut() {
+            records.iter().for_each(observer);
         }
         self.store.write_state(&self.state)?;
         Ok(records.len())

@@ -7,6 +7,8 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use orf_cli::OrfCommand;
 
+mod run;
+
 #[derive(Parser, Debug)]
 #[command(name = "factory", version)]
 struct Cli {
@@ -28,12 +30,18 @@ enum Command {
         /// The directory holding `factory.yaml`.
         dir: PathBuf,
     },
+    /// Run a factory in the product repository you are in.
+    Run {
+        #[command(subcommand)]
+        command: run::RunCommand,
+    },
 }
 
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Orf { command } => orf_cli::run(command),
         Command::Validate { dir } => validate(&dir),
+        Command::Run { command } => run::run(command),
     }
 }
 

@@ -116,11 +116,19 @@ impl Ids for FakeIds {
 pub const OWN_PID: u32 = 100;
 
 /// A process table: this process, and whatever a test says is alive.
-pub struct FakeProcesses(Mutex<HashMap<u32, String>>);
+pub struct FakeProcesses(Mutex<HashMap<u32, String>>, Mutex<Vec<u32>>);
 
 impl FakeProcesses {
     pub fn new() -> Self {
-        FakeProcesses(Mutex::new(HashMap::from([(OWN_PID, "boot".to_string())])))
+        FakeProcesses(
+            Mutex::new(HashMap::from([(OWN_PID, "boot".to_string())])),
+            Mutex::new(Vec::new()),
+        )
+    }
+
+    /// The process groups ended so far.
+    pub fn ended(&self) -> Vec<u32> {
+        self.1.lock().unwrap().clone()
     }
 
     pub fn alive(&self, pid: u32, started: &str) {
@@ -139,6 +147,12 @@ impl Processes for FakeProcesses {
 
     fn start_time(&self, pid: u32) -> SeamResult<Option<String>> {
         Ok(self.0.lock().unwrap().get(&pid).cloned())
+    }
+
+    fn end_group(&self, pid: u32) -> SeamResult<()> {
+        self.1.lock().unwrap().push(pid);
+        self.gone(pid);
+        Ok(())
     }
 }
 

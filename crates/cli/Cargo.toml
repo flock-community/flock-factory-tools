@@ -10,13 +10,21 @@ publish.workspace = true
 name = "factory"
 path = "src/main.rs"
 
+# Test support: the scripted worker program the `run` tests drive. Not a user command.
+[[bin]]
+name = "factory-test-worker"
+path = "src/bin/factory-test-worker.rs"
+test = false
+doc = false
+
 [dependencies]
 orf-cli.workspace = true
 profile.workspace = true
+runtime.workspace = true
 clap.workspace = true
-
-[dev-dependencies]
+serde.workspace = true
 serde_json.workspace = true
+time.workspace = true
 
 [lints]
 workspace = true

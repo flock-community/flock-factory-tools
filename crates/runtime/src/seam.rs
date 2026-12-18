@@ -203,6 +203,8 @@ pub trait Processes {
     fn own_pid(&self) -> u32;
     /// When the process started, in any stable form; `None` when no such process exists.
     fn start_time(&self, pid: u32) -> SeamResult<Option<String>>;
+    /// Ends the process group that `pid` leads: a worker left behind by a driver that is gone.
+    fn end_group(&self, pid: u32) -> SeamResult<()>;
 }
 
 /// The system's clock, in UTC.
@@ -265,5 +267,9 @@ impl Processes for PsProcesses {
             .output()?;
         let started = String::from_utf8_lossy(&output.stdout).trim().to_string();
         Ok((output.status.success() && !started.is_empty()).then_some(started))
+    }
+
+    fn end_group(&self, pid: u32) -> SeamResult<()> {
+        Ok(crate::process::end_group(pid, None)?)
     }
 }

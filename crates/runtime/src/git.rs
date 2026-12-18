@@ -1,0 +1,189 @@
+//! The product repository and the run's worktree, through the `git` program.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::process::unlocated;
+use crate::seam::{Review, SeamResult, Workspace};
+
+/// What `.git/info/exclude` gets, so the run directory never shows up as a change.
+const EXCLUDE: &str = ".factory/";
+
+fn git(dir: &Path, args: &[&str]) -> SeamResult<String> {
+    let output = unlocated(Command::new("git").arg("-C").arg(dir).args(args))
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| {
+            format!("cannot run `git` ({error}); install git or put it on the PATH")
+        })?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!("git {} failed: {detail}", args.join(" ")).into());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The main checkout of the repository that holds `dir`, where `.factory/` lives; also from
+/// inside a run's worktree.
+pub fn product_repo(dir: &Path) -> SeamResult<PathBuf> {
+    git(dir, &["rev-parse", "--show-toplevel"]).map_err(|error| {
+        format!(
+            "{} is not in a git repository with a working tree; run this in the product repository ({error})",
+            dir.display()
+        )
+    })?;
+    // The first entry is the main worktree, also with a separate git dir.
+    let list = git(dir, &["worktree", "list", "--porcelain"])?;
+    let mut lines = list.lines();
+    let main = lines.next().and_then(|line| line.strip_prefix("worktree "));
+    let bare = lines
+        .take_while(|line| !line.is_empty())
+        .any(|l| l == "bare");
+    match main {
+        Some(path) if !bare => Ok(PathBuf::from(path)),
+        _ => Err(format!("{} belongs to a bare repository", dir.display()).into()),
+    }
+}
+
+/// Adds `.factory/` to the repository's `info/exclude`, once.
+pub fn exclude_run_directory(repo: &Path) -> SeamResult<()> {
+    let path = git(repo, &["rev-parse", "--git-path", "info/exclude"])?;
+    let path = repo.join(path.trim());
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("{}: {error}", path.display()).into()),
+    };
+    let listed = |line: &str| matches!(line.trim(), ".factory/" | "/.factory/" | ".factory");
+    if text.lines().any(listed) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&path)?;
+    let separator = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    file.write_all(format!("{separator}{EXCLUDE}\n").as_bytes())?;
+    Ok(())
+}
+
+/// The runtime commits as the user, on the user's branch: without an identity it can't.
+pub fn check_identity(dir: &Path) -> SeamResult<()> {
+    for ident in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+        git(dir, &["var", ident]).map_err(|error| {
+            format!(
+                "git has no identity for the run's commits, which land on your branch ({error}); set it with `git config --global user.name \"Your Name\"` and `git config --global user.email you@example.com`, or without --global for this repository only"
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// The run's worktree, on the run's branch.
+pub struct GitWorkspace {
+    worktree: PathBuf,
+}
+
+impl GitWorkspace {
+    /// The workspace of an existing worktree.
+    pub fn open(worktree: impl Into<PathBuf>) -> GitWorkspace {
+        GitWorkspace {
+            worktree: worktree.into(),
+        }
+    }
+
+    /// Cuts `branch` from the repository's current `HEAD` and checks it out at `worktree`.
+    pub fn create(repo: &Path, branch: &str, worktree: &Path) -> SeamResult<GitWorkspace> {
+        let head = git(repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+            .map_err(|_| "the repository has no commit yet; a run's branch is cut from HEAD")?;
+        let path = worktree.to_str().ok_or("the worktree path is not UTF-8")?;
+        git(
+            repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                branch,
+                path,
+                head.trim(),
+            ],
+        )?;
+        Ok(GitWorkspace::open(worktree))
+    }
+
+    fn git(&self, args: &[&str]) -> SeamResult<String> {
+        git(&self.worktree, args)
+    }
+}
+
+impl Workspace for GitWorkspace {
+    fn head(&self) -> SeamResult<String> {
+        Ok(self
+            .git(&["rev-parse", "--verify", "HEAD"])?
+            .trim()
+            .to_string())
+    }
+
+    fn commit(&self, message: &str) -> SeamResult<String> {
+        self.git(&["add", "--all"])?;
+        let staged = unlocated(Command::new("git").arg("-C").arg(&self.worktree))
+            .args(["diff", "--cached", "--quiet"])
+            .stdin(Stdio::null())
+            .status()?;
+        match staged.code() {
+            Some(0) => return self.head(),
+            Some(1) => {}
+            _ => return Err(format!("git diff --cached failed: {staged}").into()),
+        }
+        check_identity(&self.worktree)?;
+        // The user's own settings apply: hooks, signing.
+        self.git(&["commit", "--quiet", "-m", message])?;
+        self.head()
+    }
+
+    fn restore(&self) -> SeamResult<()> {
+        self.git(&["reset", "--quiet", "--hard", "HEAD"])?;
+        // Ignored files stay: build caches are no one's work, and `commit` never takes them.
+        self.git(&["clean", "--quiet", "--force", "-d"])?;
+        Ok(())
+    }
+}
+
+/// The run's ORF log, under `refs/orf/<run-id>` in the product repository.
+pub struct RefReview {
+    log: orf::RefLog,
+}
+
+impl RefReview {
+    /// The review of run `run` in `repo`.
+    pub fn new(repo: &Path, run: &str) -> SeamResult<RefReview> {
+        Ok(RefReview {
+            log: orf::RefLog::new(repo, &format!("refs/orf/{run}"))?,
+        })
+    }
+}
+
+impl Review for RefReview {
+    fn read(&self) -> SeamResult<String> {
+        Ok(self
+            .log
+            .read()?
+            .map(|snapshot| snapshot.text)
+            .unwrap_or_default())
+    }
+
+    fn append(&self, event: &serde_json::Value) -> SeamResult<()> {
+        self.log.append(event)?;
+        Ok(())
+    }
+}

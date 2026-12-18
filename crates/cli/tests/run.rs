@@ -1,0 +1,948 @@
+//! `factory run …` end to end: the real binary in a fresh git repository, with the scripted
+//! worker program `factory-test-worker` as the launcher.
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const DEADLINE: Duration = Duration::from_secs(60);
+const CHECK: &str = "grep -qx ok status.txt || { echo \"status is $(cat status.txt)\"; exit 1; }";
+
+struct Output {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+/// A product repository with one commit, a copy of the fixture factory beside it, and the
+/// worker's script; all outside the build's own repository.
+struct Env {
+    root: PathBuf,
+    repo: PathBuf,
+    factory: PathBuf,
+    script: PathBuf,
+    calls: PathBuf,
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+}
+
+fn wait_for<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(value) = found() {
+            return value;
+        }
+        assert!(start.elapsed() < DEADLINE, "timed out waiting for {what}");
+        sleep(Duration::from_millis(20));
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// Running and not a zombie: this machine's init doesn't reap what the tests end.
+fn alive(pid: u32) -> bool {
+    let output = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
+fn read_pid(path: &Path) -> Option<u32> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+impl Env {
+    fn new(name: &str) -> Env {
+        Env::with_check(name, CHECK, 1800)
+    }
+
+    /// The factory copy's `verify-build` check is `command`, not `./gradlew check`.
+    fn with_check(name: &str, command: &str, timeout: u64) -> Env {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "factory-run-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let env = Env {
+            repo: root.join("product"),
+            factory: root.join("factory"),
+            script: root.join("script.json"),
+            calls: root.join("calls.jsonl"),
+            root,
+        };
+        copy_tree(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../profile/spec/open-factory-profile/examples/flock-factory"),
+            &env.factory,
+        );
+        let yaml = env.factory.join("factory.yaml");
+        let text = fs::read_to_string(&yaml).unwrap();
+        let original = r#"checks: [{ run: "./gradlew check", timeout: 1800 }]"#;
+        assert!(text.contains(original));
+        let replaced = format!(
+            "checks: [{{ run: {}, timeout: {timeout} }}]",
+            json!(command)
+        );
+        fs::write(&yaml, text.replace(original, &replaced)).unwrap();
+
+        fs::create_dir_all(&env.repo).unwrap();
+        env.git(&["init", "-q", "-b", "main"]);
+        env.git(&["config", "user.name", "Product Owner"]);
+        env.git(&["config", "user.email", "owner@example.com"]);
+        fs::write(env.repo.join("README.md"), "A price service.\n").unwrap();
+        env.git(&["add", "."]);
+        env.git(&["commit", "-q", "-m", "first"]);
+        env.plays(json!({}));
+        env
+    }
+
+    /// Nothing here may depend on this machine's git settings, which sign every commit.
+    fn command(&self, program: &str, dir: &Path) -> Command {
+        let mut command = Command::new(program);
+        command
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", &self.root)
+            .env("FACTORY_TEST_WORKER_SCRIPT", &self.script)
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn git_in(&self, dir: &Path, args: &[&str]) -> String {
+        let output = self.command("git", dir).args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        self.git_in(&self.repo, args)
+    }
+
+    fn plays(&self, plays: Value) {
+        let script = json!({
+            "factory": env!("CARGO_BIN_EXE_factory"),
+            "calls": self.calls,
+            "plays": plays,
+        });
+        fs::write(&self.script, script.to_string()).unwrap();
+    }
+
+    fn factory_command(&self, dir: &Path, args: &[&str]) -> Command {
+        let mut command = self.command(env!("CARGO_BIN_EXE_factory"), dir);
+        command.args(args);
+        command
+    }
+
+    fn run_in(&self, dir: &Path, args: &[&str]) -> Output {
+        let output = self.factory_command(dir, args).output().unwrap();
+        Output {
+            code: output.status.code().expect("exited, not killed"),
+            stdout: String::from_utf8(output.stdout).unwrap(),
+            stderr: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.run_in(&self.repo, args)
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let output = self.run(args);
+        assert_eq!(output.code, 0, "{args:?}: {}", output.stderr);
+        output.stdout
+    }
+
+    fn start(&self, extra: &[&str]) -> String {
+        let factory = self.factory.to_str().unwrap();
+        let mut args = vec!["run", "start", factory, "--idea", "Add a price endpoint."];
+        args.extend_from_slice(extra);
+        self.ok(&args).trim().to_string()
+    }
+
+    fn launcher_args(command: &str, run: &str, extra: &[&str]) -> Vec<String> {
+        let mut args: Vec<String> = ["run", command, run, "--launcher"]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect();
+        args.push(env!("CARGO_BIN_EXE_factory-test-worker").to_string());
+        args.extend(extra.iter().map(|s| s.to_string()));
+        args
+    }
+
+    /// `drive` or `resume` in the foreground.
+    fn drive(&self, command: &str, run: &str, extra: &[&str]) -> Output {
+        let args = Env::launcher_args(command, run, extra);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.run(&args)
+    }
+
+    /// `drive` or `resume` as a second process, as in its own terminal.
+    fn spawn(&self, command: &str, run: &str, extra: &[&str]) -> Background {
+        let args = Env::launcher_args(command, run, extra);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (out, err) = (
+            self.root.join(format!("{command}-{n}.out")),
+            self.root.join(format!("{command}-{n}.err")),
+        );
+        let child = self
+            .factory_command(&self.repo, &args)
+            .stdout(File::create(&out).unwrap())
+            .stderr(File::create(&err).unwrap())
+            .spawn()
+            .unwrap();
+        Background { child, out, err }
+    }
+
+    fn run_dir(&self, run: &str) -> PathBuf {
+        self.repo.join(".factory/runs").join(run)
+    }
+
+    fn events(&self, run: &str) -> Vec<Value> {
+        fs::read_to_string(self.run_dir(run).join("events.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn of(&self, run: &str, kind: &str) -> Vec<Value> {
+        self.events(run)
+            .into_iter()
+            .filter(|e| e["type"] == kind)
+            .collect()
+    }
+
+    fn state(&self, run: &str) -> Value {
+        serde_json::from_str(&fs::read_to_string(self.run_dir(run).join("run.json")).unwrap())
+            .unwrap()
+    }
+
+    /// The requests the worker program got for this key, in order.
+    fn calls(&self, key: &str) -> Vec<Value> {
+        fs::read_to_string(&self.calls)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|call| call["key"] == key)
+            .map(|call| call["request"].clone())
+            .collect()
+    }
+
+    fn questions(&self, run: &str) -> Vec<Value> {
+        let text = self.ok(&["run", "questions", run, "--json"]);
+        serde_json::from_str::<Value>(&text)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    /// Waits until exactly one item is open and it is a gate or question of this stage.
+    fn wait_item(&self, run: &str, kind: &str, stage: &str) -> Value {
+        wait_for(&format!("a {kind} of {stage}"), || {
+            let open = self.questions(run);
+            (open.len() == 1 && open[0]["kind"] == kind && open[0]["stage"] == stage)
+                .then(|| open[0].clone())
+        })
+    }
+
+    fn answer(&self, id: &str, answer: &str, notes: Option<&str>) {
+        let mut args = vec!["run", "answer", id, answer];
+        args.extend(notes);
+        self.ok(&args);
+    }
+}
+
+struct Background {
+    child: Child,
+    out: PathBuf,
+    err: PathBuf,
+}
+
+impl Background {
+    fn wait(mut self) -> Output {
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > DEADLINE {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!(
+                    "the driver did not end:\n{}\n{}",
+                    fs::read_to_string(&self.out).unwrap(),
+                    fs::read_to_string(&self.err).unwrap()
+                );
+            }
+            sleep(Duration::from_millis(20));
+        };
+        Output {
+            code: status.code().expect("exited, not killed"),
+            stdout: fs::read_to_string(&self.out).unwrap(),
+            stderr: fs::read_to_string(&self.err).unwrap(),
+        }
+    }
+
+    /// As if its terminal was closed hard: no chance to clean up.
+    fn kill(mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+}
+
+fn done(summary: &str) -> Value {
+    json!({ "result": { "structured_output": { "status": "done", "summary": summary } } })
+}
+
+fn choice(stage: &str) -> Value {
+    json!([{ "result": { "structured_output": { "choice": stage } } }])
+}
+
+fn risk(value: f64) -> Value {
+    json!([{ "orf": [
+        { "type": "tag", "target": "diff", "tag": { "id": "risk", "by": "risk@1.0.0", "value": value } },
+        { "type": "comment", "comment": { "id": "c-cache", "kind": "note", "body": "Consider a cache." } }
+    ] }])
+}
+
+// ---- run start
+
+#[test]
+fn start_cuts_the_branch_and_worktree_and_creates_the_state() {
+    let env = Env::new("start");
+    let head = env.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let input = env.root.join("idea.md");
+    fs::write(&input, "Prices per store.\n").unwrap();
+    let factory = env.factory.to_str().unwrap();
+    let run = env
+        .ok(&[
+            "run",
+            "start",
+            factory,
+            "--input",
+            input.to_str().unwrap(),
+            "--ticket",
+            "PRICE-1",
+        ])
+        .trim()
+        .to_string();
+
+    assert!(
+        run.len() == 15
+            && run.as_bytes()[8] == b'-'
+            && run.replace('-', "").bytes().all(|b| b.is_ascii_digit()),
+        "{run}"
+    );
+    let branch = format!("factory/{run}");
+    assert_eq!(env.git(&["rev-parse", &branch]).trim(), head);
+    let worktree = env.run_dir(&run).join("worktree");
+    assert_eq!(
+        env.git_in(&worktree, &["branch", "--show-current"]).trim(),
+        branch
+    );
+    assert_eq!(env.git(&["branch", "--show-current"]).trim(), "main");
+    let exclude = fs::read_to_string(env.repo.join(".git/info/exclude")).unwrap();
+    assert_eq!(exclude.matches(".factory/").count(), 1);
+    assert_eq!(
+        env.git(&["status", "--porcelain"]),
+        "",
+        "no tracked file changes"
+    );
+
+    let state = env.state(&run);
+    assert_eq!(state["status"], "created");
+    assert_eq!(state["ticket"], "PRICE-1");
+    assert_eq!(state["input"], "Prices per store.\n");
+    assert_eq!(state["branch"], branch);
+    assert_eq!(state["factory"]["ref"], env.factory.to_str().unwrap());
+    assert_eq!(state["factory"]["version"], "2.0.0");
+
+    // A second run in the same second gets its own id; the exclude entry stays one.
+    let second = env.start(&[]);
+    let third = env.start(&[]);
+    assert!(second != run && third != second && third != run);
+    let exclude = fs::read_to_string(env.repo.join(".git/info/exclude")).unwrap();
+    assert_eq!(exclude.matches(".factory/").count(), 1);
+}
+
+#[test]
+fn start_refuses_outside_a_repository_an_invalid_factory_and_a_busy_ticket() {
+    let env = Env::new("start-refusals");
+    let factory = env.factory.to_str().unwrap();
+
+    let outside = env.root.join("not-a-repo");
+    fs::create_dir_all(&outside).unwrap();
+    let refused = env.run_in(&outside, &["run", "start", factory, "--idea", "x"]);
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("not in a git repository"),
+        "{}",
+        refused.stderr
+    );
+
+    let broken = env.root.join("broken");
+    copy_tree(&env.factory, &broken);
+    fs::remove_file(broken.join("stages/build.md")).unwrap();
+    let refused = env.run(&["run", "start", broken.to_str().unwrap(), "--idea", "x"]);
+    assert_eq!(refused.code, 1, "{}", refused.stderr);
+    assert!(refused.stderr.contains("build.md"), "{}", refused.stderr);
+    let refused = env.run(&["run", "start", env.root.to_str().unwrap(), "--idea", "x"]);
+    assert_eq!(refused.code, 1, "{}", refused.stderr);
+
+    let first = env.start(&["--ticket", "PRICE-1"]);
+    let refused = env.run(&[
+        "run", "start", factory, "--idea", "x", "--ticket", "PRICE-1",
+    ]);
+    assert_eq!(refused.code, 1, "{}", refused.stderr);
+    assert!(refused.stderr.contains(&first), "{}", refused.stderr);
+    env.start(&["--ticket", "PRICE-2"]);
+
+    let refused = env.run(&["run", "start", factory]);
+    assert_eq!(refused.code, 2, "--idea or --input");
+
+    // The runtime's commits are the user's: no identity, no run.
+    env.git(&["config", "--unset", "user.name"]);
+    env.git(&["config", "--unset", "user.email"]);
+    env.git(&["config", "user.useConfigOnly", "true"]);
+    let refused = env.run(&["run", "start", factory, "--idea", "x"]);
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("git config --global user.email"),
+        "{}",
+        refused.stderr
+    );
+}
+
+// ---- deliver
+
+#[test]
+fn deliver_runs_to_the_merge_gate_and_ends_with_one_commit_per_quiet_point() {
+    let env = Env::new("deliver");
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [
+            { "write": { "src/Price.kt": "fun price() = 1\n", "status.txt": "fail\n" }, "sleep_ms": 300 },
+            { "write": { "src/Price.kt": "fun price() = 2\n", "status.txt": "ok\n" } }
+        ],
+        "acceptance-tests": [
+            { "write": { "src/acceptanceTest/PriceTest.kt": "test\n" }, "sleep_ms": 300 }
+        ],
+        "risk": risk(0.1),
+        "choice:qa-run": choice("review-light"),
+    }));
+    let run = env.start(&["--ticket", "PRICE-7"]);
+    let base = env.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+    let driver = env.spawn("drive", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "merge");
+    assert_eq!(gate["gate"], "merge");
+    assert_eq!(gate["answers"], json!(["merge", "rework"]));
+    env.answer(gate["id"].as_str().unwrap(), "merge", None);
+    let drove = driver.wait();
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+    assert!(drove.stdout.contains("item-opened"), "{}", drove.stdout);
+    assert!(drove.stdout.contains(" run-done\n"), "{}", drove.stdout);
+    assert_eq!(env.state(&run)["status"], "done");
+
+    // The foreman chose the start and the light review; nothing else was asked.
+    assert_eq!(
+        env.calls("choice:start")[0]["purpose"]["eligible"],
+        json!(["ticket", "prepare"])
+    );
+    assert_eq!(env.calls("choice:qa-run").len(), 1);
+    assert!(env.calls("review-full").is_empty());
+
+    // Build and acceptance tests ran together, and their work is one commit.
+    let started: Vec<String> = env
+        .events(&run)
+        .iter()
+        .filter(|e| e["type"] == "stage-started" || e["type"] == "worker-exited")
+        .map(|e| {
+            format!(
+                "{} {}",
+                e["type"].as_str().unwrap(),
+                e["stage"].as_str().unwrap()
+            )
+        })
+        .collect();
+    let first_exit = started
+        .iter()
+        .position(|e| {
+            e.starts_with("worker-exited build") || e.starts_with("worker-exited acceptance")
+        })
+        .unwrap();
+    assert!(started[..first_exit].contains(&"stage-started build".to_string()));
+    assert!(started[..first_exit].contains(&"stage-started acceptance-tests".to_string()));
+    let branch = format!("factory/{run}");
+    let commits: Vec<String> = env
+        .git(&["rev-list", "--reverse", &format!("{base}..{branch}")])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        commits.len(),
+        2,
+        "build with acceptance tests, then build again"
+    );
+    let files = env.git(&["show", "--name-only", "--format=", &commits[0]]);
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        [
+            "src/Price.kt",
+            "src/acceptanceTest/PriceTest.kt",
+            "status.txt"
+        ]
+    );
+    assert_eq!(
+        env.git(&["log", "-1", "--format=%an", &branch]).trim(),
+        "Product Owner"
+    );
+    let worktree = env.run_dir(&run).join("worktree");
+    assert_eq!(env.git_in(&worktree, &["status", "--porcelain"]), "");
+
+    // The check really ran; its failure sent the run back to build with the output.
+    let failed = env.of(&run, "stage-failed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(
+        (failed[0]["stage"].as_str(), failed[0]["to"].as_str()),
+        (Some("verify-build"), Some("build"))
+    );
+    let build = env.calls("build");
+    assert_eq!(build.len(), 2);
+    assert_eq!(build[1]["round"], 2);
+    assert!(
+        build[1]["input"]
+            .as_str()
+            .unwrap()
+            .contains("status is fail"),
+        "{}",
+        build[1]["input"]
+    );
+    let log = fs::read_to_string(env.run_dir(&run).join("checks/verify-build-1.log")).unwrap();
+    assert!(
+        log.contains("status is fail") && log.ends_with("-- failed\n"),
+        "{log}"
+    );
+
+    // The review: one diff event per head, readable with `factory orf`.
+    let reference = format!("refs/orf/{run}");
+    let view = env.ok(&["orf", "view", "--ref", &reference]);
+    let view: Value = serde_json::from_str(&view).unwrap();
+    assert_eq!(view["diff"]["head"], commits[1].as_str());
+    assert_eq!(view["diff"]["base"], base.as_str());
+    assert_eq!(view["diff"]["ticket"], "PRICE-7");
+    assert_eq!(view["diff"]["run"], run.as_str());
+    let log = env.git(&["show", &format!("{reference}:review.jsonl")]);
+    let heads: Vec<String> = log
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|e| e["type"] == "diff")
+        .map(|e| e["diff"]["head"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        heads,
+        [base.clone(), commits[0].clone(), commits[1].clone()]
+    );
+
+    // Status tells the story.
+    let status = env.ok(&["run", "status", &run]);
+    assert!(
+        status.starts_with(&format!("run {run}: done\n")),
+        "{status}"
+    );
+    assert!(
+        status.contains("verify-build round 1: run: grep"),
+        "{status}"
+    );
+    assert!(status.contains("    status is fail"), "{status}");
+    assert!(
+        status.contains("c-cache (note): Consider a cache."),
+        "{status}"
+    );
+    assert!(status.contains("stage-started build round 2"), "{status}");
+}
+
+#[test]
+fn high_risk_takes_the_full_review_and_a_slow_check_is_ended_at_its_timeout() {
+    let sleeper = std::env::temp_dir().join(format!("factory-run-sleeper-{}", std::process::id()));
+    let command = format!(
+        "if grep -qx slow status.txt; then sleep 30 & echo $! > {}; wait; fi; grep -qx ok status.txt",
+        sleeper.display()
+    );
+    let env = Env::with_check("slow-check", &command, 1);
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [
+            { "write": { "status.txt": "slow\n" } },
+            { "write": { "status.txt": "ok\n" } }
+        ],
+        "risk": risk(0.8),
+    }));
+    let run = env.start(&[]);
+    let driver = env.spawn("drive", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "merge");
+    env.answer(gate["id"].as_str().unwrap(), "merge", None);
+    let drove = driver.wait();
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    let checks = env.of(&run, "checks-evaluated");
+    let first = &checks
+        .iter()
+        .find(|c| c["stage"] == "verify-build")
+        .unwrap()["results"][0];
+    assert_eq!(first["passed"], false);
+    assert!(
+        first["detail"]
+            .as_str()
+            .unwrap()
+            .contains("timed out after 1 s"),
+        "{first}"
+    );
+    let pid = read_pid(&sleeper).expect("the check started its sleeper");
+    let _ = fs::remove_file(&sleeper);
+    assert!(!alive(pid), "the check's process group was ended");
+
+    // No choice was needed: only the full review's edge was eligible.
+    assert!(env.calls("choice:qa-run").is_empty());
+    assert_eq!(env.calls("review-full").len(), 1);
+    assert_eq!(env.calls("verify-findings").len(), 1);
+    assert!(env.calls("review-light").is_empty());
+}
+
+// ---- define
+
+#[test]
+fn define_asks_questions_resumes_the_session_and_loops_on_revise() {
+    let env = Env::new("define");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [
+            { "result": { "structured_output": { "status": "questions", "questions": ["Which stores?"] }, "session_id": "s-ticket" } },
+            done("tickets written"),
+            done("tickets revised")
+        ],
+    }));
+    let run = env.start(&[]);
+    let driver = env.spawn("drive", &run, &[]);
+
+    let question = env.wait_item(&run, "question", "ticket");
+    assert_eq!(question["prompt"], "Which stores?");
+    assert_eq!(question["answers"], json!([]));
+    let id = question["id"].as_str().unwrap().to_string();
+    assert_eq!(id, format!("{run}.1"));
+    let text = env.ok(&["run", "questions"]);
+    assert!(
+        text.starts_with(&format!(
+            "{id}  question of ticket, round 1\n  Which stores?\n  answer: any text\n"
+        )),
+        "{text}"
+    );
+
+    // One driver at a time, also while it waits.
+    let second = env.drive("drive", &run, &[]);
+    assert_eq!(second.code, 2, "{}", second.stderr);
+    assert!(
+        second.stderr.contains("is driving this run"),
+        "{}",
+        second.stderr
+    );
+
+    env.answer(&id, "Dutch stores", Some("Only the big ones."));
+    let gate = env.wait_item(&run, "gate", "ticket");
+    assert_eq!(gate["gate"], "approve");
+    env.answer(
+        gate["id"].as_str().unwrap(),
+        "revise",
+        Some("Add the currency."),
+    );
+    let again = wait_for("the gate of round 2", || {
+        let open = env.questions(&run);
+        (open.len() == 1 && open[0]["round"] == 2).then(|| open[0].clone())
+    });
+    env.answer(again["id"].as_str().unwrap(), "approved", None);
+    let drove = driver.wait();
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    let ticket = env.calls("ticket");
+    assert_eq!(ticket.len(), 3);
+    assert_eq!(ticket[1]["round"], 1);
+    // The session the worker reported goes on.
+    assert_eq!(ticket[1]["session"], "s-ticket");
+    assert_eq!(ticket[1]["resume"]["session"], "s-ticket");
+    assert_eq!(
+        ticket[1]["resume"]["answers"],
+        json!([{ "question": "Which stores?", "answer": "Dutch stores", "notes": "Only the big ones." }])
+    );
+    assert_eq!(ticket[2]["round"], 2);
+    assert_eq!(ticket[2]["resume"], Value::Null);
+    assert!(
+        ticket[2]["input"]
+            .as_str()
+            .unwrap()
+            .contains("Add the currency.")
+    );
+    let exits = env.of(&run, "worker-exited");
+    assert_eq!(
+        exits[0]["session"], "s-ticket",
+        "the session the worker reported"
+    );
+    assert!(
+        exits[0]["command_line"]
+            .as_str()
+            .unwrap()
+            .ends_with("factory-test-worker")
+    );
+}
+
+// ---- interruptions and limits
+
+#[test]
+fn an_interrupted_worker_stops_drive_and_resume_goes_on_in_the_same_round() {
+    let env = Env::new("interrupted");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [{ "write": { "half.txt": "half\n" }, "exit": 143 }, done("tickets written")],
+    }));
+    let run = env.start(&[]);
+    let drove = env.drive("drive", &run, &[]);
+    assert_eq!(drove.code, 3, "{}\n{}", drove.stdout, drove.stderr);
+    assert!(
+        drove.stderr.contains(&format!("factory run resume {run}")),
+        "{}",
+        drove.stderr
+    );
+    assert!(!env.run_dir(&run).join("lock").exists());
+    let worktree = env.run_dir(&run).join("worktree");
+    assert!(
+        worktree.join("half.txt").exists(),
+        "nothing committed, nothing thrown away yet"
+    );
+
+    let resumed = env.spawn("resume", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    assert!(
+        !worktree.join("half.txt").exists(),
+        "back at the last commit"
+    );
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    let resumed = resumed.wait();
+    assert_eq!(resumed.code, 0, "{}\n{}", resumed.stdout, resumed.stderr);
+
+    let starts = env.of(&run, "stage-started");
+    let modes: Vec<(u64, &str)> = starts
+        .iter()
+        .map(|s| (s["round"].as_u64().unwrap(), s["mode"].as_str().unwrap()))
+        .collect();
+    assert_eq!(modes, [(1, "start"), (1, "restart")]);
+}
+
+#[test]
+fn a_worker_past_its_time_limit_is_ended_with_its_group_and_fails_the_stage() {
+    let env = Env::new("worker-timeout");
+    let child = env.root.join("grandchild.pid");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [
+            { "child": child, "sleep_ms": 30000 },
+            done("tickets written")
+        ],
+    }));
+    let run = env.start(&[]);
+    let started = Instant::now();
+    let driver = env.spawn("drive", &run, &["--worker-timeout", "0.5"]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    assert!(started.elapsed() < Duration::from_secs(20));
+    let grandchild = read_pid(&child).expect("the worker started a process");
+    assert!(!alive(grandchild), "the worker's whole group was ended");
+
+    let exits = env.of(&run, "worker-exited");
+    assert_eq!(exits[0]["timed_out"], true);
+    assert_eq!(exits[0]["outcome"]["status"], "failed");
+    assert_eq!(
+        exits[1]["round"], 2,
+        "a failed worker starts its stage again"
+    );
+    assert!(!env.run_dir(&run).join("workers/ticket-1/pid").exists());
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    assert_eq!(driver.wait().code, 0);
+}
+
+#[test]
+fn resume_takes_over_a_stale_lock_and_ends_the_worker_left_behind() {
+    let env = Env::new("leftover");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [
+            { "write": { "half.txt": "half\n" }, "sleep_ms": 60000 },
+            done("tickets written")
+        ],
+    }));
+    let run = env.start(&[]);
+    let driver = env.spawn("drive", &run, &[]);
+    let pid_file = env.run_dir(&run).join("workers/ticket-1/pid");
+    let worker = wait_for("the worker's pid file", || {
+        let held: Value = serde_json::from_str(&fs::read_to_string(&pid_file).ok()?).ok()?;
+        held["pid"].as_u64()
+    }) as u32;
+    let worktree = env.run_dir(&run).join("worktree");
+    wait_for("the worker's half done work", || {
+        worktree.join("half.txt").exists().then_some(())
+    });
+    driver.kill();
+    assert!(alive(worker), "the worker is in a group of its own");
+
+    let refused = env.drive("drive", &run, &[]);
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("use `resume`"),
+        "{}",
+        refused.stderr
+    );
+
+    let resumed = env.spawn("resume", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    assert!(!alive(worker), "resume ended the leftover worker");
+    assert!(!worktree.join("half.txt").exists());
+    assert_eq!(env.of(&run, "resumed")[0]["stages"], json!(["ticket"]));
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    let resumed = resumed.wait();
+    assert_eq!(resumed.code, 0, "{}\n{}", resumed.stdout, resumed.stderr);
+    assert!(!env.run_dir(&run).join("lock").exists());
+}
+
+// ---- answers, questions, status, which run
+
+#[test]
+fn answer_refuses_unknown_ids_answers_not_allowed_and_a_second_answer() {
+    let env = Env::new("answers");
+    env.plays(json!({ "choice:start": choice("ticket") }));
+    let run = env.start(&[]);
+    let driver = env.spawn("drive", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    let id = gate["id"].as_str().unwrap();
+
+    let status = env.ok(&["run", "status"]);
+    assert!(
+        status.starts_with(&format!("run {run}: waiting\n")),
+        "{status}"
+    );
+    assert!(status.contains("failed checks:\n  none\n"), "{status}");
+    assert!(
+        status.contains(&format!(
+            "waiting for you:\n  {id}  gate approve of ticket, round 1\n"
+        )),
+        "{status}"
+    );
+    let text = env.ok(&["run", "questions", &run]);
+    assert!(text.contains("  answers: approved, revise\n"), "{text}");
+
+    for unknown in ["nope", "nope.1", &format!("{run}.9"), "../x.1"] {
+        let refused = env.run(&["run", "answer", unknown, "approved"]);
+        assert_eq!(refused.code, 1, "{unknown}: {}", refused.stderr);
+        assert!(
+            refused.stderr.contains("no gate or question has id"),
+            "{}",
+            refused.stderr
+        );
+    }
+    let refused = env.run(&["run", "answer", id, "maybe"]);
+    assert_eq!(refused.code, 1);
+    assert!(
+        refused.stderr.contains("its answers are: approved, revise"),
+        "{}",
+        refused.stderr
+    );
+
+    // From inside the run's worktree, too.
+    let worktree = env.run_dir(&run).join("worktree");
+    let answered = env.run_in(&worktree, &["run", "answer", id, "approved"]);
+    assert_eq!(answered.code, 0, "{}", answered.stderr);
+    let refused = env.run(&["run", "answer", id, "approved"]);
+    assert_eq!(refused.code, 1);
+    assert!(
+        refused.stderr.contains("already answered"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(env.questions(&run), Vec::<Value>::new());
+    assert_eq!(driver.wait().code, 0);
+    assert_eq!(
+        env.ok(&["run", "questions", &run]),
+        "nothing waits for an answer\n"
+    );
+}
+
+#[test]
+fn a_run_is_named_unless_exactly_one_is_unfinished() {
+    let env = Env::new("which-run");
+    let none = env.run(&["run", "status"]);
+    assert_eq!(none.code, 2);
+    assert!(none.stderr.contains("no unfinished run"), "{}", none.stderr);
+    let drive = env.drive("drive", "", &[]);
+    assert_eq!(drive.code, 2);
+
+    let first = env.start(&[]);
+    assert!(
+        env.ok(&["run", "status"])
+            .starts_with(&format!("run {first}: created\n"))
+    );
+    let second = env.start(&[]);
+    for args in [&["run", "status"][..], &["run", "questions", "--json"][..]] {
+        let several = env.run(args);
+        assert_eq!(several.code, 2);
+        assert!(
+            several.stderr.contains(&format!(
+                "several unfinished runs, name one: {first}, {second}"
+            )),
+            "{}",
+            several.stderr
+        );
+    }
+    assert!(
+        env.ok(&["run", "status", &second])
+            .starts_with(&format!("run {second}: created\n"))
+    );
+    let missing = env.run(&["run", "status", "20990101-000000"]);
+    assert_eq!(missing.code, 2);
+
+    let without = env.run(&["run", "drive", &first]);
+    assert_eq!(without.code, 2);
+    assert!(without.stderr.contains("M4"), "{}", without.stderr);
+}

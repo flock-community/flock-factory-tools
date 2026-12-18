@@ -1,0 +1,233 @@
+//! The seams that run programs: `run` checks through `sh`, and workers through a launcher
+//! program (DESIGN §3, stepping rule 1).
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+
+use crate::process::{exit_code, finish, spawn_group};
+use crate::seam::{
+    CommandRequest, CommandResult, Commands, LaunchRequest, LaunchResult, Launcher, Processes,
+    PsProcesses, PublishRequest, Publisher, SeamResult,
+};
+
+/// A worker's time limit until the profile has a key for it.
+pub const WORKER_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// A `run` check's time limit when it sets none.
+pub const CHECK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Exit code for a worker program that could not be started, as a shell reports it.
+const NOT_STARTED: i32 = 127;
+
+fn read_all(mut reader: impl Read + Send + 'static) -> JoinHandle<io::Result<Vec<u8>>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map(|_| bytes)
+    })
+}
+
+fn joined(reading: JoinHandle<io::Result<Vec<u8>>>) -> io::Result<Vec<u8>> {
+    reading
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::other("the output reader panicked")))
+}
+
+/// `run` checks: `sh -c <command>` in the worktree, stdout and stderr together.
+pub struct ShellCommands;
+
+impl Commands for ShellCommands {
+    fn run(&self, request: &CommandRequest) -> SeamResult<CommandResult> {
+        let limit = request.timeout.map_or(CHECK_TIMEOUT, Duration::from_secs);
+        let (reader, writer) = io::pipe()?;
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(&request.command)
+            .current_dir(&request.worktree)
+            .stdin(Stdio::null())
+            .stdout(writer.try_clone()?)
+            .stderr(writer);
+        let mut child = spawn_group(&mut command)?;
+        // The command keeps the pipe's write ends; the reader sees its end only without them.
+        drop(command);
+        let reading = read_all(reader);
+        let (status, timed_out) = finish(&mut child, limit)?;
+        let mut output = String::from_utf8_lossy(&joined(reading)?).into_owned();
+        if timed_out {
+            if !output.is_empty() && !output.ends_with('\n') {
+                output.push('\n');
+            }
+            output.push_str(&format!(
+                "timed out after {} s; its process group was ended\n",
+                limit.as_secs()
+            ));
+        }
+        Ok(CommandResult {
+            passed: !timed_out && status.success(),
+            output,
+        })
+    }
+}
+
+/// Starts each worker as a program, in the worktree and in a process group of its own.
+///
+/// The program gets the [`LaunchRequest`] as JSON on stdin and prints one JSON object on
+/// stdout with any of `is_error`, `structured_output`, `session_id`, `cost_usd` and `turns`;
+/// its exit code is the worker's. Its stderr is appended to `stderr.log` in the worker's
+/// directory.
+pub struct ProgramLauncher {
+    program: PathBuf,
+    limit: Duration,
+}
+
+impl ProgramLauncher {
+    /// A launcher for `program`, whose workers get `limit` each.
+    pub fn new(program: impl Into<PathBuf>, limit: Duration) -> ProgramLauncher {
+        ProgramLauncher {
+            program: program.into(),
+            limit,
+        }
+    }
+
+    fn command_line(&self) -> String {
+        self.program.display().to_string()
+    }
+
+    fn start(
+        &self,
+        request: &LaunchRequest,
+    ) -> io::Result<(Child, JoinHandle<io::Result<Vec<u8>>>)> {
+        fs::create_dir_all(&request.dir)?;
+        let stderr = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(request.dir.join("stderr.log"))?;
+        let mut command = Command::new(&self.program);
+        command
+            .current_dir(&request.worktree)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(stderr);
+        let mut child = spawn_group(&mut command)?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("no stdout"))?;
+        let input = serde_json::to_vec(request)?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // A writer of its own: a program that never reads stdin must still time out.
+            thread::spawn(move || {
+                let _ = stdin.write_all(&input);
+            });
+        }
+        Ok((child, read_all(stdout)))
+    }
+
+    fn not_started(&self, request: &LaunchRequest, error: &io::Error) -> LaunchResult {
+        let _ = append_line(
+            &request.dir.join("stderr.log"),
+            &format!("factory: cannot start {}: {error}", self.command_line()),
+        );
+        LaunchResult {
+            exit_code: NOT_STARTED,
+            is_error: true,
+            structured_output: None,
+            session_id: None,
+            cost_usd: None,
+            turns: None,
+            timed_out: false,
+            command_line: Some(self.command_line()),
+        }
+    }
+}
+
+impl Launcher for ProgramLauncher {
+    fn launch(&self, request: &LaunchRequest) -> LaunchResult {
+        let (mut child, reading) = match self.start(request) {
+            Ok(started) => started,
+            Err(error) => return self.not_started(request, &error),
+        };
+        let pid_file = request.pid_file();
+        // Without a start time the pid can't be told from a later process with the same id;
+        // a worker that is gone already needs no record.
+        if let Ok(Some(started)) = PsProcesses.start_time(child.id()) {
+            let _ = write_whole(
+                &pid_file,
+                &json!({ "pid": child.id(), "started": started }).to_string(),
+            );
+        }
+        let ended = finish(&mut child, self.limit);
+        let _ = fs::remove_file(&pid_file);
+        let (status, timed_out) = match ended {
+            Ok(ended) => ended,
+            Err(error) => return self.not_started(request, &error),
+        };
+        let stdout = joined(reading).unwrap_or_default();
+        let fields = serde_json::from_slice::<Value>(&stdout)
+            .ok()
+            .and_then(|value| match value {
+                Value::Object(fields) => Some(fields),
+                _ => None,
+            })
+            .unwrap_or_default();
+        result(exit_code(status), timed_out, &fields, self.command_line())
+    }
+}
+
+/// Reads the program's fields leniently: one of the wrong type counts as not given.
+fn result(
+    exit_code: i32,
+    timed_out: bool,
+    fields: &Map<String, Value>,
+    line: String,
+) -> LaunchResult {
+    LaunchResult {
+        exit_code,
+        is_error: fields
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        structured_output: fields
+            .get("structured_output")
+            .filter(|output| !output.is_null())
+            .cloned(),
+        session_id: fields
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        cost_usd: fields.get("cost_usd").and_then(Value::as_f64),
+        turns: fields.get("turns").and_then(Value::as_u64),
+        timed_out,
+        command_line: Some(line),
+    }
+}
+
+/// Writes a file whole or not at all, so `resume` never reads half a pid.
+fn write_whole(path: &Path, text: &str) -> io::Result<()> {
+    let temp = path.with_extension("tmp");
+    fs::write(&temp, text)?;
+    fs::rename(&temp, path)
+}
+
+fn append_line(path: &Path, line: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut file: File = OpenOptions::new().append(true).create(true).open(path)?;
+    writeln!(file, "{line}")
+}
+
+/// M3 ends a run without publishing: pushing the branch and the review and opening the pull
+/// request arrive in M4.
+pub struct LocalPublisher;
+
+impl Publisher for LocalPublisher {
+    fn publish(&self, _request: &PublishRequest) -> SeamResult<()> {
+        Ok(())
+    }
+}

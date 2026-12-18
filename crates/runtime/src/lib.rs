@@ -9,8 +9,11 @@
 mod driver;
 mod error;
 mod event;
+mod git;
 mod input;
 pub mod machine;
+mod process;
+mod program;
 mod review;
 mod run;
 mod seam;
@@ -20,7 +23,9 @@ mod store;
 pub use driver::{Driver, Progress, Seams};
 pub use error::Error;
 pub use event::{CheckPurpose, CheckResult, Event, Record, StartMode};
+pub use git::{GitWorkspace, RefReview, check_identity, exclude_run_directory, product_repo};
 pub use input::{answers_input, choice_input, render_causes, stage_input};
+pub use program::{CHECK_TIMEOUT, LocalPublisher, ProgramLauncher, ShellCommands, WORKER_TIMEOUT};
 pub use review::open_threads;
 pub use run::{FailedCheck, NewRun, StatusReport, answer, create, questions, status};
 pub use seam::{

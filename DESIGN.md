@@ -86,12 +86,16 @@ The run's ORF log is not a file here or in the worktree. It lives under the git 
 
 | Command | Behaviour |
 |---|---|
-| `run start <factory> --idea <text> \| --input <file> [--ticket <key>]` | Creates the run: state, branch, worktree, ORF ref. Refused while another run with the same ticket key is unfinished |
+| `run start <factory> --idea <text> \| --input <file> [--ticket <key>]` | Creates the run: state, branch, worktree. The ORF ref appears with the first `diff` event, at the first `drive`. Refused while another run with the same ticket key is unfinished |
 | `run drive [<run>]` | The loop, as a foreground process in its own terminal. Runs until the run is `done` or `failed`; at a gate it waits for the answer. Prints every event |
-| `run resume [<run>]` | `drive` for a run whose driver is gone: stops what is left of its workers, puts the worktree back at the last commit and starts the current stages again |
+| `run resume [<run>]` | `drive` for a run whose driver is gone: stops what is left of its workers (each worker's `pid` file names its process group), puts the worktree back at the last commit and starts the current stages again |
 | `run questions [<run>] [--json]` | Lists what waits for you: open gates with their prompt and evidence, and workers' questions, each with an id |
 | `run answer <id> <answer> [notes]` | Answers a gate or a question; the waiting driver continues. Only accepted from a human (see 4) |
 | `run status [<run>]` | State, history, failed checks and open review threads |
+
+`run start` must be called in the product repo. The run id is the UTC start time (`20261218-153000`), the branch `factory/<run-id>`, cut from the current `HEAD`. `.factory/` is added to `.git/info/exclude`, so no tracked file changes. The runtime's commits use your git identity and settings, as they land on your branch.
+
+`drive` and `resume` exit 0 when the run is `done`, 1 when it `failed`, 3 when it was interrupted and needs `resume`, and 2 for any other error. Until the profile has keys for limits, a worker gets 60 minutes and a `run` check without `timeout` 30; both end the whole process group.
 
 `run questions` and `run answer` are the only way in for answers. The control room, and later MCP and REST, are thin layers that call these commands; none of them touches the loop.
 
@@ -236,3 +240,9 @@ To confirm against the pinned Claude Code version, first thing in M4:
 - Project skills are loaded for a `-p` run in a worktree.
 - A turn Claude Code starts by itself can't reach the `UserPromptSubmit` hook as a `/gate` line.
 - `--resume` under `-p`, with the full set of flags, continues a worker's session in the same worktree.
+
+Also for M4:
+
+- `drive` ends its workers when it gets Ctrl-C. Today they run on in their own process groups until `resume` ends them.
+- The launcher reports the session id Claude Code really used; the runtime resumes with that one.
+- Push and pull request at the end of a run. M3 ends at the branch.

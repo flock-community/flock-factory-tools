@@ -1,0 +1,371 @@
+//! The real seams on real git and real processes, each where a run through the binary would
+//! be too coarse to see it.
+
+use std::fs;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use runtime::{
+    CommandRequest, Commands, GitWorkspace, LaunchRequest, Launcher, Processes, ProgramLauncher,
+    PsProcesses, Purpose, RefReview, Review, ShellCommands, Workspace, exclude_run_directory,
+    product_repo,
+};
+use serde_json::{Value, json};
+
+/// A repository with one commit, outside the build's own repository.
+struct Repo(PathBuf);
+
+impl Repo {
+    fn new(name: &str) -> Repo {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "runtime-real-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let repo = Repo(dir.canonicalize().unwrap());
+        repo.git(&["init", "-q", "-b", "main"]);
+        // Local settings win over this machine's global ones, which sign commits.
+        repo.git(&["config", "user.name", "Test"]);
+        repo.git(&["config", "user.email", "test@example.com"]);
+        repo.git(&["config", "commit.gpgsign", "false"]);
+        fs::write(repo.0.join("README.md"), "product\n").unwrap();
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-q", "-m", "first"]);
+        repo
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        git(&self.0, args)
+    }
+
+    fn worktree(&self) -> (PathBuf, GitWorkspace) {
+        let worktree = self.0.join(".factory/runs/r1/worktree");
+        fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+        let workspace = GitWorkspace::create(&self.0, "factory/r1", &worktree).unwrap();
+        (worktree, workspace)
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Running and not a zombie: no init has to reap what a test ended.
+fn alive(pid: u32) -> bool {
+    let output = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
+fn wait_until(what: &str, condition: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out: {what}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// ---- workspace
+
+#[test]
+fn a_run_gets_its_branch_and_worktree_from_head() {
+    let repo = Repo::new("create");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let (worktree, workspace) = repo.worktree();
+    assert_eq!(workspace.head().unwrap(), head.trim());
+    assert_eq!(
+        git(&worktree, &["branch", "--show-current"]).trim(),
+        "factory/r1"
+    );
+    assert_eq!(repo.git(&["branch", "--show-current"]).trim(), "main");
+    assert_eq!(product_repo(&worktree).unwrap(), repo.0);
+    assert_eq!(product_repo(&repo.0.join(".factory")).unwrap(), repo.0);
+}
+
+#[test]
+fn a_repository_without_a_commit_has_no_head_to_cut_from() {
+    let repo = Repo::new("unborn");
+    fs::remove_dir_all(repo.0.join(".git")).unwrap();
+    repo.git(&["init", "-q"]);
+    let worktree = repo.0.join(".factory/runs/r1/worktree");
+    let refused = GitWorkspace::create(&repo.0, "factory/r1", &worktree)
+        .err()
+        .unwrap();
+    assert!(refused.to_string().contains("no commit yet"), "{refused}");
+}
+
+#[test]
+fn the_exclude_entry_is_written_once() {
+    let repo = Repo::new("exclude");
+    let file = repo.0.join(".git/info/exclude");
+    fs::write(&file, "# local\n*.log").unwrap();
+    exclude_run_directory(&repo.0).unwrap();
+    exclude_run_directory(&repo.0).unwrap();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "# local\n*.log\n.factory/\n"
+    );
+    let (worktree, _) = repo.worktree();
+    exclude_run_directory(&worktree).unwrap();
+    assert_eq!(
+        fs::read_to_string(&file)
+            .unwrap()
+            .matches(".factory/")
+            .count(),
+        1
+    );
+    assert_eq!(
+        repo.git(&["status", "--porcelain"]),
+        "",
+        "the run directory is no change"
+    );
+}
+
+#[test]
+fn commit_takes_everything_and_never_makes_an_empty_commit() {
+    let repo = Repo::new("commit");
+    let (worktree, workspace) = repo.worktree();
+    let base = workspace.head().unwrap();
+    assert_eq!(workspace.commit("nothing").unwrap(), base);
+    assert_eq!(git(&worktree, &["rev-list", "--count", "HEAD"]).trim(), "1");
+
+    fs::create_dir_all(worktree.join("src")).unwrap();
+    fs::write(worktree.join("src/a.txt"), "a\n").unwrap();
+    fs::write(worktree.join("README.md"), "changed\n").unwrap();
+    let head = workspace.commit("build round 1").unwrap();
+    assert_ne!(head, base);
+    assert_eq!(
+        git(&worktree, &["log", "-1", "--format=%s %an"]).trim(),
+        "build round 1 Test"
+    );
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), "");
+    assert_eq!(workspace.commit("again").unwrap(), head);
+    assert_eq!(repo.git(&["rev-parse", "factory/r1"]).trim(), head);
+}
+
+#[test]
+fn restore_goes_back_to_the_last_commit_and_removes_untracked_files() {
+    let repo = Repo::new("restore");
+    let (worktree, workspace) = repo.worktree();
+    fs::write(worktree.join(".gitignore"), "build/\n").unwrap();
+    let head = workspace.commit("ignore build").unwrap();
+    fs::write(worktree.join("README.md"), "half done\n").unwrap();
+    fs::create_dir_all(worktree.join("new/deep")).unwrap();
+    fs::write(worktree.join("new/deep/file.txt"), "x").unwrap();
+    fs::create_dir_all(worktree.join("build")).unwrap();
+    fs::write(worktree.join("build/cache"), "x").unwrap();
+
+    workspace.restore().unwrap();
+    assert_eq!(
+        fs::read_to_string(worktree.join("README.md")).unwrap(),
+        "product\n"
+    );
+    assert!(!worktree.join("new").exists());
+    assert!(worktree.join("build/cache").exists(), "ignored files stay");
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), "");
+    assert_eq!(workspace.head().unwrap(), head);
+}
+
+// ---- review
+
+#[test]
+fn the_review_lives_under_the_runs_ref() {
+    let repo = Repo::new("review");
+    let review = RefReview::new(&repo.0, "r1").unwrap();
+    assert_eq!(review.read().unwrap(), "");
+    let diff = json!({ "eid": "r1:diff:1", "type": "diff", "at": "2026-12-18T10:00:00Z",
+        "actor": { "name": "factory", "type": "agent" }, "diff": { "base": "a", "head": "a" } });
+    review.append(&diff).unwrap();
+    review.append(&diff).unwrap();
+    let text = review.read().unwrap();
+    assert_eq!(text.lines().count(), 1);
+    assert_eq!(
+        repo.git(&["rev-list", "--count", "refs/orf/r1"]).trim(),
+        "1"
+    );
+    let refused = review.append(&json!({ "eid": "x", "type": "comment" }));
+    assert!(refused.is_err());
+}
+
+// ---- commands
+
+fn check(worktree: &Path, command: &str, timeout: Option<u64>) -> runtime::CommandResult {
+    ShellCommands
+        .run(&CommandRequest {
+            command: command.to_string(),
+            timeout,
+            worktree: worktree.to_path_buf(),
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_check_runs_in_the_worktree_with_its_output() {
+    let dir = Repo::new("check");
+    fs::write(dir.0.join("status.txt"), "ok\n").unwrap();
+    let passed = check(
+        &dir.0,
+        "echo out; echo err >&2; grep -qx ok status.txt",
+        None,
+    );
+    assert!(passed.passed);
+    assert_eq!(passed.output, "out\nerr\n");
+    let failed = check(&dir.0, "echo nope; exit 3", None);
+    assert!(!failed.passed);
+    assert_eq!(failed.output, "nope\n");
+}
+
+#[test]
+fn a_check_past_its_timeout_fails_and_its_process_group_ends() {
+    let dir = Repo::new("check-timeout");
+    let pid_file = dir.0.join("sleeper.pid");
+    let started = Instant::now();
+    let result = check(
+        &dir.0,
+        &format!(
+            "echo started; sleep 30 & echo $! > {}; wait",
+            pid_file.display()
+        ),
+        Some(1),
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(!result.passed);
+    assert_eq!(
+        result.output,
+        "started\ntimed out after 1 s; its process group was ended\n"
+    );
+    let sleeper: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(!alive(sleeper));
+}
+
+#[test]
+fn what_a_check_leaves_running_is_ended_with_it() {
+    let dir = Repo::new("check-leftover");
+    let pid_file = dir.0.join("sleeper.pid");
+    let started = Instant::now();
+    let result = check(
+        &dir.0,
+        &format!(
+            "sleep 30 > /dev/null 2>&1 & echo $! > {}",
+            pid_file.display()
+        ),
+        None,
+    );
+    assert!(result.passed);
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let sleeper: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(!alive(sleeper));
+}
+
+// ---- processes
+
+#[test]
+fn ending_a_group_ends_every_process_in_it() {
+    let dir = Repo::new("group");
+    let pid_file = dir.0.join("inner.pid");
+    let mut leader = Command::new("sh")
+        .arg("-c")
+        .arg(format!("sleep 30 & echo $! > {}; wait", pid_file.display()))
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    wait_until("the inner process runs", || {
+        fs::read_to_string(&pid_file).is_ok_and(|t| t.ends_with('\n'))
+    });
+    let inner: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let started = PsProcesses.start_time(leader.id()).unwrap();
+    assert!(started.is_some());
+
+    PsProcesses.end_group(leader.id()).unwrap();
+    leader.wait().unwrap();
+    assert!(!alive(inner));
+    // A group that is gone is no error.
+    PsProcesses.end_group(leader.id()).unwrap();
+}
+
+// ---- launcher
+
+fn request(dir: &Path, worktree: &Path) -> LaunchRequest {
+    LaunchRequest {
+        purpose: Purpose::Stage,
+        stage: Some("build".into()),
+        worker: "builder".into(),
+        round: 1,
+        input: "Build it.".into(),
+        dir: dir.to_path_buf(),
+        worktree: worktree.to_path_buf(),
+        session: "s-1".into(),
+        resume: None,
+    }
+}
+
+#[test]
+fn the_program_gets_the_request_on_stdin_and_its_stdout_is_the_result() {
+    let dir = Repo::new("launch");
+    let worker = dir.0.join("workers/build-1");
+    let request = request(&worker, &dir.0);
+    // `cat` answers with the request itself: a JSON object without the result's fields.
+    let result = ProgramLauncher::new("cat", Duration::from_secs(10)).launch(&request);
+    assert_eq!(result.exit_code, 0);
+    assert!(!result.is_error && !result.timed_out);
+    assert_eq!(result.structured_output, None);
+    assert_eq!(result.command_line.as_deref(), Some("cat"));
+    assert!(
+        !request.pid_file().exists(),
+        "removed once the worker ended"
+    );
+
+    let failed = ProgramLauncher::new("false", Duration::from_secs(10)).launch(&request);
+    assert_eq!(failed.exit_code, 1);
+    let missing = ProgramLauncher::new(dir.0.join("no-such-program"), Duration::from_secs(10))
+        .launch(&request);
+    assert_eq!(missing.exit_code, 127);
+    assert!(missing.is_error);
+    let log = fs::read_to_string(worker.join("stderr.log")).unwrap();
+    assert!(log.contains("cannot start"), "{log}");
+    let request_json: Value = serde_json::to_value(&request).unwrap();
+    assert_eq!(request_json["session"], "s-1");
+}
