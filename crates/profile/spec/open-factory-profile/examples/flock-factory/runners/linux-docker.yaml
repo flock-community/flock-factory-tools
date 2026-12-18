@@ -1,0 +1,10 @@
+description: Linux sandbox with a JDK and Docker, for Testcontainers and the QA run.
+instanceShape: { vcpus: 4, memoryGb: 16 }
+platform:
+  os: linux
+  arch: x86_64
+  linux:
+    dockerImage: eclipse-temurin:21-jdk
+setupCommands:
+  - docker info
+  - ./gradlew --version

@@ -1,0 +1,1 @@
+Try to reproduce every open blocking finding with a failing test. Keep the ones that reproduce; explain the ones that don't.

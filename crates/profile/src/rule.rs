@@ -1,0 +1,218 @@
+//! Rules, severities and diagnostics: the single vocabulary the loader reports in.
+
+use std::fmt;
+
+/// How serious a [`Rule`] violation is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    /// The tree cannot be run.
+    Error,
+    /// The tree can be run, but something looks wrong.
+    Warning,
+}
+
+impl Severity {
+    /// Lower-case label used in rendered diagnostics.
+    pub fn label(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        }
+    }
+}
+
+// One table defines the enum, `ALL`, `code` and `severity`, so a variant cannot go missing.
+macro_rules! rules {
+    ($($(#[doc = $doc:literal])+ $variant:ident => $code:literal, $severity:ident;)+) => {
+        /// Every rule the M2 loader can report.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Rule {
+            $(
+                $(#[doc = $doc])+
+                $variant,
+            )+
+        }
+
+        impl Rule {
+            /// All rules, in declaration order.
+            pub const ALL: &'static [Rule] = &[$(Rule::$variant),+];
+
+            /// Stable kebab-case code used in rendered diagnostics.
+            pub fn code(self) -> &'static str {
+                match self { $(Rule::$variant => $code),+ }
+            }
+
+            /// Whether violating this rule is an error or a warning.
+            pub fn severity(self) -> Severity {
+                match self { $(Rule::$variant => Severity::$severity),+ }
+            }
+        }
+    };
+}
+
+rules! {
+    /// `missing-factory-yaml`: the directory has no `factory.yaml`.
+    MissingFactoryYaml => "missing-factory-yaml", Error;
+    /// `invalid-yaml`: `factory.yaml` or a frontmatter block is not valid YAML (duplicate keys included).
+    InvalidYaml => "invalid-yaml", Error;
+    /// `unsupported-yaml`: valid YAML a factory does not need: anchors, aliases, tags,
+    /// several documents, non-string keys, `.inf`/`.nan`.
+    UnsupportedYaml => "unsupported-yaml", Error;
+    /// `invalid-frontmatter`: a `worker.md` without its `---` fences, or not UTF-8.
+    InvalidFrontmatter => "invalid-frontmatter", Error;
+    /// `unsupported-schema-version`: `schemaVersion` is missing or not `0.2.0`.
+    UnsupportedSchemaVersion => "unsupported-schema-version", Error;
+    /// `unsupported-profile`: `x-profile` is missing or not `open-factory-profile@0.1`.
+    UnsupportedProfile => "unsupported-profile", Error;
+    /// `factory-schema`: `factory.yaml` fails the profile's factory schema.
+    FactorySchema => "factory-schema", Error;
+    /// `worker-schema`: a worker's frontmatter fails the profile's worker schema.
+    WorkerSchema => "worker-schema", Error;
+    /// `unsupported-feature`: valid OFS this runtime cannot honour, rejected rather than ignored.
+    UnsupportedFeature => "unsupported-feature", Error;
+    /// `missing-worker`: a stage or the blueprint names a worker without `workers/<name>/worker.md`.
+    MissingWorker => "missing-worker", Error;
+    /// `missing-prompt-file`: a stage's prompt file does not exist or cannot be read.
+    MissingPromptFile => "missing-prompt-file", Error;
+    /// `path-outside-factory`: a prompt file or hook path is absolute or has a `..` segment.
+    PathOutsideFactory => "path-outside-factory", Error;
+    /// `missing-hook-dir`: a hook source names a directory that does not exist.
+    MissingHookDir => "missing-hook-dir", Error;
+    /// `invalid-hook-settings`: a hook directory has no `settings.json` holding a JSON object.
+    InvalidHookSettings => "invalid-hook-settings", Error;
+    /// `unknown-edge-target`: an edge names neither a sibling stage nor, outside `start`, `end`.
+    UnknownEdgeTarget => "unknown-edge-target", Error;
+    /// `unknown-on-fail-stage`: `x-check.onFail` names no sibling stage.
+    UnknownOnFailStage => "unknown-on-fail-stage", Error;
+    /// `unknown-join-stage`: `x-join` names no sibling stage, or the stage itself.
+    UnknownJoinStage => "unknown-join-stage", Error;
+    /// `join-not-reached`: a stage listed in `x-join` has an edge that does not go to the join.
+    JoinNotReached => "join-not-reached", Error;
+}
+
+/// One finding: which rule, where, and a one-sentence explanation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    /// The violated rule.
+    pub rule: Rule,
+    /// File the finding is about, relative to the factory directory, with `/` separators.
+    pub file: String,
+    /// 1-based line in `file`, when known.
+    pub line: Option<usize>,
+    /// JSON pointer into the file's YAML or JSON document, or empty.
+    pub path: String,
+    /// One sentence naming what is wrong.
+    pub message: String,
+}
+
+impl Diagnostic {
+    /// Severity of the rule this diagnostic reports.
+    pub fn severity(&self) -> Severity {
+        self.rule.severity()
+    }
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}[{}] {}",
+            self.severity().label(),
+            self.rule.code(),
+            self.file
+        )?;
+        if let Some(line) = self.line {
+            write!(f, ":{line}")?;
+        }
+        if !self.path.is_empty() {
+            write!(f, " {}", self.path)?;
+        }
+        write!(f, ": {}", self.message)
+    }
+}
+
+/// Orders diagnostics by file, then line (unknown lines first), then rule order.
+pub(crate) fn sort(diagnostics: &mut [Diagnostic]) {
+    let position = |rule: Rule| Rule::ALL.iter().position(|r| *r == rule);
+    diagnostics.sort_by(|a, b| {
+        (&a.file, a.line, position(a.rule), &a.path, &a.message).cmp(&(
+            &b.file,
+            b.line,
+            position(b.rule),
+            &b.path,
+            &b.message,
+        ))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn codes_are_unique_and_kebab_case() {
+        let mut seen = HashSet::new();
+        for rule in Rule::ALL {
+            let code = rule.code();
+            assert!(seen.insert(code), "duplicate code {code}");
+            assert!(
+                !code.is_empty()
+                    && !code.starts_with('-')
+                    && !code.ends_with('-')
+                    && !code.contains("--")
+                    && code.chars().all(|c| c.is_ascii_lowercase() || c == '-'),
+                "{code} is not kebab-case"
+            );
+        }
+    }
+
+    #[test]
+    fn every_m2_rule_is_an_error() {
+        assert!(Rule::ALL.iter().all(|r| r.severity() == Severity::Error));
+    }
+
+    fn diagnostic(file: &str, line: Option<usize>, path: &str) -> Diagnostic {
+        Diagnostic {
+            rule: Rule::MissingWorker,
+            file: file.into(),
+            line,
+            path: path.into(),
+            message: "m".into(),
+        }
+    }
+
+    #[test]
+    fn display_shows_file_line_and_path_when_known() {
+        assert_eq!(
+            diagnostic("factory.yaml", Some(96), "/blueprint/stages/build/worker").to_string(),
+            "error[missing-worker] factory.yaml:96 /blueprint/stages/build/worker: m"
+        );
+        assert_eq!(
+            diagnostic("factory.yaml", None, "").to_string(),
+            "error[missing-worker] factory.yaml: m"
+        );
+    }
+
+    #[test]
+    fn sorted_by_file_then_line() {
+        let mut found = vec![
+            diagnostic("workers/qa/worker.md", Some(2), ""),
+            diagnostic("factory.yaml", Some(30), ""),
+            diagnostic("factory.yaml", Some(4), ""),
+            diagnostic("factory.yaml", None, ""),
+        ];
+        sort(&mut found);
+        let order: Vec<(&str, Option<usize>)> =
+            found.iter().map(|d| (d.file.as_str(), d.line)).collect();
+        assert_eq!(
+            order,
+            [
+                ("factory.yaml", None),
+                ("factory.yaml", Some(4)),
+                ("factory.yaml", Some(30)),
+                ("workers/qa/worker.md", Some(2)),
+            ]
+        );
+    }
+}

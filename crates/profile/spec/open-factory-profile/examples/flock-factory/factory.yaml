@@ -1,0 +1,173 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/flock-community/open-factory-profile/main/schema/factory.schema.json
+schemaVersion: "0.2.0"
+name: flock-factory
+description: Kotlin delivery factory. Tickets with examples in, reviewed pull requests out.
+x-profile: "open-factory-profile@0.1"
+x-version: "1.0.0"
+
+repositories:
+  - { owner: flock-community, name: flock-factory }   # this tree; hooks live here
+  - { owner: flock, name: price-service }
+
+secrets: [ANTHROPIC_API_KEY, JIRA_TOKEN]
+
+mcpServers:
+  jira:
+    url: https://mcp.atlassian.com/v1/sse
+
+hooks:
+  - format: claude-code
+    path: hooks/claude-code/guard            # protected paths, for every worker
+    repository: { owner: flock-community, name: flock-factory }
+    strict: true
+
+workerDefaults:
+  harness: { type: claude-code, model: claude-opus-5-5 }
+  runner: linux-docker
+
+# Downloaded skills, pinned. A local skill with the same name overrides one of these.
+x-skill-sources:
+  - repo: github:mattpocock/skills
+    commit: 61703f8f71d668e40369940cc95e0d758d02e67b
+    include: [engineering/grill-with-docs, engineering/to-tickets, engineering/domain-modeling]
+    into: worker:ticket-writer
+  - repo: github:mattpocock/skills
+    commit: 61703f8f71d668e40369940cc95e0d758d02e67b
+    include: [engineering/tdd, engineering/implement, engineering/diagnosing-bugs]
+    into: worker:builder
+  - repo: github:mattpocock/skills
+    commit: 61703f8f71d668e40369940cc95e0d758d02e67b
+    include: [engineering/code-review]
+    into: worker:reviewer
+  - repo: github:mattpocock/skills
+    commit: 61703f8f71d668e40369940cc95e0d758d02e67b
+    include: [engineering/retro]
+    into: worker:retro
+  - repo: github:obra/superpowers
+    commit: 522986dabe61efd8bee711a6ffe30df679cf6195
+    include: [verification-before-completion, systematic-debugging, receiving-code-review]
+    into: worker:builder
+  - repo: github:Kotlin/kotlin-agent-skills
+    commit: 698af2dc51df8052a29284f14e6494805c23989d
+    include: [kotlin-backend-jpa-entity-mapping]
+    into: worker:builder
+
+x-learning:
+  sources: [retro, orf-noise, eval-failure, escalation]
+  proposer: retro
+  routes:
+    repeated-review-finding: lint-or-architecture-test
+    escaped-bug: failing-test-then-fix
+    misread-domain-word: glossary
+    broken-convention: agents-md
+    skill-missed-step: skill
+    agent-misbehaved: worker-prompt
+    unclear-ticket: ticket-template
+    production-lesson: reliability-checklist
+    gate-too-strict-or-loose: human-only
+  accept: { suite: core, runs: 5, rule: no-regression }
+  humanOnly: [factory.yaml, hooks/**, runners/**, benchmarks/**, CHANGELOG.md]
+
+blueprint:
+  worker: foreman
+  start:
+    to:
+      - { stage: ticket,  when: "The run starts from an idea or a request." }
+      - { stage: prepare, when: "The run starts from an approved ticket." }
+  stages:
+    # ---- Define: idea -> approved tickets. Each approved ticket starts its own delivery run.
+    ticket:
+      worker: ticket-writer
+      prompt: { file: stages/ticket.md }
+      outputs: Jira tickets, each with Given/When/Then examples and non-goals.
+      gates:
+        approve:
+          prompt: Read the tickets and their examples. Approve, or answer 'revise' with what is wrong or missing.
+          outputs: "'approved', or 'revise' with notes"
+      to:
+        - { stage: ticket, when: "The gate answered 'revise'." }
+        - { stage: end,    when: "The gate answered 'approved'." }
+
+    # ---- Deliver: one approved ticket -> merged pull request.
+    prepare:
+      worker: foreman
+      prompt: { file: stages/prepare.md }
+      outputs: Branch name, ticket text and examples.
+      x-parallel: true
+      to:
+        - { stage: build,            when: "Always: the code change." }
+        - { stage: acceptance-tests, when: "Always: the ticket's examples as black-box tests." }
+
+    build:
+      worker: builder
+      prompt: { file: stages/build.md }
+      inputs: Ticket, examples, and on rework the failed checks or open blocking ORF threads.
+      x-max-rounds: 3
+      to: verify-build
+
+    acceptance-tests:
+      worker: qa
+      prompt: { file: stages/acceptance-tests.md }
+      outputs: Acceptance tests under src/acceptanceTest, committed on the branch.
+      to: verify-build
+
+    verify-build:
+      worker: foreman
+      prompt: Summarise what changed and which checks ran.
+      x-join: [build, acceptance-tests]
+      x-check:
+        checks: [{ run: "./gradlew check", timeout: 1800 }]
+        onFail: build
+      to: risk
+
+    risk:
+      worker: risk
+      prompt: { file: stages/risk.md }
+      outputs: A risk tag per hunk and one on the diff, in ORF.
+      to: qa-run
+
+    qa-run:
+      worker: qa
+      prompt: { file: stages/qa-run.md }
+      outputs: Screenshots or logs as evidence; a blocking ORF issue with steps for every bug.
+      x-check:
+        checks: [{ orf: no-open-blocking }]
+        onFail: build
+      to:
+        - stage: review-light
+          when: "Low risk: the light review is enough."
+          x-when: { orf: { tagBelow: { id: risk, value: 0.3 } } }
+        - stage: review-full
+          when: "Otherwise."
+
+    review-light:
+      worker: reviewer
+      prompt: { file: stages/review-light.md }
+      x-check:
+        checks: [{ orf: no-open-blocking }]
+        onFail: build
+      to: merge
+
+    review-full:
+      worker: reviewer
+      prompt: { file: stages/review-full.md }
+      to: verify-findings
+
+    verify-findings:
+      worker: verifier
+      prompt: { file: stages/verify-findings.md }
+      x-check:
+        checks: [{ orf: no-open-blocking }]
+        onFail: build
+      to: merge
+
+    merge:
+      worker: foreman
+      prompt: Open or update the pull request with the ticket key, the evidence and the ORF summary.
+      gates:
+        merge:
+          prompt: Review the pull request on its current commit. Answer 'merge', or 'rework' with comments.
+          outputs: "'merge', or 'rework' with comments"
+      to:
+        - { stage: build, when: "The gate answered 'rework'." }
+        - { stage: end,   when: "The gate answered 'merge'." }

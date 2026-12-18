@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/flock-community/open-factory-profile/main/schema/factory.schema.json",
+  "title": "factory.yaml — Open Factory Spec v0.2.0 with Open Factory Profile 0.1",
+  "description": "Use this schema to author factory.yaml. OFS validates the base; this adds the profile keys and rejects unknown x- keys (x-warp stays allowed for Warp).",
+  "allOf": [
+    {
+      "$ref": "https://raw.githubusercontent.com/warpdotdev/open-factory-spec/b1eb020dfc8de1c475c6bfdc8d2a9b6274370785/schemas/factory.schema.json"
+    },
+    {
+      "required": [
+        "x-profile",
+        "x-version"
+      ],
+      "propertyNames": {
+        "not": {
+          "pattern": "^x-(?!(profile|version|skill-sources|learning|warp)$)"
+        }
+      },
+      "properties": {
+        "x-profile": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-profile"
+        },
+        "x-version": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-version"
+        },
+        "x-skill-sources": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-skill-sources"
+        },
+        "x-learning": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-learning"
+        },
+        "blueprint": {
+          "properties": {
+            "start": {
+              "properties": {
+                "to": {
+                  "$ref": "#/$defs/edges"
+                }
+              }
+            },
+            "stages": {
+              "$ref": "#/$defs/stages"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "stages": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/stage"
+      }
+    },
+    "stage": {
+      "type": "object",
+      "propertyNames": {
+        "not": {
+          "pattern": "^x-(?!(check|max-rounds|parallel|join|warp)$)"
+        }
+      },
+      "properties": {
+        "x-check": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-check"
+        },
+        "x-max-rounds": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-max-rounds"
+        },
+        "x-parallel": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-parallel"
+        },
+        "x-join": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-join"
+        },
+        "to": {
+          "$ref": "#/$defs/edges"
+        },
+        "start": {
+          "properties": {
+            "to": {
+              "$ref": "#/$defs/edges"
+            }
+          }
+        },
+        "stages": {
+          "$ref": "#/$defs/stages"
+        }
+      }
+    },
+    "edges": {
+      "if": {
+        "type": "array"
+      },
+      "then": {
+        "items": {
+          "type": "object",
+          "propertyNames": {
+            "not": {
+              "pattern": "^x-(?!(when|warp)$)"
+            }
+          },
+          "properties": {
+            "x-when": {
+              "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-when"
+            }
+          }
+        }
+      }
+    }
+  }
+}

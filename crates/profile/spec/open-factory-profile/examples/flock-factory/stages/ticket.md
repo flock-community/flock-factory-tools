@@ -1,0 +1,2 @@
+Start from the idea in the run input. Read the product brief, the glossary and the ADRs first.
+Grill until each behaviour has an example, then write the tickets. Stop and ask when anything is ambiguous.

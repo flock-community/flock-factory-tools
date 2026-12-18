@@ -1,5 +1,7 @@
 //! `factory`: command-line front end to the flock factory tooling.
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -19,10 +21,45 @@ enum Command {
         #[command(subcommand)]
         command: OrfCommand,
     },
+    /// Load a factory tree and check what a run depends on.
+    ///
+    /// Exit codes: 0 no errors (warnings allowed); 1 errors; 2 usage or an unreadable directory.
+    Validate {
+        /// The directory holding `factory.yaml`.
+        dir: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Orf { command } => orf_cli::run(command),
+        Command::Validate { dir } => validate(&dir),
+    }
+}
+
+fn validate(dir: &Path) -> ExitCode {
+    if let Err(e) = fs::read_dir(dir) {
+        eprintln!(
+            "factory validate: cannot read directory {}: {e}",
+            dir.display()
+        );
+        return ExitCode::from(2);
+    }
+    let loaded = profile::load(dir);
+    for diagnostic in &loaded.diagnostics {
+        eprintln!("{diagnostic}");
+    }
+    match loaded.factory {
+        Some(factory) => {
+            println!(
+                "{} {}: {} stages, {} workers",
+                factory.name,
+                factory.version,
+                factory.blueprint.stages.len(),
+                factory.workers.len()
+            );
+            ExitCode::SUCCESS
+        }
+        None => ExitCode::from(1),
     }
 }

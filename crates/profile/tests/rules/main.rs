@@ -1,0 +1,215 @@
+//! One test per `Rule`: the exhaustive match below makes a missing case a compile error.
+//! Each case is the example tree with one minimal mutation.
+
+#[path = "../common/mod.rs"]
+mod common;
+
+use common::{edit, fixture, remove, render, write};
+use profile::{Diagnostic, Rule, Severity};
+
+/// What one mutation produced, and where the rule must point.
+struct Case {
+    diagnostics: Vec<Diagnostic>,
+    file: &'static str,
+    line: Option<usize>,
+}
+
+fn case(rule: Rule) -> Case {
+    let dir = fixture(rule.code());
+    let (file, line) = match rule {
+        Rule::MissingFactoryYaml => {
+            remove(&dir, "factory.yaml");
+            ("factory.yaml", None)
+        }
+        Rule::InvalidYaml => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "name: flock-factory\n",
+                "name: [flock-factory\n",
+            );
+            ("factory.yaml", Some(4))
+        }
+        Rule::UnsupportedYaml => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "runner: linux-docker",
+                "runner: &r linux-docker",
+            );
+            ("factory.yaml", Some(26))
+        }
+        Rule::InvalidFrontmatter => {
+            let path = dir.join("workers/qa/worker.md");
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, text.strip_prefix("---\n").unwrap()).unwrap();
+            ("workers/qa/worker.md", Some(1))
+        }
+        Rule::UnsupportedSchemaVersion => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "schemaVersion: \"0.2.0\"",
+                "schemaVersion: \"0.3.0\"",
+            );
+            ("factory.yaml", Some(2))
+        }
+        Rule::UnsupportedProfile => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "open-factory-profile@0.1",
+                "open-factory-profile@0.2",
+            );
+            ("factory.yaml", Some(5))
+        }
+        Rule::FactorySchema => {
+            edit(&dir, "factory.yaml", "x-max-rounds: 3", "x-max-rounds: 0");
+            ("factory.yaml", Some(105))
+        }
+        Rule::WorkerSchema => {
+            edit(
+                &dir,
+                "workers/risk/worker.md",
+                "workerRole: review",
+                "workerRole: reviewer",
+            );
+            ("workers/risk/worker.md", Some(3))
+        }
+        Rule::UnsupportedFeature => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "        approve:\n",
+                "        approve:\n          when: The tickets touch payments.\n",
+            );
+            ("factory.yaml", Some(85))
+        }
+        Rule::MissingWorker => {
+            edit(&dir, "factory.yaml", "worker: builder", "worker: build-bot");
+            ("factory.yaml", Some(102))
+        }
+        Rule::MissingPromptFile => {
+            remove(&dir, "stages/risk.md");
+            ("factory.yaml", Some(125))
+        }
+        Rule::PathOutsideFactory => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "file: stages/risk.md",
+                "file: ../risk.md",
+            );
+            ("factory.yaml", Some(125))
+        }
+        Rule::MissingHookDir => {
+            remove(&dir, "hooks/claude-code/builder");
+            ("workers/builder/worker.md", Some(7))
+        }
+        Rule::InvalidHookSettings => {
+            write(
+                &dir,
+                "hooks/claude-code/guard/settings.json",
+                "{\n  \"permissions\": [\n",
+            );
+            ("hooks/claude-code/guard/settings.json", Some(3))
+        }
+        Rule::UnknownEdgeTarget => {
+            edit(&dir, "factory.yaml", "to: risk\n", "to: risky\n");
+            ("factory.yaml", Some(121))
+        }
+        Rule::UnknownOnFailStage => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "        onFail: build\n      to: risk",
+                "        onFail: builder\n      to: risk",
+            );
+            ("factory.yaml", Some(120))
+        }
+        Rule::UnknownJoinStage => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "x-join: [build, acceptance-tests]",
+                "x-join: [build, acceptance-test]",
+            );
+            ("factory.yaml", Some(117))
+        }
+        Rule::JoinNotReached => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "      prompt: { file: stages/acceptance-tests.md }\n      outputs: Acceptance tests under src/acceptanceTest, committed on the branch.\n      to: verify-build",
+                "      prompt: { file: stages/acceptance-tests.md }\n      outputs: Acceptance tests under src/acceptanceTest, committed on the branch.\n      to: risk",
+            );
+            ("factory.yaml", Some(112))
+        }
+    };
+    let loaded = profile::load(&dir);
+    assert!(
+        loaded.factory.is_none(),
+        "{}: errors must withhold the factory",
+        rule.code()
+    );
+    Case {
+        diagnostics: loaded.diagnostics,
+        file,
+        line,
+    }
+}
+
+/// The errors are exactly this rule, and each names the expected file and line.
+fn assert_case(rule: Rule) {
+    let case = case(rule);
+    let rendered = render(&case.diagnostics);
+    let errors: Vec<&Diagnostic> = case
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect();
+    assert!(!errors.is_empty(), "{}: no error reported", rule.code());
+    for e in &errors {
+        assert_eq!(e.rule, rule, "{}: unexpected {rendered:#?}", rule.code());
+        assert_eq!(
+            (e.file.as_str(), e.line),
+            (case.file, case.line),
+            "{}: wrong place {rendered:#?}",
+            rule.code()
+        );
+        assert!(!e.message.is_empty());
+    }
+}
+
+macro_rules! rule_tests {
+    ($($name:ident => $rule:ident),+ $(,)?) => {
+        $( #[test] fn $name() { assert_case(Rule::$rule); } )+
+
+        #[test]
+        fn every_rule_has_a_test() {
+            let tested = [$(Rule::$rule),+];
+            assert_eq!(tested.as_slice(), Rule::ALL);
+        }
+    };
+}
+
+rule_tests! {
+    missing_factory_yaml => MissingFactoryYaml,
+    invalid_yaml => InvalidYaml,
+    unsupported_yaml => UnsupportedYaml,
+    invalid_frontmatter => InvalidFrontmatter,
+    unsupported_schema_version => UnsupportedSchemaVersion,
+    unsupported_profile => UnsupportedProfile,
+    factory_schema => FactorySchema,
+    worker_schema => WorkerSchema,
+    unsupported_feature => UnsupportedFeature,
+    missing_worker => MissingWorker,
+    missing_prompt_file => MissingPromptFile,
+    path_outside_factory => PathOutsideFactory,
+    missing_hook_dir => MissingHookDir,
+    invalid_hook_settings => InvalidHookSettings,
+    unknown_edge_target => UnknownEdgeTarget,
+    unknown_on_fail_stage => UnknownOnFailStage,
+    unknown_join_stage => UnknownJoinStage,
+    join_not_reached => JoinNotReached,
+}

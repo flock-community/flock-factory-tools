@@ -1,0 +1,2 @@
+Low-risk change. Check only: does the diff do what the ticket says, is anything surprising, is the risk grade plausible.
+If the change looks riskier than graded, leave a blocking `question` so it goes back and gets a full review.

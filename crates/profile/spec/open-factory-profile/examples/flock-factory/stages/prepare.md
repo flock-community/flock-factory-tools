@@ -1,0 +1,1 @@
+Create the branch `<ticket-key>-<slug>` from main. Collect the ticket, its examples and linked ADRs as the run input.

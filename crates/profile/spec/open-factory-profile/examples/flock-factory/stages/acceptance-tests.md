@@ -1,0 +1,1 @@
+Write one acceptance test per example of the ticket, under src/acceptanceTest. Black-box only: HTTP or messages in, observable effects out.

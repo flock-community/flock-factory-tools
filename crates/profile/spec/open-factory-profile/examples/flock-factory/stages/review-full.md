@@ -1,0 +1,1 @@
+Full review of the diff against the ticket, the ADRs and the glossary. Findings as ORF issues with a concrete failure scenario.

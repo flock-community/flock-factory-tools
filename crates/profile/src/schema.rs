@@ -1,0 +1,208 @@
+//! The profile's `factory` and `worker` schemas and the OFS schemas they refer to, embedded and
+//! resolved offline.
+
+use std::sync::OnceLock;
+
+use jsonschema::error::ValidationErrorKind;
+use jsonschema::{Draft, Registry, Retrieve, Uri, ValidationError, Validator};
+use serde_json::Value;
+
+use crate::yaml::escape;
+
+/// The commit the profile schemas `$ref` OFS at; the vendored OFS copy is taken from it.
+const OFS_BASE: &str = "https://raw.githubusercontent.com/warpdotdev/open-factory-spec/b1eb020dfc8de1c475c6bfdc8d2a9b6274370785/schemas/";
+/// The profile schemas' own `$id` base. It names `main`, not a commit; the vendored copy is the pin.
+const PROFILE_BASE: &str =
+    "https://raw.githubusercontent.com/flock-community/open-factory-profile/main/schema/";
+
+const OFS: [(&str, &str); 3] = [
+    (
+        "factory.schema.json",
+        include_str!("../spec/open-factory-spec/schemas/factory.schema.json"),
+    ),
+    (
+        "worker.schema.json",
+        include_str!("../spec/open-factory-spec/schemas/worker.schema.json"),
+    ),
+    (
+        "common.schema.json",
+        include_str!("../spec/open-factory-spec/schemas/common.schema.json"),
+    ),
+];
+
+const PROFILE_KEYS: &str =
+    include_str!("../spec/open-factory-profile/schema/open-factory-profile-0.1.schema.json");
+const PROFILE_FACTORY: &str =
+    include_str!("../spec/open-factory-profile/schema/factory.schema.json");
+const PROFILE_WORKER: &str = include_str!("../spec/open-factory-profile/schema/worker.schema.json");
+
+/// One schema failure: where in the instance, and what failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SchemaError {
+    pub pointer: String,
+    pub message: String,
+}
+
+/// Refuses every retrieval, so a `$ref` outside the bundle fails the build instead of fetching.
+struct Offline;
+
+impl Retrieve for Offline {
+    fn retrieve(
+        &self,
+        uri: &Uri<String>,
+    ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+        Err(format!(
+            "{} is not bundled and the loader never fetches",
+            uri.as_str()
+        )
+        .into())
+    }
+}
+
+fn json(text: &str) -> Value {
+    serde_json::from_str(text).expect("embedded schema is JSON")
+}
+
+fn registry() -> &'static Registry<'static> {
+    static CELL: OnceLock<Registry<'static>> = OnceLock::new();
+    CELL.get_or_init(|| {
+        let mut resources: Vec<(String, Value)> = OFS
+            .iter()
+            .map(|(name, text)| (format!("{OFS_BASE}{name}"), json(text)))
+            .collect();
+        for (name, text) in [
+            ("open-factory-profile-0.1.schema.json", PROFILE_KEYS),
+            ("factory.schema.json", PROFILE_FACTORY),
+            ("worker.schema.json", PROFILE_WORKER),
+        ] {
+            resources.push((format!("{PROFILE_BASE}{name}"), json(text)));
+        }
+        Registry::new()
+            .retriever(Offline)
+            .extend(resources)
+            .expect("bundled schemas register")
+            .prepare()
+            .expect("bundled schemas resolve offline")
+    })
+}
+
+/// Compile `schema` against the bundle with no way to reach the network.
+pub(crate) fn compile(schema: &Value) -> Result<Validator, String> {
+    jsonschema::options()
+        .with_draft(Draft::Draft202012)
+        .with_registry(registry())
+        .with_retriever(Offline)
+        .should_validate_formats(true)
+        .build(schema)
+        .map_err(|e| e.to_string())
+}
+
+struct Validators {
+    factory: Validator,
+    worker: Validator,
+}
+
+fn validators() -> &'static Validators {
+    static CELL: OnceLock<Validators> = OnceLock::new();
+    CELL.get_or_init(|| Validators {
+        factory: compile(&json(PROFILE_FACTORY)).expect("factory schema compiles"),
+        worker: compile(&json(PROFILE_WORKER)).expect("worker schema compiles"),
+    })
+}
+
+/// Validate `factory.yaml` against the profile's factory schema.
+pub(crate) fn validate_factory(document: &Value) -> Vec<SchemaError> {
+    run(&validators().factory, document)
+}
+
+/// Validate a worker's frontmatter against the profile's worker schema.
+pub(crate) fn validate_worker(frontmatter: &Value) -> Vec<SchemaError> {
+    run(&validators().worker, frontmatter)
+}
+
+fn run(validator: &Validator, instance: &Value) -> Vec<SchemaError> {
+    validator.iter_errors(instance).map(|e| error(&e)).collect()
+}
+
+fn error(e: &ValidationError<'_>) -> SchemaError {
+    let at = e.instance_path().as_str().to_string();
+    // Point at the offending key itself, so its line is the one reported.
+    let (pointer, message) = match e.kind() {
+        ValidationErrorKind::PropertyNames { error } => {
+            let key = error.instance().as_str().unwrap_or_default().to_string();
+            (
+                format!("{at}/{}", escape(&key)),
+                format!("key `{key}` is not allowed here"),
+            )
+        }
+        ValidationErrorKind::AdditionalProperties { unexpected } if unexpected.len() == 1 => (
+            format!("{at}/{}", escape(&unexpected[0])),
+            format!("key `{}` is not allowed here", unexpected[0]),
+        ),
+        _ => (at, e.masked().to_string()),
+    };
+    SchemaError {
+        pointer,
+        message: format!("schema keyword `{}`: {message}", e.kind().keyword()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bundled_schemas_compile_offline() {
+        validators();
+    }
+
+    #[test]
+    fn a_ref_outside_the_bundle_is_a_build_error_not_a_fetch() {
+        let err = compile(&json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "https://example.invalid/elsewhere.schema.json"
+        }))
+        .expect_err("unknown ref must not compile");
+        assert!(err.contains("example.invalid"), "{err}");
+    }
+
+    #[test]
+    fn a_ref_to_an_unbundled_ofs_schema_is_a_build_error() {
+        let err = compile(&json!({ "$ref": format!("{OFS_BASE}automation.schema.json") }))
+            .expect_err("automation schema is not bundled");
+        assert!(err.contains("automation.schema.json"), "{err}");
+    }
+
+    #[test]
+    fn unknown_x_key_points_at_the_key() {
+        let found = validate_worker(&json!({ "x-version": "1.0.0", "x-typo": 1 }));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].pointer, "/x-typo");
+        assert!(
+            found[0]
+                .message
+                .starts_with("schema keyword `propertyNames`"),
+            "{}",
+            found[0].message
+        );
+    }
+
+    #[test]
+    fn x_warp_is_allowed_and_x_version_required() {
+        assert_eq!(
+            validate_worker(&json!({ "x-version": "1.0.0", "x-warp": { "any": 1 } })),
+            vec![]
+        );
+        let found = validate_worker(&json!({}));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("required"), "{found:?}");
+    }
+
+    #[test]
+    fn unknown_core_key_points_at_the_key() {
+        let found = validate_worker(&json!({ "x-version": "1.0.0", "colour": "red" }));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].pointer, "/colour");
+    }
+}

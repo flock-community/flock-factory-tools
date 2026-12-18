@@ -1,0 +1,9 @@
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [ { "type": "command",
+        "command": "./gradlew check -q || { echo 'gradlew check fails: fix it before you stop' >&2; exit 2; }",
+        "timeout": 1800 } ] }
+    ]
+  }
+}

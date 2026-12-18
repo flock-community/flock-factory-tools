@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 orf-cli.workspace = true
+profile.workspace = true
 clap.workspace = true
 
 [dev-dependencies]

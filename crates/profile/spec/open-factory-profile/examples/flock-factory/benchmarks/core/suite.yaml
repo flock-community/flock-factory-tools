@@ -1,0 +1,4 @@
+name: core
+description: Past tickets of price-service, replayed from their starting commit. Success is decided by hidden tests.
+stage: prepare
+tasks: [unknown-store]
