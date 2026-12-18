@@ -10,6 +10,6 @@ mod yaml;
 pub use load::load;
 pub use model::{
     Blueprint, Check, Edge, Edges, Factory, Gate, Harness, HookDir, Loaded, Stage, StageCheck,
-    Target, Worker,
+    Target, When, Worker,
 };
 pub use rule::{Diagnostic, Rule, Severity};

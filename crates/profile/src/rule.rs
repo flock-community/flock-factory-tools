@@ -88,6 +88,14 @@ rules! {
     UnknownJoinStage => "unknown-join-stage", Error;
     /// `join-not-reached`: a stage listed in `x-join` has an edge that does not go to the join.
     JoinNotReached => "join-not-reached", Error;
+    /// `unknown-gate`: an edge follows an answer of a gate its own stage does not have.
+    UnknownGate => "unknown-gate", Error;
+    /// `unknown-gate-answer`: an edge follows an answer that is not in the gate's `x-answers`.
+    UnknownGateAnswer => "unknown-gate-answer", Error;
+    /// `gate-answer-without-edge`: no outgoing edge follows this answer, and `to` is a list.
+    GateAnswerWithoutEdge => "gate-answer-without-edge", Error;
+    /// `edge-without-gate-answer`: in a stage with a gate, a conditional edge follows no answer.
+    EdgeWithoutGateAnswer => "edge-without-gate-answer", Error;
 }
 
 /// One finding: which rule, where, and a one-sentence explanation.

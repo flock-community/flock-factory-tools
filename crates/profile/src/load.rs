@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::model::{
     Blueprint, Check, Edge, Edges, Factory, Gate, Harness, HookDir, Loaded, Stage, StageCheck,
-    Target, Worker,
+    Target, When, Worker,
 };
 use crate::rule::{self, Diagnostic, Rule};
 use crate::schema;
@@ -455,6 +455,7 @@ impl Cx<'_> {
 
         let start = edges(&bp["start"]["to"]);
         self.edge_targets(source, "/blueprint/start/to", &start, &siblings, false);
+        self.gate_edges(source, "/blueprint/start", "`start`", &[], &start);
 
         let stages: Vec<Stage> = stage_values
             .iter()
@@ -526,29 +527,22 @@ impl Cx<'_> {
         self.worker_ref(source, &format!("{base}/worker"), &worker, workers);
         let prompt = self.prompt(source, &base, &value["prompt"]);
 
-        let mut gates = Vec::new();
-        for (gate, g) in value
+        let gates: Vec<Gate> = value
             .get("gates")
             .and_then(Value::as_object)
-            .unwrap_or(&Map::new())
-        {
-            if g.get("when").is_some() {
-                self.at(
-                    Rule::UnsupportedFeature,
-                    source,
-                    &format!("{base}/gates/{}/when", escape(gate)),
-                    format!("gate `{gate}` has a `when`; a gate that opens on a natural-language condition would let a model decide it"),
-                );
-            }
-            gates.push(Gate {
+            .into_iter()
+            .flatten()
+            .map(|(gate, g)| Gate {
                 name: gate.clone(),
                 prompt: str_at(g, "/prompt"),
                 outputs: str_at(g, "/outputs"),
-            });
-        }
+                answers: strings(g.get("x-answers")),
+            })
+            .collect();
 
         let to = edges(&value["to"]);
         self.edge_targets(source, &format!("{base}/to"), &to, siblings, true);
+        self.gate_edges(source, &base, &format!("stage `{name}`"), &gates, &to);
 
         let check = value.get("x-check").map(|c| {
             let on_fail = c
@@ -575,14 +569,7 @@ impl Cx<'_> {
             }
         });
 
-        let join: Vec<String> = value
-            .get("x-join")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect();
+        let join = strings(value.get("x-join"));
         for (i, joined) in join.iter().enumerate() {
             let problem = if joined == name {
                 Some("a stage cannot wait for itself".to_string())
@@ -625,6 +612,10 @@ impl Cx<'_> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             join,
+            questions: value
+                .get("x-questions")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             raw: value.clone(),
         })
     }
@@ -684,6 +675,75 @@ impl Cx<'_> {
             };
             if let Some(message) = problem {
                 self.at(Rule::UnknownEdgeTarget, source, &at, message);
+            }
+        }
+    }
+
+    /// After a gate the human's answer, never a worker, decides where the run goes: each answer
+    /// needs an edge to follow, and no edge may bypass the answer. An unconditional `to` follows
+    /// every answer.
+    fn gate_edges(
+        &mut self,
+        source: &Source<'_>,
+        base: &str,
+        owner: &str,
+        gates: &[Gate],
+        to: &Edges,
+    ) {
+        let Edges::When(list) = to else {
+            return;
+        };
+        let mut followed = BTreeSet::new();
+        for (i, edge) in list.iter().enumerate() {
+            let at = format!("{base}/to/{i}");
+            match &edge.x_when {
+                Some(When::Gate { gate, answer }) => {
+                    match gates.iter().find(|g| &g.name == gate) {
+                        None => self.at(
+                            Rule::UnknownGate,
+                            source,
+                            &format!("{at}/x-when/gate"),
+                            format!("{owner} has no gate `{gate}`"),
+                        ),
+                        Some(g) if !g.answers.contains(answer) => self.at(
+                            Rule::UnknownGateAnswer,
+                            source,
+                            &format!("{at}/x-when/answer"),
+                            format!("gate `{gate}` has no answer `{answer}` in its x-answers"),
+                        ),
+                        Some(_) => {
+                            followed.insert((gate.as_str(), answer.as_str()));
+                        }
+                    }
+                }
+                Some(When::Check(_)) if !gates.is_empty() => self.at(
+                    Rule::EdgeWithoutGateAnswer,
+                    source,
+                    &format!("{at}/x-when"),
+                    format!("{owner} has a gate, so this edge must follow one of its answers, not a check"),
+                ),
+                None if !gates.is_empty() => self.at(
+                    Rule::EdgeWithoutGateAnswer,
+                    source,
+                    &at,
+                    format!("{owner} has a gate, so this edge needs an x-when naming one of its answers"),
+                ),
+                _ => {}
+            }
+        }
+        for gate in gates {
+            for (j, answer) in gate.answers.iter().enumerate() {
+                if !followed.contains(&(gate.name.as_str(), answer.as_str())) {
+                    self.at(
+                        Rule::GateAnswerWithoutEdge,
+                        source,
+                        &format!("{base}/gates/{}/x-answers/{j}", escape(&gate.name)),
+                        format!(
+                            "no edge of {owner} follows answer `{answer}` of gate `{}`",
+                            gate.name
+                        ),
+                    );
+                }
             }
         }
     }
@@ -764,11 +824,30 @@ fn edges(value: &Value) -> Edges {
                 .map(|e| Edge {
                     target: target(&str_at(e, "/stage")),
                     when: str_at(e, "/when"),
-                    x_when: e.get("x-when").map(check),
+                    x_when: e.get("x-when").map(when),
                 })
                 .collect(),
         ),
         other => Edges::To(target(other.as_str().unwrap_or_default())),
+    }
+}
+
+fn strings(list: Option<&Value>) -> Vec<String> {
+    list.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+fn when(value: &Value) -> When {
+    match value.get("gate") {
+        Some(gate) => When::Gate {
+            gate: gate.as_str().unwrap_or_default().to_string(),
+            answer: str_at(value, "/answer"),
+        },
+        None => When::Check(check(value)),
     }
 }
 

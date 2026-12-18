@@ -47,7 +47,7 @@ M2 is the thin loader: only what a run depends on. A tree that passes can be run
 
 - Reads `factory.yaml`, `workers/*/worker.md` (frontmatter and prompt), the stage prompt files and each hook directory's `settings.json`.
 - Schema validation with the profile's `factory` and `worker` schemas and the OFS schemas they refer to. Schemas are bundled, pinned to the spec commits, and resolved offline. An unknown `x-` key is an error.
-- Cross-file rules a run depends on: every worker, prompt file and hook directory exists and its `settings.json` parses; every edge, `onFail` and `x-join` names a sibling stage; joined stages lead to the join.
+- Cross-file rules a run depends on: every worker, prompt file and hook directory exists and its `settings.json` parses; every edge, `onFail` and `x-join` names a sibling stage; joined stages lead to the join; an edge's gate answer names a gate of its stage and one of that gate's `x-answers`; every answer of a gate has an edge; in a stage with a gate every conditional edge follows an answer.
 - Parsed and passed on, not checked: `x-learning`, `x-skill-sources`, benchmarks, runners, automations.
 - Output: errors and warnings with file and path, exit 1 on errors.
 
@@ -76,7 +76,8 @@ State lives in `.factory/runs/<run-id>/` in the product repo's main checkout. It
 | `events.jsonl` | Every transition, worker start and exit (command line, session id, exit code, cost, turns), commit, check result and gate answer, with time. The audit trail |
 | `checks/<stage>-<n>.log` | Output of each `run` check |
 | `workers/<stage>-<n>/` | The worker's prompt, settings, and result JSON |
-| `lock` | Process ID of the process driving the run |
+| `answers/<id>.json` | One file per answer, written once by `run answer`. The driver is the only writer of everything else |
+| `lock` | Process ID and start time of the process driving the run |
 | `worktree/` | The run's git worktree, on the run's branch |
 
 The run's ORF log is not a file here or in the worktree. It lives under the git ref `refs/orf/<run-id>`, so nothing but the ORF tool can change it. `diff.head` follows the branch; `diff.ticket` and `diff.run` are set at start.
@@ -94,19 +95,25 @@ The run's ORF log is not a file here or in the worktree. It lives under the git 
 
 `run questions` and `run answer` are the only way in for answers. The control room, and later MCP and REST, are thin layers that call these commands; none of them touches the loop.
 
-There is no daemon. `drive` writes its process ID to `lock` and removes it on exit. A second `drive` or `resume` is refused while that process exists; a lock whose process is gone is stale, and only `resume` takes it over.
+There is no daemon. `drive` writes its process ID to `lock` and removes it on exit. A second `drive` or `resume` is refused while that process exists; a lock whose process is gone, or whose process ID now belongs to a process with another start time, is stale, and only `resume` takes it over.
+
+### Worker result
+
+Every worker ends with one JSON result, the same shape for every stage, so the runtime reads it without a model: `{ "status": "done", "summary": "…" }`, or `{ "status": "questions", "questions": ["…"] }`. Asked to choose an edge, the foreman answers `{ "choice": "<stage>" }`. A stage's `outputs` in the factory stays prose for the worker's prompt.
+
+The runtime writes each worker's input: the stage prompt, the run's input, the summaries of the stages that led here, and what sent the run back (failed check output, open blocking threads, a gate's notes, your answers).
 
 ### Stepping rules
 
-1. A stage starts by starting its worker through a launcher. M3 has a fake launcher for tests; M4 adds Claude Code.
-2. A stage ends when its worker exits. **Workers never commit.** The runtime commits the stage's changes to the run's branch, so every check result and review is evidence about one commit.
+1. A stage starts by starting its worker through a launcher. M3 has a launcher that runs a given program (`run drive --launcher <program>`, request JSON on stdin, result JSON on stdout), which the tests script; M4 adds Claude Code and makes it the default.
+2. A stage ends when its worker exits. **Workers never commit.** The runtime commits at the next **quiet point**, when no worker is running in the worktree, and appends an ORF `diff` event with the new head. It then handles each ended stage in the order they ended: checks, gates, edges. So every check result and review is evidence about one commit, and the runtime needs no list of paths per stage.
 3. A stage **fails** when the worker's exit code is not 0, its result says `is_error`, its `structured_output` is missing, or an `x-check` check fails. The failure output and the failing ORF threads go as input to `onFail` (default: the stage itself).
 4. Exit code 143 (SIGTERM) is **interrupted**, not failed: the stage starts again on `resume` and that start doesn't count as a round. A worker the runtime stops itself for running past its time limit is failed.
-5. An edge is **eligible** when its `x-when` passes (or it has none). One eligible edge, or an unconditional `to`: follow it. Several: the foreman is started headless and chooses; any answer that isn't an eligible target is refused.
-6. `x-parallel`: start every edge's target at once, in the same worktree. Their write paths are kept apart by deny rules, and the runtime commits each stage's paths when it ends. `x-join`: a stage starts when each listed stage has finished at least once and none is running.
-7. Each stage start increments its round. Past `x-max-rounds`: status `escalated`, open the escalation gate (`continue`, `rework`, `stop`).
-8. Gates pause the run (`waiting`) until `run answer`. The edge out of a gate follows the answer; no model is asked.
-9. A stage the factory lets ask (refinement, with skills such as grill-with-docs) may end with `questions` in its structured output instead of its outputs. The run pauses on a **question gate**. After `run answer` the runtime resumes the same worker session with the answers as input; that is not a new round.
+5. An edge is **eligible** when its `x-when` passes (or it has none). One eligible edge, or an unconditional `to`: follow it. Several: the foreman is started headless and chooses; any answer that isn't an eligible target is refused. None: the escalation gate opens.
+6. `x-parallel`: start every edge's target at once, in the same worktree. Their write paths are kept apart by deny rules; their work is committed together at the quiet point after the last of them ends. `x-join`: a stage starts when each listed stage has finished at least once and none is running.
+7. Each stage start increments its round. Past `x-max-rounds`: status `escalated`, open the escalation gate. `continue` and `rework` allow the stage one more start, `rework` with your note as input; `stop` ends the run as `failed`.
+8. A stage's gates are asked after its checks pass and pause the run (`waiting`) until `run answer`, which accepts only the gate's `x-answers`. The edge whose `x-when` names the answer is followed; no model is asked. Notes given with the answer go as input to the next stage.
+9. A stage with `x-questions: true` (refinement, with skills such as grill-with-docs) may end with `questions` in its structured output instead of its outputs; in any other stage that is a failure. The run pauses on a **question gate**. After `run answer` the runtime resumes the same worker session with the answers as input; that is not a new round.
 10. A run ends at a pull request: at `end` the runtime pushes the branch and the ORF ref and opens it. The factory never merges. You do, in GitHub or in Claude Desktop.
 11. Every step appends to `events.jsonl`; nothing is overwritten.
 
@@ -129,7 +136,7 @@ The runtime starts each worker in the run's worktree with the stage prompt and i
 | `--model` | From the worker's harness |
 | `--append-system-prompt-file` | The worker's prompt, with its skills listed |
 | `--strict-mcp-config`, `--mcp-config` | Only the worker's `mcpServers` |
-| `--json-schema` | The stage's `outputs`; the answer comes back as `structured_output` |
+| `--json-schema` | The runtime's worker result schema (see 3); the answer comes back as `structured_output` |
 | `--output-format json` | One result: `is_error`, `subtype`, `structured_output`, `permission_denials`, `num_turns`, `total_cost_usd` |
 | `--max-turns`, `--max-budget-usd` | Limits per stage start. Claude Code has no time limit, so the runtime keeps one |
 | `--session-id <uuid>` | Chosen and recorded by the runtime. `claude --resume <id>` opens any worker's session afterwards |
@@ -211,6 +218,8 @@ Settled:
 
 - Who answers, for local runs: a human, with `factory run answer` in a terminal or `/gate` in the control room, where the `UserPromptSubmit` hook sees the typed line before the model does. Workers have neither, and no tool call may run `factory run answer`.
 - The in-session subagent loop is gone. It needed the main agent's cooperation to keep going, and one settings file for all workers.
+- Commits happen at quiet points, not per stage. The factory has no list of write paths per stage, so the runtime can't split a shared worktree into one commit per parallel stage.
+- One worker result shape for all stages. A stage's `outputs` is prose in OFS, so no schema can be derived from it.
 
 Open:
 

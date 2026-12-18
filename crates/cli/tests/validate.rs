@@ -53,7 +53,7 @@ fn the_example_tree_exits_0_with_a_summary() {
     let out = validate(&[&example()]);
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
-        (0, "flock-factory 1.0.0: 11 stages, 9 workers\n", "")
+        (0, "flock-factory 2.0.0: 11 stages, 9 workers\n", "")
     );
 }
 
@@ -73,7 +73,7 @@ fn a_mutated_tree_exits_1_naming_rule_file_and_line() {
     assert_eq!(out.stdout, "");
     assert_eq!(
         out.stderr,
-        "error[missing-worker] factory.yaml:102 /blueprint/stages/build/worker: \
+        "error[missing-worker] factory.yaml:104 /blueprint/stages/build/worker: \
          worker `build-bot` has no workers/build-bot/worker.md\n"
     );
 }

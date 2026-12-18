@@ -5,7 +5,7 @@ mod common;
 use std::fs;
 
 use common::{clean, example, real_tree, render};
-use profile::{Check, Edges, Factory, Target};
+use profile::{Check, Edges, Factory, Target, When};
 use serde_json::json;
 
 fn stage_names(factory: &Factory) -> Vec<&str> {
@@ -29,7 +29,7 @@ fn stage(name: &str) -> Target {
 fn the_example_tree_loads_clean() {
     let factory = clean(&example());
     assert_eq!(factory.name, "flock-factory");
-    assert_eq!(factory.version, "1.0.0");
+    assert_eq!(factory.version, "2.0.0");
     assert_eq!(factory.root, example());
 }
 
@@ -148,10 +148,10 @@ fn risk_routing_edge_carries_its_x_when() {
     assert_eq!(edges[0].when, "Low risk: the light review is enough.");
     assert_eq!(
         edges[0].x_when,
-        Some(Check::TagBelow {
+        Some(When::Check(Check::TagBelow {
             id: "risk".into(),
             value: 0.3
-        })
+        }))
     );
     assert_eq!(edges[1].target, stage("review-full"));
     assert_eq!(edges[1].x_when, None);
@@ -180,6 +180,37 @@ fn gates_keep_their_prompt_and_outputs() {
     assert_eq!(merge[0].name, "merge");
     assert!(merge[0].prompt.starts_with("Review the pull request"));
     assert!(bp.stage("build").unwrap().gates.is_empty());
+}
+
+#[test]
+fn gates_keep_their_answers_and_edges_follow_them() {
+    let factory = clean(&example());
+    let bp = &factory.blueprint;
+    let ticket = bp.stage("ticket").unwrap();
+    assert_eq!(ticket.gates[0].answers, ["approved", "revise"]);
+    assert_eq!(
+        bp.stage("merge").unwrap().gates[0].answers,
+        ["merge", "rework"]
+    );
+    let Edges::When(edges) = &ticket.to else {
+        panic!("ticket has conditional edges");
+    };
+    let answer = |answer: &str| {
+        Some(When::Gate {
+            gate: "approve".into(),
+            answer: answer.into(),
+        })
+    };
+    assert_eq!(edges[0].x_when, answer("revise"));
+    assert_eq!(edges[1].x_when, answer("approved"));
+}
+
+#[test]
+fn only_the_ticket_stage_may_ask_questions() {
+    let factory = clean(&example());
+    for stage in &factory.blueprint.stages {
+        assert_eq!(stage.questions, stage.name == "ticket", "{}", stage.name);
+    }
 }
 
 #[test]

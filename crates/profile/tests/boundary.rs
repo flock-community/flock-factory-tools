@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use common::{clean, edit, fixture, render, single, write};
-use profile::{Check, Edges, Rule, Target};
+use profile::{Check, Edges, Rule, Target, When};
 
 fn at(d: &profile::Diagnostic) -> (Rule, &str, Option<usize>, &str) {
     (d.rule, d.file.as_str(), d.line, d.path.as_str())
@@ -45,12 +45,12 @@ fn line_of_a_nested_stage_key() {
         (
             Rule::FactorySchema,
             "factory.yaml",
-            Some(105),
+            Some(107),
             "/blueprint/stages/build/x-max-rounds"
         )
     );
     assert!(d.to_string().starts_with(
-        "error[factory-schema] factory.yaml:105 /blueprint/stages/build/x-max-rounds: "
+        "error[factory-schema] factory.yaml:107 /blueprint/stages/build/x-max-rounds: "
     ));
 }
 
@@ -94,7 +94,7 @@ fn unknown_x_key(file: &str, anchor: &str, inserted: &str, pointer: &str, line: 
 fn unknown_x_key_at_factory_level() {
     unknown_x_key(
         "factory.yaml",
-        "x-version: \"1.0.0\"\n",
+        "x-version: \"2.0.0\"\n",
         "x-owner: flock\n",
         "/x-owner",
         7,
@@ -108,7 +108,7 @@ fn unknown_x_key_at_stage_level() {
         "      x-max-rounds: 3\n",
         "      x-retries: 2\n",
         "/blueprint/stages/build/x-retries",
-        106,
+        108,
     );
 }
 
@@ -119,7 +119,7 @@ fn unknown_x_key_at_edge_level() {
         "          when: \"Otherwise.\"\n",
         "          x-weight: 1\n",
         "/blueprint/stages/qa-run/to/1/x-weight",
-        142,
+        144,
     );
 }
 
@@ -151,8 +151,8 @@ fn x_warp_is_accepted_wherever_profile_keys_are() {
     edit(
         &dir,
         "factory.yaml",
-        "x-version: \"1.0.0\"\n",
-        "x-version: \"1.0.0\"\nx-warp: { team: flock }\n",
+        "x-version: \"2.0.0\"\n",
+        "x-version: \"2.0.0\"\nx-warp: { team: flock }\n",
     );
     edit(
         &dir,
@@ -352,14 +352,14 @@ const LEVELS: &[Level] = &[
         "        approve:\n",
         "        approve:\n          $K: 1\n",
         "/blueprint/stages/ticket/gates/approve",
-        85,
+        86,
     ),
     level(
         FACTORY,
         "{ file: stages/build.md }",
         "{ file: stages/build.md, $K: 1 }",
         "/blueprint/stages/build/prompt",
-        103,
+        105,
     ),
     Level {
         otherwise: Some(Rule::UnsupportedFeature),
@@ -368,7 +368,7 @@ const LEVELS: &[Level] = &[
             RISK_PROMPT,
             "      start: { to: grade, $K: 1 }\n      stages:\n        grade: { worker: risk, prompt: Grade., to: end }\n",
             "/blueprint/stages/risk/start",
-            125,
+            127,
         )
     },
     Level {
@@ -376,9 +376,9 @@ const LEVELS: &[Level] = &[
         ..level(
             FACTORY,
             RISK_PROMPT,
-            "      start: { to: grade }\n      stages:\n        grade: { worker: risk, prompt: Grade., gates: { ok: { prompt: Look., outputs: ok, $K: 1 } }, to: end }\n",
+            "      start: { to: grade }\n      stages:\n        grade: { worker: risk, prompt: Grade., gates: { ok: { prompt: Look., outputs: ok, x-answers: [ok], $K: 1 } }, to: end }\n",
             "/blueprint/stages/risk/stages/grade/gates/ok",
-            127,
+            129,
         )
     },
     level(
@@ -482,7 +482,7 @@ fn x_max_rounds_on_a_gate_is_rejected() {
         "        approve:\n",
         "          x-max-rounds: 2\n",
         "/blueprint/stages/ticket/gates/approve/x-max-rounds",
-        85,
+        86,
     );
 }
 
@@ -517,21 +517,28 @@ fn names_in_free_form_maps_are_not_extension_keys() {
         "    url: https://mcp.atlassian.com/v1/sse\n",
         "    url: https://mcp.atlassian.com/v1/sse\n    headers: { x-api-key: from-the-runner }\n  x-local:\n    command: docs-mcp\n    env: { x-debug: \"1\" }\n",
     );
-    edit(
-        &dir,
-        "factory.yaml",
+    let factory = clean(&dir);
+    assert!(factory.mcp_servers.unwrap().get("x-local").is_some());
+}
+
+// Stage and gate names share their map with no profile key, but PROFILE.md §3 still forbids
+// the `x-` prefix so a name can never be mistaken for one.
+#[test]
+fn a_stage_or_gate_name_starting_with_x_is_rejected() {
+    schema_rejects(
+        "x-gate-name",
         "        approve:\n",
         "        x-approve:\n",
+        "/blueprint/stages/ticket/gates/x-approve",
+        85,
     );
-    edit(&dir, "factory.yaml", "    risk:\n", "    x-risk:\n");
-    edit(
-        &dir,
-        "factory.yaml",
-        "      to: risk\n",
-        "      to: x-risk\n",
+    schema_rejects(
+        "x-stage-name",
+        "    risk:\n",
+        "    x-risk:\n",
+        "/blueprint/stages/x-risk",
+        125,
     );
-    let factory = clean(&dir);
-    assert!(factory.blueprint.stage("x-risk").is_some());
 }
 
 // --- stage shapes and defaults ---
@@ -650,7 +657,7 @@ fn crlf_keeps_line_numbers() {
     edit(&dir, "factory.yaml", "worker: builder", "worker: build-bot");
     to_crlf(&dir);
     let d = single(&dir);
-    assert_eq!(at(&d).2, Some(102));
+    assert_eq!(at(&d).2, Some(104));
 }
 
 #[test]
@@ -718,7 +725,7 @@ fn duplicate_keys_are_rejected() {
         "      x-max-rounds: 3\n      x-max-rounds: 4\n",
     );
     let d = single(&dir);
-    assert_eq!(at(&d), (Rule::InvalidYaml, "factory.yaml", Some(106), ""));
+    assert_eq!(at(&d), (Rule::InvalidYaml, "factory.yaml", Some(108), ""));
 }
 
 #[test]
@@ -1013,17 +1020,6 @@ fn a_nested_scope_is_unsupported() {
 }
 
 #[test]
-fn a_gate_with_when_is_unsupported() {
-    unsupported(
-        "gate-when",
-        "factory.yaml",
-        "        merge:\n          prompt:",
-        "        merge:\n          when: Always.\n          prompt:",
-        "/blueprint/stages/merge/gates/merge/when",
-    );
-}
-
-#[test]
 fn a_shared_worker_reference_is_unsupported() {
     unsupported(
         "shared-worker",
@@ -1111,7 +1107,7 @@ fn a_joined_stage_with_one_edge_elsewhere_does_not_reach_the_join() {
         (
             Rule::JoinNotReached,
             "factory.yaml",
-            Some(108),
+            Some(110),
             "/blueprint/stages/build/to/1/stage"
         )
     );
@@ -1125,4 +1121,330 @@ fn edges_list_targets_in_order() {
     };
     assert_eq!(start.len(), 2);
     assert_eq!(start[1].when, "The run starts from an approved ticket.");
+}
+
+// --- gates and questions: what the schema enforces ---
+
+/// The schema alone rejects this mutation, with one error at `pointer`.
+fn schema_rejects(name: &str, from: &str, to: &str, pointer: &str, line: usize) -> String {
+    let dir = fixture(name);
+    edit(&dir, "factory.yaml", from, to);
+    let d = single(&dir);
+    assert_eq!(
+        at(&d),
+        (Rule::FactorySchema, "factory.yaml", Some(line), pointer),
+        "{d}"
+    );
+    d.message
+}
+
+const MERGE_ANSWERS: &str = "          x-answers: [merge, rework]\n";
+
+#[test]
+fn a_gate_without_answers_is_rejected() {
+    let message = schema_rejects(
+        "no-answers",
+        MERGE_ANSWERS,
+        "",
+        "/blueprint/stages/merge/gates/merge",
+        170,
+    );
+    assert!(message.contains("x-answers"), "{message}");
+}
+
+#[test]
+fn gate_answers_are_a_non_empty_set_of_tokens() {
+    for (name, answers, pointer) in [
+        (
+            "answers-empty",
+            "[]",
+            "/blueprint/stages/merge/gates/merge/x-answers",
+        ),
+        (
+            "answers-duplicate",
+            "[merge, rework, merge]",
+            "/blueprint/stages/merge/gates/merge/x-answers",
+        ),
+        (
+            "answers-token",
+            "[merge, Rework]",
+            "/blueprint/stages/merge/gates/merge/x-answers/1",
+        ),
+        (
+            "answers-space",
+            "[merge, \"re work\"]",
+            "/blueprint/stages/merge/gates/merge/x-answers/1",
+        ),
+    ] {
+        schema_rejects(
+            name,
+            MERGE_ANSWERS,
+            &format!("          x-answers: {answers}\n"),
+            pointer,
+            173,
+        );
+    }
+}
+
+#[test]
+fn a_gate_with_when_is_rejected() {
+    schema_rejects(
+        "gate-when",
+        "        merge:\n          prompt:",
+        "        merge:\n          when: Always.\n          prompt:",
+        "/blueprint/stages/merge/gates/merge/when",
+        171,
+    );
+}
+
+#[test]
+fn a_parallel_stage_with_a_gate_is_rejected() {
+    schema_rejects(
+        "parallel-gate",
+        "      x-parallel: true\n",
+        "      x-parallel: true\n      gates:\n        go:\n          prompt: Go?\n          outputs: go\n          x-answers: [go]\n",
+        "/blueprint/stages/prepare/gates",
+        99,
+    );
+}
+
+#[test]
+fn x_questions_is_a_boolean() {
+    schema_rejects(
+        "questions-text",
+        "x-questions: true",
+        "x-questions: \"yes\"",
+        "/blueprint/stages/ticket/x-questions",
+        83,
+    );
+}
+
+#[test]
+fn x_questions_defaults_to_false_and_may_be_set_anywhere() {
+    let dir = fixture("questions");
+    edit(
+        &dir,
+        "factory.yaml",
+        "      x-max-rounds: 3\n",
+        "      x-max-rounds: 3\n      x-questions: false\n",
+    );
+    edit(
+        &dir,
+        "factory.yaml",
+        "      outputs: Acceptance tests",
+        "      x-questions: true\n      outputs: Acceptance tests",
+    );
+    let factory = clean(&dir);
+    let asks = |name: &str| factory.blueprint.stage(name).unwrap().questions;
+    assert!(!asks("build"));
+    assert!(asks("acceptance-tests"));
+    assert!(!asks("risk"));
+}
+
+#[test]
+fn a_gate_answer_is_not_a_check() {
+    schema_rejects(
+        "answer-in-checks",
+        "checks: [{ run: \"./gradlew check\", timeout: 1800 }]",
+        "checks: [{ gate: merge, answer: merge }]",
+        "/blueprint/stages/verify-build/x-check/checks/0",
+        121,
+    );
+}
+
+#[test]
+fn a_gate_answer_x_when_takes_only_gate_and_answer() {
+    schema_rejects(
+        "answer-extra-key",
+        "x-when: { gate: merge, answer: merge } }",
+        "x-when: { gate: merge, answer: merge, notes: required } }",
+        "/blueprint/stages/merge/to/1/x-when",
+        176,
+    );
+    schema_rejects(
+        "answer-missing",
+        "x-when: { gate: merge, answer: merge } }",
+        "x-when: { gate: merge } }",
+        "/blueprint/stages/merge/to/1/x-when",
+        176,
+    );
+}
+
+// --- gates: the cross-file rules ---
+
+/// Every diagnostic as (rule, line, pointer).
+fn found(dir: &Path) -> Vec<(Rule, Option<usize>, String)> {
+    let loaded = profile::load(dir);
+    loaded
+        .diagnostics
+        .iter()
+        .map(|d| (d.rule, d.line, d.path.clone()))
+        .collect()
+}
+
+#[test]
+fn start_has_no_gate_to_follow() {
+    let dir = fixture("start-gate");
+    edit(
+        &dir,
+        "factory.yaml",
+        "when: \"The run starts from an idea or a request.\" }",
+        "when: \"The run starts from an idea or a request.\", x-when: { gate: approve, answer: approved } }",
+    );
+    assert_eq!(
+        found(&dir),
+        [(
+            Rule::UnknownGate,
+            Some(75),
+            "/blueprint/start/to/0/x-when/gate".into()
+        )]
+    );
+}
+
+#[test]
+fn a_stage_without_gates_cannot_follow_an_answer() {
+    let dir = fixture("gateless-answer");
+    edit(
+        &dir,
+        "factory.yaml",
+        "          when: \"Otherwise.\"\n",
+        "          when: \"Otherwise.\"\n          x-when: { gate: merge, answer: merge }\n",
+    );
+    assert_eq!(
+        found(&dir),
+        [(
+            Rule::UnknownGate,
+            Some(144),
+            "/blueprint/stages/qa-run/to/1/x-when/gate".into()
+        )]
+    );
+}
+
+#[test]
+fn an_unknown_answer_also_leaves_the_real_one_without_an_edge() {
+    let dir = fixture("answer-typo");
+    edit(
+        &dir,
+        "factory.yaml",
+        "x-when: { gate: approve, answer: revise } }",
+        "x-when: { gate: approve, answer: rework } }",
+    );
+    assert_eq!(
+        found(&dir),
+        [
+            (
+                Rule::GateAnswerWithoutEdge,
+                Some(88),
+                "/blueprint/stages/ticket/gates/approve/x-answers/1".into()
+            ),
+            (
+                Rule::UnknownGateAnswer,
+                Some(90),
+                "/blueprint/stages/ticket/to/0/x-when/answer".into()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_unconditional_to_needs_no_edge_per_answer() {
+    for to in ["ticket", "end"] {
+        let dir = fixture("gate-single-to");
+        edit(
+            &dir,
+            "factory.yaml",
+            "      to:\n        - { stage: ticket, when: \"The gate answered 'revise'.\",   x-when: { gate: approve, answer: revise } }\n        - { stage: end,    when: \"The gate answered 'approved'.\", x-when: { gate: approve, answer: approved } }\n",
+            &format!("      to: {to}\n"),
+        );
+        clean(&dir);
+    }
+}
+
+#[test]
+fn a_one_entry_list_is_still_conditional() {
+    let dir = fixture("gate-one-edge");
+    edit(
+        &dir,
+        "factory.yaml",
+        "        - { stage: ticket, when: \"The gate answered 'revise'.\",   x-when: { gate: approve, answer: revise } }\n",
+        "",
+    );
+    assert_eq!(
+        found(&dir),
+        [(
+            Rule::GateAnswerWithoutEdge,
+            Some(88),
+            "/blueprint/stages/ticket/gates/approve/x-answers/1".into()
+        )]
+    );
+}
+
+#[test]
+fn several_edges_may_follow_one_answer() {
+    let dir = fixture("answer-twice");
+    edit(
+        &dir,
+        "factory.yaml",
+        "x-when: { gate: merge, answer: merge } }\n",
+        "x-when: { gate: merge, answer: merge } }\n        - { stage: review-full, when: \"Merge, but the diff changed.\", x-when: { gate: merge, answer: merge } }\n",
+    );
+    clean(&dir);
+}
+
+#[test]
+fn in_a_gated_stage_a_check_alone_does_not_make_an_edge_follow_an_answer() {
+    let dir = fixture("gate-check-edge");
+    edit(
+        &dir,
+        "factory.yaml",
+        "x-when: { gate: merge, answer: merge } }\n",
+        "x-when: { gate: merge, answer: merge } }\n        - { stage: end, when: \"Nothing blocks.\", x-when: { orf: no-open-blocking } }\n",
+    );
+    assert_eq!(
+        found(&dir),
+        [(
+            Rule::EdgeWithoutGateAnswer,
+            Some(177),
+            "/blueprint/stages/merge/to/2/x-when".into()
+        )]
+    );
+}
+
+#[test]
+fn edges_without_a_gate_need_no_answer() {
+    // qa-run has no gate: one edge with a check, one without, as in the example tree.
+    let factory = clean(&common::example());
+    let Edges::When(edges) = &factory.blueprint.stage("qa-run").unwrap().to else {
+        panic!()
+    };
+    assert!(matches!(edges[0].x_when, Some(When::Check(_))));
+    assert!(edges[1].x_when.is_none());
+}
+
+#[test]
+fn a_second_gate_needs_its_own_edges() {
+    let dir = fixture("two-gates");
+    edit(
+        &dir,
+        "factory.yaml",
+        MERGE_ANSWERS,
+        &format!(
+            "{MERGE_ANSWERS}        security:\n          prompt: Check the secrets scan.\n          outputs: \"'cleared' or 'blocked'\"\n          x-answers: [cleared, blocked]\n"
+        ),
+    );
+    assert_eq!(
+        found(&dir),
+        [
+            (
+                Rule::GateAnswerWithoutEdge,
+                Some(177),
+                "/blueprint/stages/merge/gates/security/x-answers/0".into()
+            ),
+            (
+                Rule::GateAnswerWithoutEdge,
+                Some(177),
+                "/blueprint/stages/merge/gates/security/x-answers/1".into()
+            ),
+        ]
+    );
 }

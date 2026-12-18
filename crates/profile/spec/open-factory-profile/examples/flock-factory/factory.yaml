@@ -3,7 +3,7 @@ schemaVersion: "0.2.0"
 name: flock-factory
 description: Kotlin delivery factory. Tickets with examples in, reviewed pull requests out.
 x-profile: "open-factory-profile@0.1"
-x-version: "1.0.0"
+x-version: "2.0.0"
 
 repositories:
   - { owner: flock-community, name: flock-factory }   # this tree; hooks live here
@@ -80,13 +80,15 @@ blueprint:
       worker: ticket-writer
       prompt: { file: stages/ticket.md }
       outputs: Jira tickets, each with Given/When/Then examples and non-goals.
+      x-questions: true
       gates:
         approve:
           prompt: Read the tickets and their examples. Approve, or answer 'revise' with what is wrong or missing.
           outputs: "'approved', or 'revise' with notes"
+          x-answers: [approved, revise]
       to:
-        - { stage: ticket, when: "The gate answered 'revise'." }
-        - { stage: end,    when: "The gate answered 'approved'." }
+        - { stage: ticket, when: "The gate answered 'revise'.",   x-when: { gate: approve, answer: revise } }
+        - { stage: end,    when: "The gate answered 'approved'.", x-when: { gate: approve, answer: approved } }
 
     # ---- Deliver: one approved ticket -> merged pull request.
     prepare:
@@ -168,6 +170,7 @@ blueprint:
         merge:
           prompt: Review the pull request on its current commit. Answer 'merge', or 'rework' with comments.
           outputs: "'merge', or 'rework' with comments"
+          x-answers: [merge, rework]
       to:
-        - { stage: build, when: "The gate answered 'rework'." }
-        - { stage: end,   when: "The gate answered 'merge'." }
+        - { stage: build, when: "The gate answered 'rework'.", x-when: { gate: merge, answer: rework } }
+        - { stage: end,   when: "The gate answered 'merge'.",  x-when: { gate: merge, answer: merge } }

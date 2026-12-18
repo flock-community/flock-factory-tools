@@ -161,6 +161,8 @@ pub struct Stage {
     pub parallel: bool,
     /// `x-join`, empty when omitted.
     pub join: Vec<String>,
+    /// `x-questions`: the worker may end with questions for a human (default false).
+    pub questions: bool,
     /// The stage as written.
     pub raw: Value,
 }
@@ -172,8 +174,10 @@ pub struct Gate {
     pub name: String,
     /// What to show the human.
     pub prompt: String,
-    /// The answers the gate expects.
+    /// The answers the gate expects, as prose for the human.
     pub outputs: String,
+    /// `x-answers`: the only answers the runtime accepts, in the order written.
+    pub answers: Vec<String>,
 }
 
 /// A `to` value.
@@ -202,8 +206,22 @@ pub struct Edge {
     pub target: Target,
     /// `when`, for the foreman to choose among eligible edges.
     pub when: String,
-    /// `x-when`: the edge is eligible only when this check passes.
-    pub x_when: Option<Check>,
+    /// `x-when`: the edge is eligible only when this holds.
+    pub x_when: Option<When>,
+}
+
+/// An edge's `x-when`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum When {
+    /// A check of Open Factory Profile §2 passes.
+    Check(Check),
+    /// `{ gate, answer }`: a gate of the same stage got this answer in this visit of the stage.
+    Gate {
+        /// The gate's key in the stage's `gates`.
+        gate: String,
+        /// One of that gate's `x-answers`.
+        answer: String,
+    },
 }
 
 /// Where an edge goes.

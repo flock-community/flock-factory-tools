@@ -14,6 +14,9 @@ struct Case {
     line: Option<usize>,
 }
 
+/// The last edge of the `merge` stage, the end of `factory.yaml`.
+const MERGE_EDGES: &str = "x-when: { gate: merge, answer: merge } }\n";
+
 fn case(rule: Rule) -> Case {
     let dir = fixture(rule.code());
     let (file, line) = match rule {
@@ -65,7 +68,7 @@ fn case(rule: Rule) -> Case {
         }
         Rule::FactorySchema => {
             edit(&dir, "factory.yaml", "x-max-rounds: 3", "x-max-rounds: 0");
-            ("factory.yaml", Some(105))
+            ("factory.yaml", Some(107))
         }
         Rule::WorkerSchema => {
             edit(
@@ -80,18 +83,18 @@ fn case(rule: Rule) -> Case {
             edit(
                 &dir,
                 "factory.yaml",
-                "        approve:\n",
-                "        approve:\n          when: The tickets touch payments.\n",
+                "  - format: claude-code",
+                "  - format: cursor",
             );
-            ("factory.yaml", Some(85))
+            ("factory.yaml", Some(19))
         }
         Rule::MissingWorker => {
             edit(&dir, "factory.yaml", "worker: builder", "worker: build-bot");
-            ("factory.yaml", Some(102))
+            ("factory.yaml", Some(104))
         }
         Rule::MissingPromptFile => {
             remove(&dir, "stages/risk.md");
-            ("factory.yaml", Some(125))
+            ("factory.yaml", Some(127))
         }
         Rule::PathOutsideFactory => {
             edit(
@@ -100,7 +103,7 @@ fn case(rule: Rule) -> Case {
                 "file: stages/risk.md",
                 "file: ../risk.md",
             );
-            ("factory.yaml", Some(125))
+            ("factory.yaml", Some(127))
         }
         Rule::MissingHookDir => {
             remove(&dir, "hooks/claude-code/builder");
@@ -116,7 +119,7 @@ fn case(rule: Rule) -> Case {
         }
         Rule::UnknownEdgeTarget => {
             edit(&dir, "factory.yaml", "to: risk\n", "to: risky\n");
-            ("factory.yaml", Some(121))
+            ("factory.yaml", Some(123))
         }
         Rule::UnknownOnFailStage => {
             edit(
@@ -125,7 +128,7 @@ fn case(rule: Rule) -> Case {
                 "        onFail: build\n      to: risk",
                 "        onFail: builder\n      to: risk",
             );
-            ("factory.yaml", Some(120))
+            ("factory.yaml", Some(122))
         }
         Rule::UnknownJoinStage => {
             edit(
@@ -134,7 +137,7 @@ fn case(rule: Rule) -> Case {
                 "x-join: [build, acceptance-tests]",
                 "x-join: [build, acceptance-test]",
             );
-            ("factory.yaml", Some(117))
+            ("factory.yaml", Some(119))
         }
         Rule::JoinNotReached => {
             edit(
@@ -143,7 +146,49 @@ fn case(rule: Rule) -> Case {
                 "      prompt: { file: stages/acceptance-tests.md }\n      outputs: Acceptance tests under src/acceptanceTest, committed on the branch.\n      to: verify-build",
                 "      prompt: { file: stages/acceptance-tests.md }\n      outputs: Acceptance tests under src/acceptanceTest, committed on the branch.\n      to: risk",
             );
-            ("factory.yaml", Some(112))
+            ("factory.yaml", Some(114))
+        }
+        Rule::UnknownGate => {
+            edit(
+                &dir,
+                "factory.yaml",
+                MERGE_EDGES,
+                &format!(
+                    "{MERGE_EDGES}        - {{ stage: end, when: \"Approved.\", x-when: {{ gate: approve, answer: approved }} }}\n"
+                ),
+            );
+            ("factory.yaml", Some(177))
+        }
+        Rule::UnknownGateAnswer => {
+            edit(
+                &dir,
+                "factory.yaml",
+                MERGE_EDGES,
+                &format!(
+                    "{MERGE_EDGES}        - {{ stage: end, when: \"Merged.\", x-when: {{ gate: merge, answer: merged }} }}\n"
+                ),
+            );
+            ("factory.yaml", Some(177))
+        }
+        Rule::GateAnswerWithoutEdge => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "x-answers: [merge, rework]",
+                "x-answers: [merge, rework, park]",
+            );
+            ("factory.yaml", Some(173))
+        }
+        Rule::EdgeWithoutGateAnswer => {
+            edit(
+                &dir,
+                "factory.yaml",
+                MERGE_EDGES,
+                &format!(
+                    "{MERGE_EDGES}        - {{ stage: review-full, when: \"The diff changed since review.\" }}\n"
+                ),
+            );
+            ("factory.yaml", Some(177))
         }
     };
     let loaded = profile::load(&dir);
@@ -212,4 +257,8 @@ rule_tests! {
     unknown_on_fail_stage => UnknownOnFailStage,
     unknown_join_stage => UnknownJoinStage,
     join_not_reached => JoinNotReached,
+    unknown_gate => UnknownGate,
+    unknown_gate_answer => UnknownGateAnswer,
+    gate_answer_without_edge => GateAnswerWithoutEdge,
+    edge_without_gate_answer => EdgeWithoutGateAnswer,
 }

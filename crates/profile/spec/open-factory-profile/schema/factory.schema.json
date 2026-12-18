@@ -89,13 +89,18 @@
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/stage"
+      },
+      "propertyNames": {
+        "not": {
+          "pattern": "^x-"
+        }
       }
     },
     "stage": {
       "type": "object",
       "propertyNames": {
         "not": {
-          "pattern": "^x-(?!(check|max-rounds|parallel|join|warp)$)"
+          "pattern": "^x-(?!(check|max-rounds|parallel|join|questions|warp)$)"
         }
       },
       "properties": {
@@ -111,12 +116,20 @@
         "x-join": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-join"
         },
+        "x-questions": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-questions"
+        },
         "prompt": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys"
         },
         "gates": {
+          "propertyNames": {
+            "not": {
+              "pattern": "^x-"
+            }
+          },
           "additionalProperties": {
-            "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys"
+            "$ref": "#/$defs/gate"
           }
         },
         "to": {
@@ -128,6 +141,38 @@
         "stages": {
           "$ref": "#/$defs/stages"
         }
+      },
+      "if": {
+        "required": [
+          "x-parallel"
+        ],
+        "properties": {
+          "x-parallel": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "gates": false
+        }
+      }
+    },
+    "gate": {
+      "type": "object",
+      "required": [
+        "x-answers"
+      ],
+      "propertyNames": {
+        "not": {
+          "pattern": "^x-(?!(answers|warp)$)"
+        }
+      },
+      "properties": {
+        "x-answers": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-answers"
+        },
+        "when": false
       }
     },
     "start": {

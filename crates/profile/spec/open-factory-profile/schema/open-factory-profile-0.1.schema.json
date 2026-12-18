@@ -69,6 +69,10 @@
       ],
       "$ref": "#/$defs/semver"
     },
+    "answer": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
     "check": {
       "oneOf": [
         {
@@ -159,11 +163,36 @@
         }
       }
     },
+    "gate-answer": {
+      "description": "An edge's condition on a human gate of the same stage: that gate was answered with this answer in this visit of the stage.",
+      "type": "object",
+      "required": [
+        "gate",
+        "answer"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "type": "string",
+          "minLength": 1
+        },
+        "answer": {
+          "$ref": "#/$defs/answer"
+        }
+      }
+    },
     "x-when": {
       "appliesTo": [
         "entry of a conditional 'to' list"
       ],
-      "$ref": "#/$defs/check"
+      "oneOf": [
+        {
+          "$ref": "#/$defs/check"
+        },
+        {
+          "$ref": "#/$defs/gate-answer"
+        }
+      ]
     },
     "x-max-rounds": {
       "appliesTo": [
@@ -189,6 +218,25 @@
       "items": {
         "type": "string",
         "minLength": 1
+      }
+    },
+    "x-questions": {
+      "appliesTo": [
+        "blueprint stage"
+      ],
+      "description": "The stage's worker may end with questions for a human instead of its outputs. The runtime continues the same session with the answers; that is not a new round.",
+      "type": "boolean"
+    },
+    "x-answers": {
+      "appliesTo": [
+        "blueprint gate"
+      ],
+      "description": "The answers a gate accepts. Edges follow one through x-when: { gate, answer }.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/answer"
       }
     },
     "x-skill-sources": {
