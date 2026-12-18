@@ -6,104 +6,171 @@ Tools that run a software factory defined in [Open Factory Spec](https://github.
 
 1. **Code owns the flow; agents may add work, never skip it.** Every check, gate, round limit and shortcut is decided by this tool, never by a model.
 2. **The specs are the contract.** This repo implements OFS + profile + ORF; it doesn't extend them. A missing feature is a PR on the spec first.
-3. **Files, not services.** Run state, events and reviews are files in the product repo's `.factory/`. No server is needed to run a factory.
-4. **Claude Code first.** Workers run as Claude Code agents. Other harnesses come later.
+3. **Files, not services.** Run state, events and reviews are files in the product repo's `.factory/`. No server is needed to run a factory: the runtime is a foreground process that holds nothing that isn't on disk.
+4. **Claude Code first, headless.** Every worker is its own headless Claude Code process, started by the runtime. An interactive session is only the control room. Other harnesses come later.
+5. **One execution path.** The runtime runs the loop. There is no second way to run a stage.
 
 ## Components
 
 | Component | What it does | Milestone |
 |---|---|---|
-| `orf` | Append, fold, validate and query Open Review Format logs | M1 |
-| `profile` | Load and validate a factory tree: OFS + profile schemas and cross-file rules | M2 |
-| `runtime` | The controller: run state, next step, checks, edges, gates, rounds | M3 |
-| `claude-code` | `sync` (agents, skills, hooks into `.claude/`), the `/factory` command, hook entry points | M4 |
-| `doctor`, `init` | Check whether a repo is factory-ready; write the files it needs once | M5 |
-| `viewer` | Graded diff: hunks ordered by `risk`, with ORF threads; export ORF to a GitHub review | M6 |
+| `orf` | Open Review Format logs: append, fold, validate, query; later the graded diff viewer and the GitHub export. A module of its own, see 1 | M1, M6 |
+| `profile` | Load a factory tree and check what a run depends on | M2 |
+| `runtime` | The controller: run state, the loop, checks, edges, gates, rounds, commits | M3 |
+| `claude-code` | Headless worker launcher, `sync` (worker settings, skills), the control room (`/factory`, `/gate`), hook entry points | M4 |
+| `validate`, `doctor`, `init` | The remaining factory rules; check whether a repo is factory-ready; write the files it needs once | M5 |
 | `eval` | Run benchmark suites on two factory versions and compare | M7 |
 
 One CLI, `factory`, exposes all of them.
 
 ## 1. ORF (`factory orf …`)
 
+ORF is a module of its own. Its crates use no factory code, it has its own command line (`orf`), and `factory orf` passes through to it, so it can move to its own repository unchanged. The viewer (see 6) belongs to it.
+
 | Command | Behaviour |
 |---|---|
 | `orf append <log> <event.json>` | Validates the event against the ORF event schema and the writer rules (no duplicate ids, no event that makes the view invalid). Appends one line under a file lock |
-| `orf view <log> [--diff <file>]` | Folds the log: dedupe by `eid`, order by `at`, **defer** events whose target doesn't exist yet. Prints the view; with `--diff` also checks anchors |
+| `orf view <log> [--diff <file>]` | Folds the log: dedupe by `eid`, order by `at`, **defer** events whose target doesn't exist yet. Prints the view; with `--diff` also checks anchors. A log without a `diff` event is incomplete: no view, exit 3 |
 | `orf check <log> no-open-blocking` | Exit 0 when no thread root is `blocking` and `open` |
 | `orf check <log> tag-below <id> <value>` | Exit 0 when every value of the tag, on the diff and on open roots, is below `value` |
-| `orf github <log> --pr <n>` | Posts the view as a GitHub review using ORF's GitHub mapping |
+| `orf github <log> --pr <n>` | Posts the view as a GitHub review using ORF's GitHub mapping. Built in M6 |
 
-Policy enforced on append: a worker may not set `resolved` or `wontfix` on a blocking thread it didn't author. Humans may.
+A `<log>` is a `*.review.jsonl` file or, with `--ref`, a log under a git ref such as `refs/orf/<id>`. There every append is a commit on the ref, moved only if the ref hasn't changed in between, so no lock file is needed and the log's history can't be rewritten quietly. The ref store is built with M3, in this module.
+
+Policy enforced on append: a worker may not set `resolved` or `wontfix` on a blocking thread it didn't author. Humans may. Inside a run, who the worker is comes from the runtime, not from the event (see 4).
 
 **Done when:** the three ORF examples (`minimal`, `full`, `rework`) fold exactly into their views; `rework` fails without deferral; every validation error and warning in ORF's spec has a test.
 
 ## 2. Profile (`factory validate <factory-dir>`)
 
-- Schema validation with the profile's per-file schemas (`factory`, `worker`, `benchmark-task`, `skill`) and OFS schemas for the rest. Schemas are bundled, pinned to the spec commits, and resolved offline.
-- Cross-file rules: exactly one foreman; every worker, prompt file, hook directory, runner and benchmark task exists; `onFail` and `x-join` name sibling stages; joined stages lead to the join; `x-parallel` stages have several edges; `end` reachable; every stage reachable via edges or `onFail`; an edge to less checking has `x-when`; skill sources resolve at their commit.
+M2 is the thin loader: only what a run depends on. A tree that passes can be run without getting stuck or losing a guard halfway.
+
+- Reads `factory.yaml`, `workers/*/worker.md` (frontmatter and prompt), the stage prompt files and each hook directory's `settings.json`.
+- Schema validation with the profile's `factory` and `worker` schemas and the OFS schemas they refer to. Schemas are bundled, pinned to the spec commits, and resolved offline. An unknown `x-` key is an error.
+- Cross-file rules a run depends on: every worker, prompt file and hook directory exists and its `settings.json` parses; every edge, `onFail` and `x-join` names a sibling stage; joined stages lead to the join.
+- Parsed and passed on, not checked: `x-learning`, `x-skill-sources`, benchmarks, runners, automations.
 - Output: errors and warnings with file and path, exit 1 on errors.
 
-**Done when:** the flock-factory tree validates clean, and each rule above has a failing fixture.
+Moved out of M2:
+
+| Rule | Goes to | Why it can wait |
+|---|---|---|
+| Exactly one foreman | M5 | `blueprint.worker` already names it |
+| `x-parallel` stages have several edges | M5 | One edge just runs in sequence |
+| `end` reachable; every stage reachable via edges or `onFail` | M5 | `x-max-rounds` bounds every loop; a dead stage does nothing |
+| An edge to less checking has `x-when` | M5 | "Less" is a judgement; the runtime enforces every `x-when` that is there |
+| Runner and benchmark task exist; `benchmark-task` and `skill` schemas | M5 | Used by eval and by authors, not by a run |
+| Skill sources resolve at their commit | M4 (`sync`) | `sync` fetches them anyway and fails before any worker starts |
+
+**Done when:** the flock-factory tree loads clean, and each rule kept in M2 has a failing fixture.
 
 ## 3. Runtime (`factory run …`)
 
-A **run** is one pass of one input (an idea or a ticket) through the blueprint. State lives in `.factory/runs/<run-id>/` in the product repo:
+A **run** is one pass of one input through the blueprint. The input is text: an idea, or a file. The factory talks to no tracker; a ticket key is only kept for tracing (`diff.ticket`). The runtime drives the run: it starts each stage's worker, waits for it to exit, commits, runs the checks and picks the next edge. No agent decides what happens next.
+
+State lives in `.factory/runs/<run-id>/` in the product repo's main checkout. It is not tracked by git, so the run's worktree doesn't contain it:
 
 | File | Content |
 |---|---|
-| `run.json` | factory ref and version, ticket, branch, status (`running`, `waiting`, `escalated`, `done`, `failed`), current stages, rounds per stage, gate answers |
-| `events.jsonl` | Every transition, check result and gate answer, with time and commit. The audit trail |
-| `review.jsonl` | The run's ORF log. `diff.head` follows the branch; `diff.ticket` and `diff.run` are set at start |
+| `run.json` | factory ref and version, ticket, branch, status (`created`, `running`, `waiting`, `escalated`, `done`, `failed`), current stages, rounds per stage, open questions, answers |
+| `events.jsonl` | Every transition, worker start and exit (command line, session id, exit code, cost, turns), commit, check result and gate answer, with time. The audit trail |
 | `checks/<stage>-<n>.log` | Output of each `run` check |
+| `workers/<stage>-<n>/` | The worker's prompt, settings, and result JSON |
+| `lock` | Process ID of the process driving the run |
+| `worktree/` | The run's git worktree, on the run's branch |
+
+The run's ORF log is not a file here or in the worktree. It lives under the git ref `refs/orf/<run-id>`, so nothing but the ORF tool can change it. `diff.head` follows the branch; `diff.ticket` and `diff.run` are set at start.
 
 ### Commands
 
 | Command | Behaviour |
 |---|---|
-| `run start <factory> --ticket <key> \| --idea <text>` | Creates the run, picks the start edge (deterministic when the input type decides it) |
-| `run next` | Prints the next action as JSON: `stage` (worker, prompt, inputs), `choose` (eligible edges with their `when`), `gate` (prompt, expected outputs), `escalation`, or `done` |
-| `run done <stage>` | The worker says it finished. The runtime runs `x-check`; on failure it routes to `onFail` with the failure output as input; on success it evaluates edges |
-| `run choose <stage> <target>` | The worker picks among eligible edges. Refused if the target isn't eligible |
-| `run answer <stage> <gate> <answer>` | A human answers a gate. Only accepted from a human session (see M4) |
-| `run status` | Human-readable state and history |
+| `run start <factory> --idea <text> \| --input <file> [--ticket <key>]` | Creates the run: state, branch, worktree, ORF ref. Refused while another run with the same ticket key is unfinished |
+| `run drive [<run>]` | The loop, as a foreground process in its own terminal. Runs until the run is `done` or `failed`; at a gate it waits for the answer. Prints every event |
+| `run resume [<run>]` | `drive` for a run whose driver is gone: stops what is left of its workers, puts the worktree back at the last commit and starts the current stages again |
+| `run questions [<run>] [--json]` | Lists what waits for you: open gates with their prompt and evidence, and workers' questions, each with an id |
+| `run answer <id> <answer> [notes]` | Answers a gate or a question; the waiting driver continues. Only accepted from a human (see 4) |
+| `run status [<run>]` | State, history, failed checks and open review threads |
+
+`run questions` and `run answer` are the only way in for answers. The control room, and later MCP and REST, are thin layers that call these commands; none of them touches the loop.
+
+There is no daemon. `drive` writes its process ID to `lock` and removes it on exit. A second `drive` or `resume` is refused while that process exists; a lock whose process is gone is stale, and only `resume` takes it over.
 
 ### Stepping rules
 
-1. Leaving a stage requires all `x-check` checks to pass.
-2. An edge is **eligible** when its `x-when` passes (or it has none). One eligible edge, or an unconditional `to`: follow it. Several: the worker chooses with `run choose`.
-3. `x-parallel`: start every edge's target at once. `x-join`: a stage starts when each listed stage has finished at least once and none is running.
-4. Each stage start increments its round. Past `x-max-rounds`: status `escalated`, open the escalation gate (`continue`, `rework`, `stop`).
-5. Gates pause the run (`waiting`) until `run answer`. Edges may then read the answer.
-6. Every step appends to `events.jsonl`; nothing is overwritten.
+1. A stage starts by starting its worker through a launcher. M3 has a fake launcher for tests; M4 adds Claude Code.
+2. A stage ends when its worker exits. **Workers never commit.** The runtime commits the stage's changes to the run's branch, so every check result and review is evidence about one commit.
+3. A stage **fails** when the worker's exit code is not 0, its result says `is_error`, its `structured_output` is missing, or an `x-check` check fails. The failure output and the failing ORF threads go as input to `onFail` (default: the stage itself).
+4. Exit code 143 (SIGTERM) is **interrupted**, not failed: the stage starts again on `resume` and that start doesn't count as a round. A worker the runtime stops itself for running past its time limit is failed.
+5. An edge is **eligible** when its `x-when` passes (or it has none). One eligible edge, or an unconditional `to`: follow it. Several: the foreman is started headless and chooses; any answer that isn't an eligible target is refused.
+6. `x-parallel`: start every edge's target at once, in the same worktree. Their write paths are kept apart by deny rules, and the runtime commits each stage's paths when it ends. `x-join`: a stage starts when each listed stage has finished at least once and none is running.
+7. Each stage start increments its round. Past `x-max-rounds`: status `escalated`, open the escalation gate (`continue`, `rework`, `stop`).
+8. Gates pause the run (`waiting`) until `run answer`. The edge out of a gate follows the answer; no model is asked.
+9. A stage the factory lets ask (refinement, with skills such as grill-with-docs) may end with `questions` in its structured output instead of its outputs. The run pauses on a **question gate**. After `run answer` the runtime resumes the same worker session with the answers as input; that is not a new round.
+10. A run ends at a pull request: at `end` the runtime pushes the branch and the ORF ref and opens it. The factory never merges. You do, in GitHub or in Claude Desktop.
+11. Every step appends to `events.jsonl`; nothing is overwritten.
 
-**Done when:** the flock-factory blueprint runs as a state-machine test with fake workers: happy path, failing check to `onFail`, low and high risk routing, parallel build and acceptance tests with join, round limit to escalation, gate revise loop.
+**Done when:** the flock-factory blueprint runs as a state-machine test with fake workers: happy path, failing check to `onFail`, failing worker, interrupted worker resumed, low and high risk routing, parallel build and acceptance tests in one worktree with join, round limit to escalation, gate revise loop, question gate with the same session resumed, second driver refused, stale lock taken over by `resume`.
 
 ## 4. Claude Code integration
 
-### `factory sync <factory> <product-repo>`
+Workers run headless, one process per stage. The interactive session is the control room. Checked against Claude Code **2.1.352** and its documentation on 2026-12-18; that version is pinned, `sync` and `drive` refuse another one, and every flag is passed explicitly, never left to a default.
 
-Writes what Claude Code needs into the product repo, and records it in `.factory/sync.lock` (factory version, skill commits, file hashes):
+### Starting a worker
 
-| From the factory | To Claude Code |
+The runtime starts each worker in the run's worktree with the stage prompt and inputs on stdin:
+
+| Flag | Value |
 |---|---|
-| `workers/<name>/worker.md` | `.claude/agents/<name>.md`: `name`, `description`, `model` from the harness; body = worker prompt |
-| `skills/`, `workers/<name>/skills/`, `x-skill-sources` | `.claude/skills/<name>/` (sources fetched at their commit into a cache). Worker-scoped skills: listed in that agent's prompt |
-| `hooks` with `format: claude-code` | Merged into `.claude/settings.json`: hooks appended, `permissions.deny` combined |
-| Runtime hooks | `Stop` → `factory hook stop`, `SubagentStop` → `factory hook subagent-stop`, `UserPromptSubmit` → `factory hook user-prompt`, `PreToolUse` → `factory hook pre-tool` |
+| `-p` | Non-interactive. Never `--bare`: it turns off all hooks, including those passed with `--settings`, and may become the default for `-p` |
+| `--settings` | Generated by `sync`: the factory's hooks plus the worker's own `claude-code` hook folder, with all `permissions.deny` rules combined and the runtime's own added |
+| `--tools`, `--disallowedTools` | The built-in tools the worker's allow rules name; the deny rules once more |
+| `--permission-mode dontAsk --permission-prompts none` | Nobody is asked. What isn't allowed up front is denied, the worker carries on, and the denials are in the result |
+| `--model` | From the worker's harness |
+| `--append-system-prompt-file` | The worker's prompt, with its skills listed |
+| `--strict-mcp-config`, `--mcp-config` | Only the worker's `mcpServers` |
+| `--json-schema` | The stage's `outputs`; the answer comes back as `structured_output` |
+| `--output-format json` | One result: `is_error`, `subtype`, `structured_output`, `permission_denials`, `num_turns`, `total_cost_usd` |
+| `--max-turns`, `--max-budget-usd` | Limits per stage start. Claude Code has no time limit, so the runtime keeps one |
+| `--session-id <uuid>` | Chosen and recorded by the runtime. `claude --resume <id>` opens any worker's session afterwards |
+| `--resume <session-id>` | Instead of `--session-id`, after a question gate: the same session goes on, with your answers on stdin. Every other flag is passed again |
 
-### Running a ticket (in one session)
+The runtime reads the exit code, then `is_error`, then `structured_output` (stepping rule 3).
 
-1. You type `/factory PRICE-123` in Claude Code. The command runs `factory run start` and tells the main agent to loop: `run next` → do the action → `run done`.
-2. A `stage` action: the main agent calls the stage's worker as a subagent with the stage prompt and inputs. `x-parallel`: subagents in parallel.
-3. `factory hook subagent-stop`: validates the worker's ORF events and that it touched only allowed files.
-4. `factory hook stop`: if the run isn't `done`, `waiting` or `escalated`, it exits 2 with the next action. The main agent cannot stop halfway.
-5. A gate: the main agent shows the gate prompt and evidence to you. You answer with `/gate <answer> [notes]`. A `UserPromptSubmit` hook (`factory hook user-prompt`) sees your message before the model does and records it with `run answer`. The agent can never answer: a `PreToolUse` hook denies `factory run answer` from any tool call.
+### What a worker may do
 
-Later, option B: the runtime starts a headless Claude Code session per stage in a worktree, for parallel and unattended runs. Same state files, same commands.
+Fixed before the run, by `factory sync <factory> <product-repo>`:
 
-**Done when:** one real ticket in a sample Kotlin repo goes from `/factory` to a pull request with ORF review, with one rework round.
+| From the factory | To |
+|---|---|
+| `hooks` with `format: claude-code`, factory-wide and per worker | `.factory/workers/<name>/settings.json`: hooks, `permissions.allow` and `permissions.deny`. A deny from any source stays |
+| `workers/<name>/worker.md` | `.factory/workers/<name>/prompt.md` and the model |
+| `mcpServers` of the factory and the worker | `.factory/workers/<name>/mcp.json` |
+| `skills/`, `workers/<name>/skills/`, `x-skill-sources` | `.claude/skills/<name>/` (sources fetched at their commit into a cache). Worker-scoped skills: listed in that worker's prompt |
+| Control room | `.claude/commands/` (`/factory`, `/gate`) and two hooks in `.claude/settings.json`: `UserPromptSubmit` → `factory hook user-prompt`, `PreToolUse` → `factory hook pre-tool` |
 
-## 5. Doctor and init
+`sync` records the factory version, skill commits and file hashes in `.factory/sync.lock`. The runtime refuses to start a worker whose files don't match it.
+
+- **Allow-list.** With `dontAsk`, a tool call or path that no allow rule covers is denied. A worker without allow rules can only read.
+- **Added for every worker:** deny every `factory run` command (`run answer`, and anything that would mark a stage done), deny `factory hook`, deny reading and writing `.factory/**` and writing `.claude/**`. Workers have no git.
+- **Checked again after the worker exits:** the runtime commits only paths the worker may write. A changed path that belongs to no running stage fails the stage that just ended.
+- **ORF.** `factory orf append` is a worker's only way to the review log. The runtime gives each worker process a token; `factory orf append` sets `actor` (worker name, `x-version`, type `agent`) from it and then hands the event to the ORF module, so a worker can't close a thread as someone else and the ORF module needs to know nothing about runs.
+
+### The control room
+
+1. `/factory <idea or file>` runs `run start` and shows the command for the terminal: `factory run drive`. `/factory` alone shows `run status` and `run questions`: state, failed checks, open review threads, what waits for you.
+2. The terminal running `drive` shows the run live.
+3. `factory hook user-prompt` runs on every message you type, before the model sees it. It adds every event from `events.jsonl` since your last message to the context ("gate open: approve", "ticket has 3 questions", "verify-build failed, round 2/3"). The model never polls.
+4. A gate or a question: you answer with `factory run answer` in any terminal, or with `/gate <id> <answer> [notes]` in the session. There the same hook passes it to `run answer` before the model sees it. Either way the waiting driver continues.
+5. `factory hook pre-tool` denies `factory run answer`, `drive` and `resume`, `factory hook`, and writes to `.factory/**` from any tool call. The agent in the control room can start a run and read its status, nothing else.
+
+Both hooks do nothing in a session whose id the runtime recorded for a worker.
+
+**Done when:** one real ticket in a sample Kotlin repo goes from `/factory` to a pull request with an ORF review and one rework round, with every stage run as a headless worker.
+
+## 5. Validate, doctor and init
+
+`factory validate` gains the rules M2 left out (see 2), each with a failing fixture.
 
 `factory doctor <repo>` checks the repository requirements and prints pass/fail per item, exit 1 on any fail:
 
@@ -115,9 +182,9 @@ Later, option B: the runtime starts a headless Claude Code session per stage in 
 
 `factory init <repo>` writes the missing files from templates, once. It never overwrites. The Flock Kotlin stack (detekt rules, Byterails, Wirespec, KMapper) is **not** part of init: that's `flock-kotlin-conventions`.
 
-## 6. Viewer
+## 6. Viewer (in the ORF module)
 
-`factory view <run>`: a local web page with the run's diff, hunks ordered by `risk` (read carefully / read / skim from the tag's bands), each with its reason, question and ORF threads. Plus `orf github` for the same on a pull request.
+`orf serve <log> --diff <file>`: a local web page with the diff, hunks ordered by `risk` (read carefully / read / skim from the tag's bands), each with its reason, question and ORF threads. Plus `orf github` for the same on a pull request. Both know logs and diffs, not runs or factories. `factory view <run>` only finds the run's ORF ref and diff and opens the viewer on them.
 
 ## 7. Eval
 
@@ -132,14 +199,31 @@ Runs on every pull request to the factory repo, posting the report as a comment.
 
 ## Technology
 
-Kotlin, JVM 21, Gradle with the Flock conventions. One Gradle module per component, plus `cli`. JSON with kotlinx.serialization, keeping unknown `x_`/`x-` fields; YAML via a parser that keeps line numbers for error messages; JSON Schema 2020-12 validation with bundled schemas. The CLI ships as a runnable jar; a native image is optional later, if hook start-up time matters.
+Rust, stable toolchain pinned in `rust-toolchain.toml`, one Cargo workspace. One crate per component, plus `cli`; the ORF crates depend on no other crate in the workspace. JSON with `serde_json`, keeping key order and unknown `x_`/`x-` fields; YAML via a parser that keeps line numbers for error messages; JSON Schema 2020-12 validation with bundled schemas, no network. The CLI ships as one native binary, `factory`. The factories it runs build Kotlin products; nothing Kotlin-specific lives in the tools.
 
 ## Build order
 
-M1 ORF → M2 profile → M3 runtime → M4 Claude Code → first real ticket → M5 doctor/init → M6 viewer → M7 eval (after about 20 tickets).
+M1 ORF → M2 thin profile → M3 runtime → M4 headless workers and control room → first real ticket → M5 validate/doctor/init → M6 ORF viewer and GitHub export → M7 eval (after about 20 tickets).
 
 ## Open decisions
 
-- Native image or JVM jar for the hooks (start-up time per hook call).
+Settled:
+
+- Who answers, for local runs: a human, with `factory run answer` in a terminal or `/gate` in the control room, where the `UserPromptSubmit` hook sees the typed line before the model does. Workers have neither, and no tool call may run `factory run answer`.
+- The in-session subagent loop is gone. It needed the main agent's cooperation to keep going, and one settings file for all workers.
+
+Open:
+
+- Remote gates: answering from Slack or a phone. MCP and REST layers over `run questions` and `run answer`.
+- Auto-merge, as factory configuration. Today a run ends at a pull request and a human merges.
+- A background service (launchd, systemd) instead of a terminal, for unattended runs.
 - Where the skill cache lives (`~/.cache/flock-factory` or in the repo).
-- How `run answer` proves a human typed it in option B (no live session).
+- Stage limits (turns, budget, time): runtime defaults until the profile has keys for them.
+
+To confirm against the pinned Claude Code version, first thing in M4:
+
+- `--setting-sources`: the value that keeps a user's own settings from widening a worker's permissions.
+- `Stop` hooks under `-p` (the builder's `gradlew check`). The checks don't depend on it.
+- Project skills are loaded for a `-p` run in a worktree.
+- A turn Claude Code starts by itself can't reach the `UserPromptSubmit` hook as a `/gate` line.
+- `--resume` under `-p`, with the full set of flags, continues a worker's session in the same worktree.
