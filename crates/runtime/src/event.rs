@@ -112,6 +112,9 @@ pub enum Event {
         /// Tool calls the harness denied.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         denials: Vec<Denial>,
+        /// The worker's last message, cut short: its `result` text, else its summary.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
         /// What the runtime read from the result.
         outcome: Outcome,
     },
@@ -123,6 +126,15 @@ pub enum Event {
         /// returned; otherwise a worker died of SIGTERM.
         #[serde(default)]
         requested: bool,
+    },
+    /// A drive or resume took the run, with workers run by this program.
+    WorkerProgram {
+        /// The program, as found on the `PATH`.
+        program: String,
+        /// The version it reported.
+        version: String,
+        /// The version the tools were checked against.
+        checked_against: String,
     },
     /// `resume` took the run over; these stages start again in the same round.
     Resumed {

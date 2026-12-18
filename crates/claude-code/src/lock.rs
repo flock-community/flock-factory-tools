@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -87,8 +87,10 @@ pub struct SyncLock {
     pub factory: String,
     /// The factory's `x-version`.
     pub version: String,
-    /// The Claude Code version the files were written for.
+    /// The Claude Code version installed when the files were written.
     pub claude_code: String,
+    /// The factory's directory, absolute; `None` in a lock from before sync recorded it.
+    pub path: Option<PathBuf>,
 }
 
 /// `sync.lock` of `product_repo`, or `None` when it was never synced.
@@ -106,6 +108,10 @@ pub fn read_lock(product_repo: &Path) -> Result<Option<SyncLock>, Error> {
         factory: text(&lock["factory"]["name"]),
         version: text(&lock["factory"]["version"]),
         claude_code: text(&lock["claudeCode"]),
+        path: lock["factory"]["path"]
+            .as_str()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from),
     }))
 }
 

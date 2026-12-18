@@ -149,6 +149,7 @@ pub fn options(repos: BTreeMap<String, PathBuf>) -> Options {
                 .map(|p| p.display().to_string())
                 .ok_or_else(|| format!("no test repository for {repo}"))
         }),
+        claude_code: None,
     }
 }
 

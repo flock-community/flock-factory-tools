@@ -8,7 +8,9 @@ use crate::pattern::write_pattern;
 
 /// Denied for every worker, whatever its hook folders say. A worker must not drive the run, answer
 /// for a human, change git history (the runtime commits at quiet points and checks the branch head)
-/// or touch the runtime's and the control room's files.
+/// or touch the runtime's and the control room's files. `git branch`, `tag`, `remote` and `config`
+/// are not here: a deny would take their read-only forms too, and `dontAsk` already denies the
+/// forms that change something, as no allow rule covers them.
 pub const RUNTIME_DENY: &[&str] = &[
     "Bash(factory run:*)",
     "Bash(factory hook:*)",
@@ -32,19 +34,17 @@ pub const RUNTIME_DENY: &[&str] = &[
     "Bash(git revert:*)",
     "Bash(git stash:*)",
     "Bash(git clean:*)",
-    "Bash(git branch:*)",
-    "Bash(git tag:*)",
     "Bash(git worktree:*)",
     "Bash(git update-ref:*)",
-    "Bash(git config:*)",
-    "Bash(git remote:*)",
     "Read(.factory/**)",
     "Edit(.factory/**)",
     "Edit(.claude/**)",
 ];
 
-/// How every worker ends; the runtime reads the result, never the prose.
-const ENDING: &str = "## How you end\n\nEnd with the runtime's result: `status: done` and a short `summary` of what you did, or, when you can't go on without a person, `status: questions` with your questions. Never commit, push or open a pull request: the runtime commits your work after you stop.\n";
+/// What holds for every worker in every stage. How a stage ends is in its input: only the
+/// runtime knows whether that stage may ask questions or must leave a review.
+const ENDING: &str =
+    "Never commit, push or open a pull request: the runtime commits your work after you stop.\n";
 
 /// The tools every worker gets, whatever its allow rules say: reading never changes anything.
 const READ_TOOLS: [&str; 4] = ["Glob", "Grep", "Read", "Skill"];
@@ -118,7 +118,7 @@ pub(crate) struct Listed {
     pub description: String,
 }
 
-/// `prompt.md`: the worker's prompt, its own skills, and how it ends.
+/// `prompt.md`: the worker's prompt, its own skills, and that it never commits.
 pub(crate) fn prompt(worker: &Worker, skills: &[Listed]) -> String {
     let mut text = worker.prompt.trim().to_string();
     text.push_str("\n\n");

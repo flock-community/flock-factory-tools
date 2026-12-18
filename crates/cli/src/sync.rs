@@ -42,10 +42,14 @@ fn sync(factory_dir: &Path, product_repo: Option<PathBuf>) -> Result<(), Fail> {
             ));
         }
     };
-    claude_code::check_version(Path::new("claude")).map_err(Fail::usage)?;
+    let installed = claude_code::check_version(Path::new("claude")).map_err(Fail::usage)?;
+    if let Some(warning) = installed.warning() {
+        eprintln!("factory sync: warning: {warning}");
+    }
     // The workers' files land in `.factory/`; `git add .` after a sync must not take them.
     runtime::exclude_run_directory(&repo).map_err(|e| Fail::usage(e.to_string()))?;
-    let options = Options::from_env().map_err(|e| Fail::usage(e.to_string()))?;
+    let mut options = Options::from_env().map_err(|e| Fail::usage(e.to_string()))?;
+    options.claude_code = Some(installed.version);
     let report = claude_code::sync(&factory, &repo, &options).map_err(|error| match error {
         Error::Invalid(_) => Fail(1, error.to_string()),
         _ => Fail::usage(error.to_string()),

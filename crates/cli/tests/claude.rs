@@ -202,6 +202,7 @@ impl Env {
         let options = Options {
             cache_dir: self.root.join("cache"),
             locate: Box::new(|repo: &str| Err(format!("no network in tests: {repo}"))),
+            claude_code: None,
         };
         claude_code::sync(&factory, &self.repo, &options).unwrap();
     }
@@ -217,6 +218,7 @@ impl Env {
             worktree: self.repo.clone(),
             session: SESSION.into(),
             resume,
+            questions: false,
         }
     }
 
@@ -283,7 +285,15 @@ fn argv(call: &Value) -> Vec<String> {
 }
 
 fn stage_schema() -> Value {
-    Purpose::Stage.result_schema()
+    json!({
+        "type": "object",
+        "properties": {
+            "status": { "type": "string", "enum": ["done"] },
+            "summary": { "type": "string", "description": "What you did, and anything you could not do." },
+        },
+        "required": ["status", "summary"],
+        "additionalProperties": false,
+    })
 }
 
 // ---- the command line
@@ -324,9 +334,10 @@ fn a_stage_launch_passes_every_flag_and_the_input_on_stdin() {
     assert!(!argv(call).iter().any(|arg| arg == "--bare"));
     assert_eq!(call["stdin"], "Implement the ticket.\n");
     assert_eq!(call["cwd"], json!(env.repo));
+    // `build` has no `x-questions`: its worker is offered only `done`.
     assert_eq!(
         stage_schema()["properties"]["status"]["enum"],
-        json!(["done", "questions"])
+        json!(["done"])
     );
     // The audit trail's command line can be run again in a shell.
     let line = result.command_line.unwrap();
@@ -417,7 +428,11 @@ fn the_foremans_choice_goes_the_same_way_with_the_choice_schema() {
         "required": ["choice"],
         "additionalProperties": false,
     });
-    assert_eq!(purpose.result_schema(), schema);
+    assert_eq!(
+        env.request("foreman", purpose.clone(), None)
+            .result_schema(),
+        schema
+    );
     let mut expected = flags(&env, "foreman", "Glob,Grep,Read,Skill", "haiku", &schema);
     expected.extend(
         [
@@ -484,6 +499,26 @@ fn a_successful_result_gives_output_cost_turns_session_and_denials() {
     assert_eq!(result.denials[1].tool, "Write");
     assert!(result.denials[1].input.chars().count() <= 301);
     assert!(result.denials[1].input.ends_with('…'));
+    assert_eq!(result.message, None, "no `result` text, no message");
+
+    // With a schema, `result` is the structured output again: no message of its own.
+    let (result, _) = env.launch(
+        "builder",
+        json!({ "result": {
+            "structured_output": { "status": "done", "summary": "built" },
+            "result": "{\"status\":\"done\",\"summary\":\"built\"}"
+        } }),
+    );
+    assert_eq!(result.message, None);
+    // A worker that ended without its result said why in its last message.
+    let (result, _) = env.launch(
+        "builder",
+        json!({ "result": { "structured_output": null, "result": "The shell is off, so I stopped." } }),
+    );
+    assert_eq!(
+        result.message.as_deref(),
+        Some("The shell is off, so I stopped.")
+    );
 }
 
 #[test]
@@ -606,14 +641,47 @@ fn a_worker_file_that_no_longer_matches_the_lock_is_not_launched() {
 }
 
 #[test]
-fn only_the_pinned_version_passes() {
+fn the_pinned_minor_passes_at_the_pinned_patch_or_a_newer_one() {
     let env = Env::new("version");
-    assert_eq!(claude_code::check_version(&env.claude()), Ok(()));
-    env.script_with(json!({ "plays": {}, "version": "2.1.400" }));
+    let installed = claude_code::check_version(&env.claude()).unwrap();
+    assert_eq!(installed.version, "2.1.352");
+    assert_eq!(installed.warning(), None);
+
+    env.script_with(json!({ "plays": {}, "version": "2.1.353" }));
+    let installed = claude_code::check_version(&env.claude()).unwrap();
+    assert_eq!(installed.version, "2.1.353");
+    assert_eq!(
+        installed.warning().as_deref(),
+        Some(
+            "checked against Claude Code 2.1.352, running 2.1.353: a newer patch, so going on; install 2.1.352 if a worker misbehaves"
+        )
+    );
+
+    for version in ["2.1.351", "2.2.0", "3.0.0", "2.1", "2.1.352-beta"] {
+        env.script_with(json!({ "plays": {}, "version": version }));
+        let refused = claude_code::check_version(&env.claude()).unwrap_err();
+        let expected = if version.split('.').count() == 3
+            && version.split('.').all(|p| p.parse::<u64>().is_ok())
+        {
+            format!(
+                "Claude Code {version} is installed; these tools need 2.1.352 or a newer 2.1 patch"
+            )
+        } else {
+            format!(
+                "`{} --version` printed `{version} (Claude Code)`, not a version; these tools need Claude Code 2.1.352 or a newer 2.1 patch",
+                env.claude().display()
+            )
+        };
+        assert_eq!(refused, expected, "{version}");
+    }
+    env.script_with(json!({ "plays": {}, "version": "garbage" }));
     let refused = claude_code::check_version(&env.claude()).unwrap_err();
     assert_eq!(
         refused,
-        "Claude Code 2.1.400 is installed; these tools are checked against 2.1.352 only, install exactly that version"
+        format!(
+            "`{} --version` printed `garbage (Claude Code)`, not a version; these tools need Claude Code 2.1.352 or a newer 2.1 patch",
+            env.claude().display()
+        )
     );
     let missing = claude_code::check_version(&env.root.join("nowhere/claude")).unwrap_err();
     assert!(missing.contains("was not found"), "{missing}");
@@ -669,7 +737,7 @@ fn sync_writes_the_files_and_refuses_another_claude_code() {
     assert_eq!(code, 2);
     assert_eq!(
         stderr,
-        "factory sync: Claude Code 2.0.0 is installed; these tools are checked against 2.1.352 only, install exactly that version\n"
+        "factory sync: Claude Code 2.0.0 is installed; these tools need 2.1.352 or a newer 2.1 patch\n"
     );
 
     let (code, _, stderr) = env.factory(&["sync", env.root.to_str().unwrap()]);
@@ -712,6 +780,50 @@ fn start_refuses_synced_files_that_are_not_committed_or_not_this_factory() {
 }
 
 #[test]
+fn start_without_a_factory_takes_the_one_last_synced_and_says_what_is_next() {
+    let env = Env::new("start-synced");
+    // Never synced: no factory to take.
+    let (code, _, stderr) = env.factory(&["run", "start", "--idea", "x"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("give the factory directory or run `factory sync <factory>`"),
+        "{stderr}"
+    );
+    // With a factory and no sync, `drive` needs a sync first.
+    let (code, stdout, stderr) =
+        env.factory(&["run", "start", fixture().to_str().unwrap(), "--idea", "x"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stdout.trim().is_empty());
+    assert!(
+        stderr.starts_with("next: factory run drive, once `factory sync <factory>` has run here"),
+        "{stderr}"
+    );
+
+    env.synced();
+    let (code, stdout, stderr) = env.factory(&["run", "start", "--idea", "Show prices."]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stderr, "next: factory run drive\n");
+    let run = stdout.trim();
+    let created = &env.of(run, "run-created")[0];
+    assert_eq!(
+        created["factory"]["ref"],
+        json!(fs::canonicalize(fixture()).unwrap())
+    );
+
+    // A lock from before sync recorded the factory's path.
+    let lock_path = env.repo.join(".factory/sync.lock");
+    let mut lock: Value = serde_json::from_str(&fs::read_to_string(&lock_path).unwrap()).unwrap();
+    lock["factory"].as_object_mut().unwrap().remove("path");
+    fs::write(&lock_path, lock.to_string()).unwrap();
+    let (code, _, stderr) = env.factory(&["run", "start", "--idea", "x"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("give the factory directory or run `factory sync <factory>`"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn drive_refuses_another_claude_code_before_any_worker_starts() {
     let env = Env::new("drive-version");
     env.synced();
@@ -724,9 +836,79 @@ fn drive_refuses_another_claude_code_before_any_worker_starts() {
     assert_eq!(code, 2, "{stderr}");
     assert_eq!(
         stderr,
-        "factory run drive: Claude Code 2.1.351 is installed; these tools are checked against 2.1.352 only, install exactly that version\n"
+        "factory run drive: Claude Code 2.1.351 is installed; these tools need 2.1.352 or a newer 2.1 patch\n"
     );
     assert_eq!(env.calls("choice:foreman"), Vec::<Value>::new());
+}
+
+#[test]
+fn a_newer_patch_warns_and_is_recorded_in_the_lock_and_once_per_drive() {
+    let env = Env::new("newer-patch");
+    env.script_with(json!({ "plays": {}, "version": "2.1.353" }));
+    let warning = "checked against Claude Code 2.1.352, running 2.1.353: a newer patch, so going on; install 2.1.352 if a worker misbehaves";
+    let (code, _, stderr) = env.factory(&["sync", fixture().to_str().unwrap()]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stderr, format!("factory sync: warning: {warning}\n"));
+    let lock: Value =
+        serde_json::from_str(&fs::read_to_string(env.repo.join(".factory/sync.lock")).unwrap())
+            .unwrap();
+    assert_eq!(lock["claudeCode"], "2.1.353");
+    assert_eq!(lock["claudeCodeCheckedAgainst"], "2.1.352");
+    env.git(&["add", ".claude"]);
+    env.git(&["commit", "-q", "-m", "factory sync"]);
+
+    let run = env
+        .ok(&["run", "start", fixture().to_str().unwrap(), "--idea", "x"])
+        .trim()
+        .to_string();
+    // The foreman never chooses; stopping at its escalation fails the run.
+    let (mut driver, _, err) = env.spawn(&["run", "drive", &run]);
+    let started = Instant::now();
+    let escalation = loop {
+        let open: Value =
+            serde_json::from_str(&env.ok(&["run", "questions", &run, "--json"])).unwrap();
+        if let Some(item) = open.as_array().and_then(|open| open.first()) {
+            break item["id"].as_str().unwrap().to_string();
+        }
+        assert!(started.elapsed() < DEADLINE, "no escalation");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    env.ok(&["run", "answer", &escalation, "stop"]);
+    assert_eq!(driver.wait().unwrap().code(), Some(1));
+    let stderr = fs::read_to_string(&err).unwrap();
+    assert_eq!(
+        stderr.lines().next(),
+        Some(format!("factory run drive: warning: {warning}").as_str()),
+        "{stderr}"
+    );
+    assert_eq!(
+        env.of(&run, "worker-program"),
+        vec![json!({
+            "at": env.of(&run, "worker-program")[0]["at"],
+            "type": "worker-program",
+            "program": "claude",
+            "version": "2.1.353",
+            "checked_against": "2.1.352",
+        })]
+    );
+
+    // A finished run is not driven again: no check, no event.
+    env.script_with(json!({ "plays": {}, "version": "2.0.0" }));
+    for command in ["drive", "resume"] {
+        let (code, stdout, stderr) = env.factory(&["run", command, &run]);
+        assert_eq!(code, 1, "{stderr}");
+        assert_eq!(stdout, "");
+        let failed = stderr
+            .strip_prefix(&format!(
+                "factory run {command}: run {run} has already failed: "
+            ))
+            .unwrap_or_else(|| panic!("{stderr}"));
+        assert!(
+            failed.ends_with("; nothing to drive\n") && failed.lines().count() == 1,
+            "{stderr}"
+        );
+    }
+    assert_eq!(env.of(&run, "worker-program").len(), 1);
 }
 
 #[test]

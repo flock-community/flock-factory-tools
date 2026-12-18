@@ -163,6 +163,8 @@ pub struct Stage {
     pub join: Vec<String>,
     /// `x-questions`: the worker may end with questions for a human (default false).
     pub questions: bool,
+    /// `x-review`: the worker must leave an ORF review before it ends (default false).
+    pub review: bool,
     /// The stage as written.
     pub raw: Value,
 }

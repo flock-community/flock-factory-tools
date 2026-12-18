@@ -33,6 +33,9 @@ pub(crate) struct AnswerFile {
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub(crate) struct LockFile {
     pub pid: u32,
+    /// Empty in a worker's first record, written before `ps` could be asked: it matches no
+    /// process's start time, so nothing is ever ended on its word.
+    #[serde(default)]
     pub started: String,
 }
 

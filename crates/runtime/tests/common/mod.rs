@@ -188,11 +188,20 @@ pub struct FakeWorkspace {
     commit_calls: AtomicUsize,
     restores: AtomicUsize,
     resets: Mutex<Vec<String>>,
+    finished: Mutex<Vec<bool>>,
+    frozen: AtomicBool,
 }
 
 impl FakeWorkspace {
     pub fn touch(&self) {
-        self.touched.store(true, Ordering::SeqCst);
+        if !self.frozen.load(Ordering::SeqCst) {
+            self.touched.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// From now on workers change nothing, as one that only writes tickets.
+    pub fn freeze(&self) {
+        self.frozen.store(true, Ordering::SeqCst);
     }
 
     pub fn write(&self, path: &str) {
@@ -226,6 +235,11 @@ impl FakeWorkspace {
 
     pub fn restores(&self) -> usize {
         self.restores.load(Ordering::SeqCst)
+    }
+
+    /// Every `finish`, with whether it deleted the branch.
+    pub fn finished(&self) -> Vec<bool> {
+        self.finished.lock().unwrap().clone()
     }
 
     pub fn current(&self) -> String {
@@ -266,6 +280,11 @@ impl Workspace for FakeWorkspace {
         *self.head.lock().unwrap() = number.ok_or("not a fake head")?;
         self.resets.lock().unwrap().push(head.to_string());
         self.clear();
+        Ok(())
+    }
+
+    fn finish(&self, delete_branch: bool) -> SeamResult<()> {
+        self.finished.lock().unwrap().push(delete_branch);
         Ok(())
     }
 }
@@ -569,6 +588,7 @@ impl Publisher for FakePublisher {
             pushed: true,
             pull_request: Some("https://example.com/pr/1".into()),
             note: "published".into(),
+            result: None,
         })
     }
 }
@@ -642,6 +662,8 @@ impl World {
             commit_calls: AtomicUsize::new(0),
             restores: AtomicUsize::new(0),
             resets: Mutex::new(Vec::new()),
+            finished: Mutex::new(Vec::new()),
+            frozen: AtomicBool::new(false),
         });
         World {
             factory,

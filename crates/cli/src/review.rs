@@ -19,7 +19,7 @@ pub enum ReviewCommand {
     /// Append one ORF event to the review of the run whose worker you are, as that worker.
     ///
     /// `actor`, `at`, the author of a review or comment and every tag's `by` are set to you;
-    /// `eid` when missing. Exit codes: 0 appended; 1 refused by ORF's writer rules; 2 anything
+    /// `eid` when missing, and a review's `head` to the diff's when missing. Exit codes: 0 appended; 1 refused by ORF's writer rules; 2 anything
     /// else, also when not called from a worker.
     Append {
         /// A file holding the event, `-` to read it from stdin, or the JSON event itself.
@@ -38,19 +38,27 @@ pub fn run(command: ReviewCommand) -> ExitCode {
     }
 }
 
-/// The worker whose process tree this process is in, or why there is none.
-pub fn calling_worker() -> Result<Option<(std::path::PathBuf, WorkerProcess)>, String> {
+/// The worker whose process tree this process is in, or why there is none. `patient` for a
+/// command only workers give, which may come before the launcher has recorded the worker.
+pub fn calling_worker(
+    patient: bool,
+) -> Result<Option<(std::path::PathBuf, WorkerProcess)>, String> {
     let here = std::env::current_dir().map_err(|e| e.to_string())?;
     let Ok(repo) = runtime::product_repo(&here) else {
         return Ok(None);
     };
-    let found = runtime::find_worker(&repo, &PsProcesses).map_err(|e| e.to_string())?;
+    let find = if patient {
+        runtime::find_worker_patiently
+    } else {
+        runtime::find_worker
+    };
+    let found = find(&repo, &PsProcesses).map_err(|e| e.to_string())?;
     Ok(found.map(|worker| (repo, worker)))
 }
 
 fn append(source: &str) -> Result<(), (u8, String)> {
     let other = |message: String| (OTHER, message);
-    let Some((repo, worker)) = calling_worker().map_err(other)? else {
+    let Some((repo, worker)) = calling_worker(true).map_err(other)? else {
         return Err(other(
             "this command is for workers the runtime started, and this is not one; a person appends with `factory orf append --ref refs/orf/<run> <event>`".into(),
         ));
@@ -81,12 +89,13 @@ fn append(source: &str) -> Result<(), (u8, String)> {
     runtime::sign(&mut event, &name, &version, &SystemClock.now()).map_err(other)?;
     let log = RefLog::new(&repo, &format!("refs/orf/{}", worker.run))
         .map_err(|e| other(e.to_string()))?;
+    let text = log
+        .read()
+        .map_err(|e| other(e.to_string()))?
+        .map(|snapshot| snapshot.text)
+        .unwrap_or_default();
+    runtime::fill_head(&mut event, &text);
     if event.get("eid").is_none() {
-        let text = log
-            .read()
-            .map_err(|e| other(e.to_string()))?
-            .map(|snapshot| snapshot.text)
-            .unwrap_or_default();
         let (events, _) = orf::parse_log(&text);
         let mut number = events.len() + 1;
         let eid = loop {

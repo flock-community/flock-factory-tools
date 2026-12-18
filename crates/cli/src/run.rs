@@ -14,7 +14,7 @@ use profile::Factory;
 use runtime::{
     AnswerSource, AnyPath, CheckPurpose, Driver, Error, Event, GitPublisher, GitWorkspace, Item,
     ItemKind, Launcher, NewRun, Outcome, ProgramLauncher, Progress, PsProcesses, RandomIds, Record,
-    RefReview, Seams, ShellCommands, StartMode, Store, SystemClock, WriteRules,
+    RefReview, Seams, ShellCommands, StartMode, Status, Store, SystemClock, WriteRules,
 };
 use time::OffsetDateTime;
 
@@ -33,8 +33,8 @@ pub enum RunCommand {
     /// Exit codes: 0 created; 1 the factory has errors, or the ticket has an unfinished run;
     /// 2 not in a git repository, the synced files refused, usage, or another error.
     Start {
-        /// The directory holding `factory.yaml`.
-        factory: PathBuf,
+        /// The directory holding `factory.yaml` [default: the one `factory sync` last used here].
+        factory: Option<PathBuf>,
         /// The run's input as text.
         #[arg(long, required_unless_present = "input", conflicts_with = "input")]
         idea: Option<String>,
@@ -131,7 +131,7 @@ pub fn run(command: RunCommand) -> ExitCode {
             idea,
             input,
             ticket,
-        } => ("start", start(&factory, idea, input, ticket.as_deref())),
+        } => ("start", start(factory, idea, input, ticket.as_deref())),
         RunCommand::Drive(args) => ("drive", human().and_then(|()| drive(args, false))),
         RunCommand::Resume(args) => ("resume", human().and_then(|()| drive(args, true))),
         RunCommand::Questions { run, json } => ("questions", questions(run, json)),
@@ -157,7 +157,7 @@ fn human() -> Result<(), Fail> {
             "refused: CLAUDECODE is set, so this is a Claude Code tool call; answer and drive from your own terminal",
         ));
     }
-    if crate::review::calling_worker()
+    if crate::review::calling_worker(false)
         .map_err(Fail::usage)?
         .is_some()
     {
@@ -176,6 +176,33 @@ pub(crate) fn product() -> Result<PathBuf, Fail> {
 
 fn runs_dir(repo: &Path) -> PathBuf {
     repo.join(".factory").join("runs")
+}
+
+/// The named run, or the only unfinished one, or for `run status` without any, the last run.
+fn resolve_or_last(repo: &Path, run: Option<String>) -> Result<Store, Fail> {
+    if run.is_some() {
+        return resolve(repo, run);
+    }
+    let mut finished = Vec::new();
+    if let Ok(entries) = fs::read_dir(runs_dir(repo)) {
+        for entry in entries.flatten() {
+            let store = Store::open(entry.path());
+            match store.state() {
+                Ok(state) if state.status.finished() => finished.push((state.id, store)),
+                // An unfinished run: `resolve` picks it or says which to name.
+                Ok(_) => return resolve(repo, None),
+                Err(_) => {}
+            }
+        }
+    }
+    // Run ids are start times, so the greatest is the last.
+    finished.sort_by(|a, b| a.0.cmp(&b.0));
+    match finished.pop() {
+        Some((_, store)) => Ok(store),
+        None => Err(Fail::usage(
+            "no run yet; start one with `factory run start`",
+        )),
+    }
 }
 
 /// The named run, or the only unfinished one.
@@ -230,12 +257,28 @@ fn load(dir: &Path, errors_code: u8) -> Result<Factory, Fail> {
 }
 
 fn start(
-    factory_dir: &Path,
+    factory_dir: Option<PathBuf>,
     idea: Option<String>,
     input: Option<PathBuf>,
     ticket: Option<&str>,
 ) -> Result<u8, Fail> {
     let repo = product()?;
+    let lock = claude_code::read_lock(&repo).map_err(|e| Fail::usage(e.to_string()))?;
+    let factory_dir = match (factory_dir, &lock) {
+        (Some(dir), _) => dir,
+        (
+            None,
+            Some(claude_code::SyncLock {
+                path: Some(path), ..
+            }),
+        ) => path.clone(),
+        (None, _) => {
+            return Err(Fail::usage(
+                "give the factory directory or run `factory sync <factory>`",
+            ));
+        }
+    };
+    let factory_dir = factory_dir.as_path();
     if !factory_dir.join("factory.yaml").is_file() {
         return Err(Fail(
             1,
@@ -297,6 +340,14 @@ fn start(
         return Err(Fail::usage(error.to_string()));
     }
     println!("{id}");
+    // stdout is the id alone, for scripts; what to do next is for the person.
+    if lock.is_some() {
+        eprintln!("next: factory run drive");
+    } else {
+        eprintln!(
+            "next: factory run drive, once `factory sync <factory>` has run here (or with --launcher)"
+        );
+    }
     Ok(0)
 }
 
@@ -346,6 +397,7 @@ type Workers = (Box<dyn Launcher>, Box<dyn WriteRules>);
 /// The launcher and the write rules of a drive: a given program with no rules, or Claude Code
 /// with the rules `sync` fixed.
 fn workers(
+    command: &str,
     args: &DriveArgs,
     repo: &Path,
     factory: &Factory,
@@ -382,7 +434,10 @@ fn workers(
             lock.factory, lock.version, factory.name, factory.version
         )));
     }
-    claude_code::check_version(Path::new(CLAUDE)).map_err(Fail::usage)?;
+    let installed = claude_code::check_version(Path::new(CLAUDE)).map_err(Fail::usage)?;
+    if let Some(warning) = installed.warning() {
+        eprintln!("factory run {command}: warning: {warning}");
+    }
     claude_code::verify(repo, worktree).map_err(|e| Fail::usage(e.to_string().trim_end()))?;
     let rules =
         claude_code::SyncedWriteRules::load(repo, factory.workers.keys().map(String::as_str))
@@ -391,7 +446,8 @@ fn workers(
         max_turns: args.max_turns,
         max_budget_usd: args.max_budget_usd,
     };
-    let mut launcher = claude_code::ClaudeLauncher::new(CLAUDE, repo, limits, limit);
+    let mut launcher =
+        claude_code::ClaudeLauncher::new(CLAUDE, repo, limits, limit).with_installed(installed);
     // `factory review append` in a worker must be this factory, also when it isn't installed.
     if let Some(dir) = std::env::current_exe()
         .ok()
@@ -411,11 +467,32 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
             "--worker-timeout takes a positive number of seconds",
         ));
     }
+    let command = if resume { "resume" } else { "drive" };
     let repo = product()?;
     let store = resolve(&repo, args.run.clone())?;
     let state = store.state()?;
+    // Before the sync and the worktree are looked at: a done run's worktree is gone.
+    match state.status {
+        Status::Done => {
+            eprintln!(
+                "factory run {command}: run {} is already done; nothing to drive",
+                state.id
+            );
+            return Ok(0);
+        }
+        Status::Failed => {
+            let reason = state.failure.as_deref().unwrap_or("no reason recorded");
+            eprintln!(
+                "factory run {command}: run {} has already failed: {}; nothing to drive",
+                state.id,
+                reason.replace('\n', " ")
+            );
+            return Ok(1);
+        }
+        _ => {}
+    }
     let factory = load(Path::new(&state.factory.reference), 2)?;
-    let (launcher, write_rules) = workers(&args, &repo, &factory, &store.worktree())?;
+    let (launcher, write_rules) = workers(command, &args, &repo, &factory, &store.worktree())?;
     let review = RefReview::new(&repo, &state.id).map_err(|e| Fail::usage(e.to_string()))?;
     let workspace = GitWorkspace::open(store.worktree(), &state.branch);
     let publisher = GitPublisher::new(&repo);
@@ -501,7 +578,7 @@ fn answer_item(id: &str, answer: &str, notes: Option<&str>) -> Result<u8, Fail> 
 
 fn status(run: Option<String>) -> Result<u8, Fail> {
     let repo = product()?;
-    let store = resolve(&repo, run)?;
+    let store = resolve_or_last(&repo, run)?;
     let report = runtime::status(&store)?;
     let run = &report.run;
     let mut out = String::new();
@@ -573,6 +650,9 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
                         text("kind"),
                         text("body")
                     );
+                    for tag in thread["tags"].as_array().into_iter().flatten() {
+                        let _ = writeln!(out, "    tag {}", runtime::tag_text(tag));
+                    }
                 }
             }
             Err(error) => {
@@ -690,6 +770,11 @@ pub(crate) fn describe(record: &Record) -> String {
             format!("work-rejected {}: {why}", stages.join(", "))
         }
         Event::Resumed { stages } => format!("resumed {}", stages.join(", ")),
+        Event::WorkerProgram {
+            program,
+            version,
+            checked_against,
+        } => format!("worker-program {program} {version} (checked against {checked_against})"),
         Event::Committed { head, moved } => {
             let how = if *moved { "" } else { " (nothing changed)" };
             format!("committed {}{how}", short(head))
@@ -772,7 +857,14 @@ pub(crate) fn describe(record: &Record) -> String {
             to.join(", ")
         ),
         Event::RunDone => "run-done".to_string(),
-        Event::Published { publication } => format!("published: {}", publication.note),
+        Event::Published { publication } => match &publication.result {
+            Some(result) => format!(
+                "published: {}; result: {}",
+                publication.note,
+                result.display()
+            ),
+            None => format!("published: {}", publication.note),
+        },
         Event::RunFailed { reason } => format!("run-failed: {reason}"),
     };
     // One line per event, whatever a reason or summary holds.

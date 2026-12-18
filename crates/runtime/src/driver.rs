@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::error::Error;
 use crate::event::{CheckResult, Record};
-use crate::input::review_input;
+use crate::input::{review_input, stage_ending};
 use crate::machine::{self, Choice, Decision, Exit, Fact, Launch, Started};
 use crate::publish::pull_request;
 use crate::review;
@@ -182,6 +182,9 @@ impl<'a> Driver<'a> {
             .map_err(seam("workspace"))?;
             self.fact(Fact::Resumed)?;
         }
+        if let Some(program) = self.seams.launcher.program() {
+            self.fact(Fact::Driving(program))?;
+        }
         loop {
             match self.advance()? {
                 Progress::Waiting if self.stopped() => return Ok(Progress::Interrupted),
@@ -248,10 +251,24 @@ impl<'a> Driver<'a> {
                 Decision::Interrupted => return Ok(Progress::Interrupted),
                 Decision::Publish => {
                     let request = self.publish_request()?;
-                    let publication = seams
+                    let mut publication = seams
                         .publisher
                         .publish(&request)
                         .map_err(seam("publisher"))?;
+                    // DESIGN §3 rule 11: the branch holds the work, so the worktree goes; a
+                    // branch with nothing beyond the base holds nothing and goes too. The work
+                    // is published by now, so a failure here is told, not fatal.
+                    let empty = request.head == request.base;
+                    match seams.workspace.finish(empty) {
+                        Ok(()) if empty => publication
+                            .note
+                            .push_str("; the worktree and the empty branch were removed"),
+                        Ok(()) => publication.note.push_str("; the worktree was removed"),
+                        Err(error) => publication
+                            .note
+                            .push_str(&format!("; the worktree could not be removed: {error}")),
+                    }
+                    publication.result = Some(request.body_file.clone());
                     self.fact(Fact::Published(publication))?;
                 }
                 Decision::Finished(Status::Done) => return Ok(Progress::Done),
@@ -300,13 +317,13 @@ impl<'a> Driver<'a> {
         Ok(())
     }
 
-    /// The pull request's text, from the run's events and its review; written to the run
-    /// directory before the publisher sees it.
+    /// The run's result, from its events and its review: `result.md`, written before the
+    /// publisher sees it, which is also the pull request's body.
     fn publish_request(&self) -> Result<PublishRequest, Error> {
         let records = self.store.events()?;
         let review = self.seams.review.read().map_err(seam("review"))?;
         let (title, body) = pull_request(&self.state, &records, &review);
-        let body_file = self.store.dir().join("pull-request.md");
+        let body_file = self.store.dir().join("result.md");
         self.store.write(&body_file, &body)?;
         let head = self.state.head.clone().unwrap_or_default();
         Ok(PublishRequest {
@@ -408,22 +425,32 @@ impl<'a> Driver<'a> {
     }
 
     fn launch(&mut self, batch: &[Launch]) -> Result<(), Error> {
-        let review = self.review_input()?;
+        let log = self.seams.review.read().map_err(seam("review"))?;
+        let review = review_input(&log);
+        // The log only grows, so what a worker appends during this start comes after this line.
+        let mark = log.lines().count();
         let requests: Vec<LaunchRequest> = batch
             .iter()
-            .map(|launch| LaunchRequest {
-                purpose: Purpose::Stage,
-                stage: Some(launch.stage.clone()),
-                worker: launch.worker.clone(),
-                round: launch.round,
-                input: format!("{}{review}", launch.input),
-                dir: self.store.worker_dir(&launch.stage, launch.round),
-                worktree: self.store.worktree(),
-                session: match &launch.resume {
-                    Some(resume) => resume.session.clone(),
-                    None => self.seams.ids.session_id(),
-                },
-                resume: launch.resume.clone(),
+            .map(|launch| {
+                let stage = self.factory.blueprint.stage(&launch.stage);
+                let ending = stage.map_or(String::new(), |stage| {
+                    stage_ending(stage, launch.round, launch.launch)
+                });
+                LaunchRequest {
+                    purpose: Purpose::Stage,
+                    stage: Some(launch.stage.clone()),
+                    worker: launch.worker.clone(),
+                    round: launch.round,
+                    input: format!("{}{review}{ending}", launch.input),
+                    dir: self.store.worker_dir(&launch.stage, launch.round),
+                    worktree: self.store.worktree(),
+                    session: match &launch.resume {
+                        Some(resume) => resume.session.clone(),
+                        None => self.seams.ids.session_id(),
+                    },
+                    resume: launch.resume.clone(),
+                    questions: stage.is_some_and(|stage| stage.questions),
+                }
             })
             .collect();
         for (launch, request) in batch.iter().zip(&requests) {
@@ -441,14 +468,26 @@ impl<'a> Driver<'a> {
 
         let mut exits = Vec::new();
         let (results, stopped) = self.run_all(&requests);
+        let reviewing = batch.iter().any(|launch| self.reviews(&launch.stage));
+        let after = if reviewing && !stopped {
+            Some(self.seams.review.read().map_err(seam("review"))?)
+        } else {
+            None
+        };
         for (index, result) in results {
             let file = requests[index]
                 .dir
                 .join(numbered("result", batch[index].launch, "json"));
             self.store.write(&file, &pretty(&result))?;
+            let launch = &batch[index];
+            let review = after
+                .as_deref()
+                .filter(|_| self.reviews(&launch.stage))
+                .map(|log| review::left_by(log, mark, &launch.worker));
             exits.push(Exit {
-                stage: batch[index].stage.clone(),
+                stage: launch.stage.clone(),
                 result,
+                review,
             });
         }
         self.fact(if stopped {
@@ -457,6 +496,14 @@ impl<'a> Driver<'a> {
             Fact::Ended(exits)
         })?;
         Ok(())
+    }
+
+    /// Whether the stage has `x-review`.
+    fn reviews(&self, stage: &str) -> bool {
+        self.factory
+            .blueprint
+            .stage(stage)
+            .is_some_and(|stage| stage.review)
     }
 
     fn choose(&mut self, choice: Choice) -> Result<(), Error> {
@@ -477,6 +524,7 @@ impl<'a> Driver<'a> {
             worktree: self.store.worktree(),
             session: self.seams.ids.session_id(),
             resume: None,
+            questions: false,
         };
         self.store
             .write(&request.dir.join("input.md"), &request.input)?;

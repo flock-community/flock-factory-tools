@@ -15,11 +15,15 @@ fn the_lock_records_factory_version_sources_and_every_file() {
     let repo = temp("repo");
     let report = sync(&factory, &repo, &options(sources.repos)).unwrap();
     let lock = json(&repo, ".factory/sync.lock");
+    let path = fs::canonicalize(&sources.factory).unwrap();
     assert_eq!(
         lock["factory"],
-        json!({ "name": "flock-factory", "version": "2.0.0" })
+        json!({ "name": "flock-factory", "path": path, "version": "2.0.0" })
     );
+    let read = claude_code::read_lock(&repo).unwrap().unwrap();
+    assert_eq!(read.path, Some(path));
     assert_eq!(lock["claudeCode"], CLAUDE_CODE_VERSION);
+    assert_eq!(lock["claudeCodeCheckedAgainst"], CLAUDE_CODE_VERSION);
     let repos: Vec<&str> = lock["skillSources"]
         .as_array()
         .unwrap()

@@ -22,6 +22,23 @@ pub trait Launcher: Send + Sync {
     /// Blocks until the worker has exited. A worker that can't be started is reported as a
     /// non-zero exit code; one killed by SIGTERM as 143.
     fn launch(&self, request: &LaunchRequest) -> LaunchResult;
+
+    /// The program the workers run under and its version, recorded once per drive; `None`
+    /// when the launcher can't tell.
+    fn program(&self) -> Option<WorkerProgram> {
+        None
+    }
+}
+
+/// A launcher's program and the version it reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerProgram {
+    /// The program, as found on the `PATH`.
+    pub program: String,
+    /// The version it reported.
+    pub version: String,
+    /// The version the tools were checked against.
+    pub checked_against: String,
 }
 
 /// What a launch is for.
@@ -62,22 +79,47 @@ pub struct LaunchRequest {
     pub session: String,
     /// After a question gate: go on with that session and these answers.
     pub resume: Option<Resume>,
+    /// The stage has `x-questions`: its worker is offered `status: questions`.
+    #[serde(default)]
+    pub questions: bool,
 }
 
-impl Purpose {
-    /// The JSON Schema of the result the runtime reads (DESIGN §3, "Worker result"). A stage's
-    /// worker may always answer `questions`: whether its stage allows them is the runtime's
-    /// call, not the schema's.
+impl LaunchRequest {
+    /// The JSON Schema of the result the runtime reads (DESIGN §3, "Worker result"). Only a
+    /// stage with `x-questions` is offered `questions`. Claude Code refuses `anyOf` at a
+    /// schema's top level, so that stage gets one object with both shapes' fields; the runtime
+    /// checks which fields a status needs, and refuses `questions` in any other stage whatever
+    /// a schema let through.
     pub fn result_schema(&self) -> Value {
-        match self {
-            Purpose::Stage => json!({
+        match &self.purpose {
+            Purpose::Stage if self.questions => json!({
                 "type": "object",
                 "properties": {
                     "status": { "type": "string", "enum": ["done", "questions"] },
-                    "summary": { "type": "string" },
-                    "questions": { "type": "array", "items": { "type": "string" } },
+                    "summary": {
+                        "type": "string",
+                        "description": "With `done`: what you did, and anything you could not do.",
+                    },
+                    "questions": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "minItems": 1,
+                        "description": "With `questions`: what you need a person to answer.",
+                    },
                 },
                 "required": ["status"],
+                "additionalProperties": false,
+            }),
+            Purpose::Stage => json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["done"] },
+                    "summary": {
+                        "type": "string",
+                        "description": "What you did, and anything you could not do.",
+                    },
+                },
+                "required": ["status", "summary"],
                 "additionalProperties": false,
             }),
             Purpose::Choice { eligible, .. } => json!({
@@ -88,9 +130,7 @@ impl Purpose {
             }),
         }
     }
-}
 
-impl LaunchRequest {
     /// Where the launcher records the worker's process as soon as it has started it:
     /// `{"pid": …, "started": …}`, the form of the run's `lock`, with the start time as
     /// [`Processes::start_time`] reads it. The driver may be gone before the worker is; this
@@ -153,6 +193,10 @@ pub struct LaunchResult {
     /// Tool calls the harness denied; the worker carried on without them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub denials: Vec<Denial>,
+    /// The worker's last message as the harness reports it (Claude Code's `result`), for the
+    /// next start's input when the worker failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// A tool call the harness denied.
@@ -199,6 +243,8 @@ pub trait Workspace {
     fn changes(&self) -> SeamResult<Vec<String>>;
     /// Put the run's branch, checked out in the worktree, and the worktree back at `head`.
     fn reset(&self, head: &str) -> SeamResult<()>;
+    /// The run is done: remove the worktree, and the branch too when `delete_branch`.
+    fn finish(&self, delete_branch: bool) -> SeamResult<()>;
 }
 
 /// The write rules of the factory's workers, for the quiet point's check (DESIGN §4).
@@ -274,7 +320,7 @@ pub struct PublishRequest {
     pub title: String,
     /// The pull request's body, also written to `body_file`.
     pub body: String,
-    /// `pull-request.md` in the run directory.
+    /// `result.md` in the run directory: the run's result, and the pull request's body.
     pub body_file: PathBuf,
 }
 
@@ -288,6 +334,9 @@ pub struct Publication {
     pub pull_request: Option<String>,
     /// What was done or left undone, and why, for a human.
     pub note: String,
+    /// Where the run's `result.md` is; set by the driver, whatever the publisher did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<PathBuf>,
 }
 
 /// Time for events.

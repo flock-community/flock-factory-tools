@@ -4,6 +4,8 @@
 
 use std::fs;
 use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::error::Error;
 use crate::seam::Processes;
@@ -28,6 +30,27 @@ pub struct WorkerProcess {
     pub pid: u32,
 }
 
+/// How long [`find_worker_patiently`] looks again: a worker's first command can come before
+/// its launcher has written the `pid` file, never this much later.
+const PATIENCE: Duration = Duration::from_millis(300);
+const LOOK_AGAIN: Duration = Duration::from_millis(30);
+
+/// [`find_worker`], looking again for up to [`PATIENCE`] while nothing is found. For a
+/// command only workers give; a hook that runs on every tool call can't wait.
+pub fn find_worker_patiently(
+    repo: &Path,
+    processes: &dyn Processes,
+) -> Result<Option<WorkerProcess>, Error> {
+    let since = Instant::now();
+    loop {
+        let found = find_worker(repo, processes)?;
+        if found.is_some() || since.elapsed() >= PATIENCE {
+            return Ok(found);
+        }
+        thread::sleep(LOOK_AGAIN);
+    }
+}
+
 /// The worker whose process tree the caller is in, among the runs of the product repository
 /// `repo`, or `None` when the caller is in no worker's tree. Only a stage's worker counts, not
 /// the foreman choosing an edge, and only while the run says that stage runs.
@@ -43,7 +66,11 @@ pub fn find_worker(repo: &Path, processes: &dyn Processes) -> Result<Option<Work
     let mut pid = processes.own_pid();
     for _ in 0..MAX_DEPTH {
         for (store, dir, held) in workers.iter().filter(|(_, _, held)| held.pid == pid) {
-            if processes.start_time(pid).map_err(seam)?.as_ref() != Some(&held.started) {
+            // A record without a start time is the launcher's first, written right after
+            // the spawn: its pid is this ancestor's, not yet one reused by another process.
+            if !held.started.is_empty()
+                && processes.start_time(pid).map_err(seam)?.as_ref() != Some(&held.started)
+            {
                 continue;
             }
             if let Some(found) = identify(store, dir, pid)? {

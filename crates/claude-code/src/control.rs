@@ -8,11 +8,9 @@ pub const CONTROL_HOOKS: [(&str, &str); 2] = [
     ("PreToolUse", "factory hook pre-tool"),
 ];
 
-/// `.claude/commands/factory.md`.
-pub(crate) fn factory_command(factory_root: &str) -> String {
-    let factory = shell_quote(factory_root);
-    format!(
-        r#"---
+/// `.claude/commands/factory.md`. It names no factory path, so it is the same on every machine:
+/// `run start` takes the factory this repository was last synced with.
+pub(crate) const FACTORY_COMMAND: &str = r#"---
 description: Start a factory run from an idea or a file, or show what waits for you
 argument-hint: "[idea or file]"
 allowed-tools: Bash(factory run start:*), Bash(factory run status:*), Bash(factory run questions:*)
@@ -23,17 +21,15 @@ If the input is empty, run `factory run status` and `factory run questions` and 
 
 Otherwise start a run with the input as one quoted shell argument:
 
-- when the input is the path of an existing file: `factory run start {factory} --input <file>`
-- else: `factory run start {factory} --idea <input>`
+- when the input is the path of an existing file: `factory run start --input <file>`
+- else: `factory run start --idea <input>`
 
 Then show the user the command that runs it, for a terminal of their own:
 
     factory run drive
 
 Do nothing else: the runtime runs the stages, not this session.
-"#
-    )
-}
+"#;
 
 /// `.claude/commands/gate.md`.
 pub(crate) const GATE_COMMAND: &str = r#"---
@@ -85,8 +81,4 @@ pub(crate) fn settings(existing: Option<&str>) -> Result<(String, bool), String>
     let mut text = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
     text.push('\n');
     Ok((text, true))
-}
-
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }

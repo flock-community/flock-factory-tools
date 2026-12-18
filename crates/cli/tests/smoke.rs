@@ -1,4 +1,5 @@
-//! One real run with the real Claude Code: a builder writes a file, a reviewer appends a comment.
+//! One real run with the real Claude Code: a builder writes a file, a reviewer appends a comment
+//! and its review (`x-review`).
 //! It costs money, so it is ignored; run it with
 //! `cargo test -p factory-cli --test smoke -- --ignored --nocapture`, logged in to Claude Code
 //! 2.1.352 and outside a Claude Code session (or with `CLAUDECODE` unset).
@@ -96,8 +97,9 @@ fn a_real_two_stage_run_ends_done_with_the_file_and_the_review() {
     smoke.factory(&["sync", fixture]);
     smoke.git(&["add", ".claude"]);
     smoke.git(&["commit", "-q", "-m", "factory sync"]);
+    // No factory named: the one `sync` recorded.
     let run = smoke
-        .factory(&["run", "start", fixture, "--idea", "Say hello."])
+        .factory(&["run", "start", "--idea", "Say hello."])
         .trim()
         .to_string();
     // `factory review append` in the reviewer is this binary: the launcher puts its directory
@@ -134,6 +136,33 @@ fn a_real_two_stage_run_ends_done_with_the_file_and_the_review() {
     assert_eq!(comments.len(), 1, "{review:?}");
     assert_eq!(comments[0]["actor"]["name"], "reviewer");
     assert_eq!(comments[0]["actor"]["type"], "agent");
+    // `x-review`: the verdict is in the log, at the head the reviewer saw.
+    let verdicts: Vec<&Value> = review.iter().filter(|e| e["type"] == "review").collect();
+    assert_eq!(verdicts.len(), 1, "{review:?}");
+    assert_eq!(verdicts[0]["actor"]["name"], "reviewer");
+    assert_eq!(verdicts[0]["review"]["verdict"], "APPROVE");
+    let head = smoke.git(&["rev-parse", &branch]).trim().to_string();
+    assert_eq!(verdicts[0]["review"]["head"], head.as_str());
+
+    // The result is written and named; the done run's worktree is gone, its branch stays.
+    let result = dir.join("result.md");
+    let published: Vec<Value> = fs::read_to_string(dir.join("events.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|e| e["type"] == "published")
+        .collect();
+    assert_eq!(published[0]["result"], serde_json::json!(result));
+    println!("--- result.md\n{}---", fs::read_to_string(&result).unwrap());
+    assert!(!dir.join("worktree").exists());
+    println!(
+        "--- review input\n{}---",
+        fs::read_to_string(dir.join("workers/review-1/input.md")).unwrap()
+    );
+    println!(
+        "--- build input\n{}---",
+        fs::read_to_string(dir.join("workers/build-1/input.md")).unwrap()
+    );
 
     let events: Vec<Value> = fs::read_to_string(dir.join("events.jsonl"))
         .unwrap()

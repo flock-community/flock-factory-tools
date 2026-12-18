@@ -5,7 +5,7 @@ use std::fmt::Write;
 use profile::{Edges, Factory, Stage};
 use serde_json::Value;
 
-use crate::machine::target_name;
+use crate::machine::{review_command, target_name};
 use crate::seam::Answered;
 use crate::state::{Cause, RunState};
 
@@ -27,6 +27,45 @@ pub fn stage_input(state: &RunState, stage: &Stage, round: u64, causes: &[Cause]
     if !causes.is_empty() {
         section(&mut text, "What sent the run here", &render_causes(causes));
     }
+    text
+}
+
+/// What every stage input ends with, after the review: how to end, the review an `x-review`
+/// stage must record, and the shell's rules. A worker runs where nobody can be asked, so a
+/// denied command must not read as "no shell".
+pub fn stage_ending(stage: &Stage, round: u64, launch: u64) -> String {
+    let mut text = String::new();
+    let mut end = String::from(
+        "End with the runtime's result: `status: done` and a `summary` of what you did and of \
+         anything you could not do.",
+    );
+    if stage.questions {
+        end.push_str(
+            " Or, when you can't go on without a person: `status: questions` with your questions.",
+        );
+    }
+    end.push_str(" Never commit, push or open a pull request: the runtime commits your work.");
+    section(&mut text, "How you end", &end);
+    if stage.review {
+        let body = format!(
+            "This stage must leave your review in the run's review log; a verdict only in your \
+             last message is lost. Before you end, record it with one command, with `APPROVE`, \
+             `REJECT` or `COMMENT`:\n\n    {}\n\nA `REJECT` needs at least one open thread of \
+             yours with `\"blocking\": true`, appended first with `factory review append`.",
+            review_command(&stage.worker, round, launch, "APPROVE")
+        );
+        section(&mut text, "Your review", &body);
+    }
+    section(
+        &mut text,
+        "The shell",
+        "Nobody can be asked to allow a command here.\n\n\
+         - One plain command per call. A chain (`&&`, `;`, `|` into another program) or a wrapper \
+         (`timeout`, a subshell, `env`) is denied when any part of it isn't allowed.\n\
+         - A denied command says nothing about the next one: try the plain command before you \
+         conclude the shell is off.\n\
+         - Set no time limits: the runtime has its own.",
+    );
     text
 }
 
@@ -103,10 +142,27 @@ pub fn render_causes(causes: &[Cause]) -> String {
                 stage,
                 round,
                 reason,
-            } => writeln!(
-                text,
-                "### The worker of `{stage}` failed in round {round}\n\n{reason}"
-            ),
+                message,
+                denials,
+            } => {
+                let _ = writeln!(
+                    text,
+                    "### The worker of `{stage}` failed in round {round}\n\n{reason}"
+                );
+                if let Some(message) = message {
+                    let _ = writeln!(text, "\nIts last message:\n");
+                    for line in message.lines() {
+                        let _ = writeln!(text, "> {line}");
+                    }
+                }
+                if !denials.is_empty() {
+                    let _ = writeln!(text, "\nTool calls it was denied:\n");
+                    for denial in denials {
+                        let _ = writeln!(text, "- {}: `{}`", denial.tool, denial.input);
+                    }
+                }
+                Ok(())
+            }
             Cause::CheckFailed {
                 stage,
                 round,
@@ -151,6 +207,22 @@ fn context(text: &mut String, state: &RunState) {
             .collect();
         section(text, "Earlier stages", &list);
     }
+    match (&state.base, &state.head) {
+        (Some(base), Some(head)) if base != head => section(
+            text,
+            "The change so far",
+            &format!(
+                "The run started from commit `{base}`. Everything it changed: \
+                 `git diff {base}..HEAD`; one file: `git diff {base}..HEAD -- <path>`."
+            ),
+        ),
+        (Some(base), _) => section(
+            text,
+            "The change so far",
+            &format!("Nothing has changed yet: the run's branch is at its base commit `{base}`."),
+        ),
+        _ => {}
+    }
 }
 
 fn section(text: &mut String, title: &str, body: &str) {
@@ -191,16 +263,7 @@ fn review_body(view: &Value) -> String {
         text.push_str("- none\n");
     }
     for tag in &tags {
-        let _ = write!(
-            text,
-            "- `{}` by {}",
-            tag["id"].as_str().unwrap_or("?"),
-            tag["by"].as_str().unwrap_or("?")
-        );
-        if let Some(value) = tag["value"].as_f64() {
-            let _ = write!(text, ": {value}");
-        }
-        text.push('\n');
+        let _ = writeln!(text, "- {}", tag_text(tag));
     }
     // Stable: blocking threads first, each group in the order of the log.
     open.sort_by_key(|c| c["blocking"] != true);
@@ -229,7 +292,7 @@ fn review_body(view: &Value) -> String {
             _ => text.push_str(", on the whole diff"),
         }
         let _ = writeln!(text, ", by {}:", author(root));
-        indent(&mut text, "  ", root["body"].as_str().unwrap_or_default());
+        comment_body(&mut text, "  ", root);
         for reply in replies(&comments, root["id"].as_str().unwrap_or_default()) {
             let _ = writeln!(
                 text,
@@ -237,11 +300,7 @@ fn review_body(view: &Value) -> String {
                 reply["id"].as_str().unwrap_or("?"),
                 author(reply)
             );
-            indent(
-                &mut text,
-                "    ",
-                reply["body"].as_str().unwrap_or_default(),
-            );
+            comment_body(&mut text, "    ", reply);
         }
     }
     if open.len() > REVIEW_THREADS {
@@ -274,6 +333,31 @@ fn author(comment: &Value) -> String {
     match author["version"].as_str() {
         Some(version) => format!("{name}@{version}"),
         None => name.to_string(),
+    }
+}
+
+/// One tag as a worker and `run status` read it: id, value, who set it and why.
+pub fn tag_text(tag: &Value) -> String {
+    let mut line = format!("`{}`", tag["id"].as_str().unwrap_or("?"));
+    if let Some(value) = tag["value"].as_f64() {
+        let _ = write!(line, " {value}");
+    }
+    let _ = write!(line, " by {}", tag["by"].as_str().unwrap_or("?"));
+    if let Some(reason) = tag["reason"].as_str().filter(|r| !r.trim().is_empty()) {
+        let _ = write!(line, ": {}", reason.trim());
+    }
+    line
+}
+
+/// A comment's text and its tags; a comment that is only tags shows only them.
+fn comment_body(text: &mut String, prefix: &str, comment: &Value) {
+    let tags = comment["tags"].as_array().cloned().unwrap_or_default();
+    let body = comment["body"].as_str().unwrap_or_default();
+    if !body.trim().is_empty() || tags.is_empty() {
+        indent(text, prefix, body);
+    }
+    for tag in &tags {
+        let _ = writeln!(text, "{prefix}tag {}", tag_text(tag));
     }
 }
 

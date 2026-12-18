@@ -111,6 +111,9 @@ pub fn run_worker(
         .stdout(Stdio::piped())
         .stderr(stderr);
     let mut child = spawn_group(command)?;
+    let pid_file = request.pid_file();
+    // At once, so a worker's first `factory review append` finds it; `ps` comes after.
+    let _ = write_whole(&pid_file, &json!({ "pid": child.id() }).to_string());
     let stdout = child
         .stdout
         .take()
@@ -122,9 +125,7 @@ pub fn run_worker(
         });
     }
     let reading = read_all(stdout);
-    let pid_file = request.pid_file();
-    // Without a start time the pid can't be told from a later process with the same id;
-    // a worker that is gone already needs no record.
+    // Without a start time the pid can't be told from a later process with the same id.
     if let Ok(Some(started)) = PsProcesses.start_time(child.id()) {
         let _ = write_whole(
             &pid_file,

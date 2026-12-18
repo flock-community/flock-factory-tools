@@ -100,7 +100,7 @@
       "type": "object",
       "propertyNames": {
         "not": {
-          "pattern": "^x-(?!(check|max-rounds|parallel|join|questions|warp)$)"
+          "pattern": "^x-(?!(check|max-rounds|parallel|join|questions|review|warp)$)"
         }
       },
       "properties": {
@@ -118,6 +118,9 @@
         },
         "x-questions": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-questions"
+        },
+        "x-review": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-review"
         },
         "prompt": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys"

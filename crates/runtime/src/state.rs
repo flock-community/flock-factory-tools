@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::event::{CheckPurpose, Event, StartMode};
-use crate::seam::Answered;
+use crate::seam::{Answered, Denial};
 
 /// The edge target that ends the run.
 pub const END: &str = "end";
@@ -115,6 +115,12 @@ pub struct StageState {
     pub session: Option<String>,
     /// The answers the session was, or is about to be, resumed with.
     pub answers: Option<Vec<Answered>>,
+    /// The last message of the worker that last exited, cut short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The tool calls denied to the worker that last exited.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denials: Vec<Denial>,
 }
 
 impl StageState {
@@ -135,6 +141,8 @@ static UNTOUCHED: StageState = StageState {
     causes: Vec::new(),
     session: None,
     answers: None,
+    message: None,
+    denials: Vec::new(),
 };
 
 /// Where a stage's current round is.
@@ -281,6 +289,12 @@ pub enum Cause {
         round: u64,
         /// Why.
         reason: String,
+        /// The worker's last message, cut short.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        /// The tool calls it was denied.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        denials: Vec<Denial>,
     },
     /// A check of a stage failed.
     CheckFailed {
@@ -376,7 +390,10 @@ impl RunState {
     /// Apply one event. Needs no factory: every fact that came from the factory is in the event.
     pub fn apply(&mut self, event: &Event) {
         match event {
-            Event::RunCreated { .. } | Event::Interrupted { .. } | Event::Resumed { .. } => {}
+            Event::RunCreated { .. }
+            | Event::Interrupted { .. }
+            | Event::Resumed { .. }
+            | Event::WorkerProgram { .. } => {}
             Event::ChoiceStarted { stage, .. } => self.node_mut(stage).choices += 1,
             Event::RunStarted { base, head } => {
                 self.base = Some(base.clone());
@@ -408,10 +425,14 @@ impl RunState {
                 stage,
                 session,
                 outcome,
+                message,
+                denials,
                 ..
             } => {
                 let node = self.stages.entry(stage.clone()).or_default();
                 node.session = Some(session.clone());
+                node.message = message.clone();
+                node.denials = denials.clone();
                 if *outcome == Outcome::Interrupted {
                     node.phase = Phase::Stopped;
                 } else {

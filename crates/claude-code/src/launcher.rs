@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use runtime::{Denial, LaunchRequest, LaunchResult, Launcher, WorkerRun, WriteRules};
+use runtime::{
+    Denial, LaunchRequest, LaunchResult, Launcher, WorkerProgram, WorkerRun, WriteRules,
+};
 use serde_json::{Map, Value};
 
 use crate::error::Error;
@@ -49,6 +51,7 @@ pub struct ClaudeLauncher {
     limits: Limits,
     timeout: Duration,
     path: Option<OsString>,
+    installed: Option<Installed>,
 }
 
 impl ClaudeLauncher {
@@ -66,6 +69,7 @@ impl ClaudeLauncher {
             limits,
             timeout,
             path: None,
+            installed: None,
         }
     }
 
@@ -77,6 +81,12 @@ impl ClaudeLauncher {
             dirs.extend(std::env::split_paths(&path));
         }
         self.path = std::env::join_paths(dirs).ok();
+        self
+    }
+
+    /// The version `check_version` found, recorded in the run's events once per drive.
+    pub fn with_installed(mut self, installed: Installed) -> ClaudeLauncher {
+        self.installed = Some(installed);
         self
     }
 
@@ -120,7 +130,7 @@ impl ClaudeLauncher {
             "--mcp-config".into(),
             file("mcp.json"),
             "--json-schema".into(),
-            request.purpose.result_schema().to_string(),
+            request.result_schema().to_string(),
             "--output-format".into(),
             "json".into(),
             "--max-turns".into(),
@@ -146,6 +156,14 @@ impl ClaudeLauncher {
 }
 
 impl Launcher for ClaudeLauncher {
+    fn program(&self) -> Option<WorkerProgram> {
+        self.installed.as_ref().map(|installed| WorkerProgram {
+            program: self.program.to_string_lossy().into_owned(),
+            version: installed.version.clone(),
+            checked_against: CLAUDE_CODE_VERSION.to_string(),
+        })
+    }
+
     fn launch(&self, request: &LaunchRequest) -> LaunchResult {
         let program = self.program.to_string_lossy().into_owned();
         let args = match verify_worker(&self.product_repo, &request.worker)
@@ -224,6 +242,16 @@ pub fn read_result(ran: &WorkerRun, command_line: String) -> LaunchResult {
     result.cost_usd = fields.get("total_cost_usd").and_then(Value::as_f64);
     result.turns = fields.get("num_turns").and_then(Value::as_u64);
     result.denials = denials(&fields);
+    // With `--json-schema`, `result` repeats the structured output; only other text says more.
+    result.message = fields
+        .get("result")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .filter(|text| match serde_json::from_str::<Value>(text) {
+            Ok(value) => Some(&value) != result.structured_output.as_ref(),
+            Err(_) => true,
+        })
+        .map(str::to_string);
     if result.is_error {
         result.error = Some(cut(&format!(
             "Claude Code ended with `{subtype}`{}",
@@ -297,10 +325,39 @@ fn read_json(path: &Path) -> Result<Value, Error> {
     serde_json::from_str(&text).map_err(|e| Error::Io(format!("{}: {e}", path.display())))
 }
 
-/// `claude --version` must be [`CLAUDE_CODE_VERSION`]: every flag and every result field was
-/// checked against that version only.
-pub fn check_version(program: &Path) -> Result<(), String> {
+/// The Claude Code that `check_version` accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    /// What `claude --version` printed, e.g. `2.1.353`.
+    pub version: String,
+}
+
+impl Installed {
+    /// One line for stderr when the installed patch is newer than [`CLAUDE_CODE_VERSION`].
+    pub fn warning(&self) -> Option<String> {
+        (self.version != CLAUDE_CODE_VERSION).then(|| {
+            format!(
+                "checked against Claude Code {CLAUDE_CODE_VERSION}, running {}: a newer patch, so going on; install {CLAUDE_CODE_VERSION} if a worker misbehaves",
+                self.version
+            )
+        })
+    }
+}
+
+fn numbers(version: &str) -> Option<[u64; 3]> {
+    let mut parts = version.split('.').map(|part| part.parse::<u64>().ok());
+    let found = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(found)
+}
+
+/// `claude --version` must be [`CLAUDE_CODE_VERSION`]'s major and minor at its patch or a
+/// newer one: every flag and every result field was checked against that version, and a
+/// patch release keeps them.
+pub fn check_version(program: &Path) -> Result<Installed, String> {
     let shown = program.display();
+    let [major, minor, patch] =
+        numbers(CLAUDE_CODE_VERSION).expect("CLAUDE_CODE_VERSION is major.minor.patch");
+    let needed = format!("{CLAUDE_CODE_VERSION} or a newer {major}.{minor} patch");
     let output = Command::new(program)
         .arg("--version")
         .env_remove("CLAUDECODE")
@@ -313,17 +370,21 @@ pub fn check_version(program: &Path) -> Result<(), String> {
             _ => format!("cannot run `{shown} --version`: {error}"),
         })?;
     let text = String::from_utf8_lossy(&output.stdout);
-    let found = text.split_whitespace().next().unwrap_or_default();
-    if output.status.success() && found == CLAUDE_CODE_VERSION {
-        Ok(())
-    } else if found.is_empty() {
-        Err(format!(
-            "`{shown} --version` printed no version; Claude Code {CLAUDE_CODE_VERSION} is required"
-        ))
-    } else {
-        Err(format!(
-            "Claude Code {found} is installed; these tools are checked against {CLAUDE_CODE_VERSION} only, install exactly that version"
-        ))
+    let line = text.lines().next().unwrap_or_default().trim();
+    let found = line.split_whitespace().next().unwrap_or_default();
+    match numbers(found).filter(|_| output.status.success()) {
+        Some([a, b, c]) if a == major && b == minor && c >= patch => Ok(Installed {
+            version: found.to_string(),
+        }),
+        Some(_) => Err(format!(
+            "Claude Code {found} is installed; these tools need {needed}"
+        )),
+        None if line.is_empty() => Err(format!(
+            "`{shown} --version` printed no version; these tools need Claude Code {needed}"
+        )),
+        None => Err(format!(
+            "`{shown} --version` printed `{line}`, not a version; these tools need Claude Code {needed}"
+        )),
     }
 }
 

@@ -30,6 +30,27 @@ fn strings(value: &Value) -> Vec<String> {
 }
 
 #[test]
+fn the_runtime_denies_git_that_always_changes_something_and_not_what_also_reads() {
+    for kept in [
+        "Bash(git commit:*)",
+        "Bash(git push:*)",
+        "Bash(git checkout:*)",
+        "Bash(git reset:*)",
+    ] {
+        assert!(RUNTIME_DENY.contains(&kept), "{kept}");
+    }
+    // `git branch --show-current` and the like must stay possible.
+    for gone in [
+        "Bash(git branch:*)",
+        "Bash(git tag:*)",
+        "Bash(git remote:*)",
+        "Bash(git config:*)",
+    ] {
+        assert!(!RUNTIME_DENY.contains(&gone), "{gone}");
+    }
+}
+
+#[test]
 fn every_fixture_worker_gets_the_guard_and_the_runtime_rules() {
     let sources = fixture_with_sources();
     let factory = load(&sources.factory);
@@ -225,7 +246,7 @@ fn allow_rules_add_up_and_every_deny_stays() {
 }
 
 #[test]
-fn the_prompt_lists_the_workers_skills_and_how_it_ends() {
+fn the_prompt_lists_the_workers_skills_and_that_it_never_commits() {
     let sources = fixture_with_sources();
     let repo = temp("repo");
     sync(&load(&sources.factory), &repo, &options(sources.repos)).unwrap();
@@ -236,12 +257,12 @@ fn the_prompt_lists_the_workers_skills_and_how_it_ends() {
          - `domain-modeling`: engineering/domain-modeling, first\n\
          - `grill-with-docs`: engineering/grill-with-docs, first\n\
          - `ticket-with-examples`: Structure of a flock-factory ticket. Use when writing or revising a Jira ticket for the factory.\n\
-         - `to-tickets`: engineering/to-tickets, first\n\n## How you end\n"
+         - `to-tickets`: engineering/to-tickets, first\n\n\
+         Never commit, push or open a pull request: the runtime commits your work after you stop.\n"
     ));
-    assert!(prompt.contains("`status: done`"));
-    assert!(prompt.contains("`status: questions`"));
-    assert!(prompt.contains("Never commit"));
-    assert!(prompt.ends_with(".\n"));
+    // How a stage ends is in its input, which knows the stage.
+    assert!(!prompt.contains("How you end"));
+    assert!(!prompt.contains("status:"));
     let foreman = read(&repo, ".factory/workers/foreman/prompt.md");
     assert!(!foreman.contains("## Your skills"));
     // Shared skills are in .claude/skills/ for everyone and listed in no prompt.

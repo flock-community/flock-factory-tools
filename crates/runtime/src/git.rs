@@ -202,6 +202,22 @@ impl Workspace for GitWorkspace {
         self.git(&["checkout", "--quiet", "--force", "-B", &self.branch, head])?;
         self.restore()
     }
+
+    fn finish(&self, delete_branch: bool) -> SeamResult<()> {
+        if self.worktree.exists() {
+            // From the main checkout: git can't remove the worktree it runs in.
+            let repo = product_repo(&self.worktree)?;
+            let path = self
+                .worktree
+                .to_str()
+                .ok_or("the worktree path is not UTF-8")?;
+            git(&repo, &["worktree", "remove", "--force", path])?;
+            if delete_branch {
+                git(&repo, &["branch", "--quiet", "-D", &self.branch])?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The run's ORF log, under `refs/orf/<run-id>` in the product repository.

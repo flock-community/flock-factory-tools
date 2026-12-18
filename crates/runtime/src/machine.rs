@@ -9,7 +9,7 @@ use profile::{Check, Edges, Factory, Stage, Target, When};
 
 use crate::event::{CheckPurpose, CheckResult, Event, StartMode};
 use crate::input::{answers_input, choice_input, render_causes, stage_input};
-use crate::seam::{LaunchResult, Publication, Resume};
+use crate::seam::{LaunchResult, Publication, Resume, WorkerProgram};
 use crate::state::{AnswerSource, Cause, END, Item, ItemKind, Outcome, Phase, RunState, Status};
 
 /// DESIGN §3 rule 5: the foreman is asked three times at most.
@@ -20,6 +20,10 @@ pub const ESCALATION_ANSWERS: [&str; 3] = ["continue", "rework", "stop"];
 
 /// SIGTERM: interrupted, not failed.
 const INTERRUPTED: i32 = 143;
+
+/// DESIGN §3: a failed worker's last message goes to the next start, cut at this many
+/// characters.
+pub const MESSAGE_CHARS: usize = 2000;
 
 /// The effect the run needs next.
 #[derive(Debug, Clone, PartialEq)]
@@ -162,6 +166,8 @@ pub enum Fact {
     Published(Publication),
     /// `resume`: the worktree is back at the last commit.
     Resumed,
+    /// A drive or resume took the run, with workers run by this program.
+    Driving(WorkerProgram),
     /// Answer to [`Decision::Settle`].
     Settled,
 }
@@ -182,6 +188,18 @@ pub struct Exit {
     pub stage: String,
     /// The launcher's result.
     pub result: LaunchResult,
+    /// For a stage with `x-review`: what its worker left in the review log. `None` counts as
+    /// nothing left.
+    pub review: Option<ReviewLeft>,
+}
+
+/// What a worker left in the run's review log (DESIGN §3 rule 9).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReviewLeft {
+    /// The verdicts of the `review` events it appended during this start, in log order.
+    pub verdicts: Vec<String>,
+    /// The ids of the open thread roots with `blocking: true` it authored.
+    pub blocking: Vec<String>,
 }
 
 /// Why the machine refuses a fact.
@@ -605,6 +623,72 @@ fn classify(stage: &Stage, result: &LaunchResult) -> Outcome {
     }
 }
 
+/// DESIGN §3 rule 9: why the worker of an `x-review` stage that ended `done` has failed, if it
+/// has. The reason is read in the stage's next start, a new round (rule 3), so its command
+/// carries that round's review id.
+pub fn review_missing(stage: &Stage, next_round: u64, left: Option<&ReviewLeft>) -> Option<String> {
+    let (round, launch) = (next_round, 1);
+    let worker = &stage.worker;
+    let left = left.cloned().unwrap_or_default();
+    match left.verdicts.last().map(String::as_str) {
+        None => Some(format!(
+            "`{}` has `x-review`, and its worker `{worker}` ended without recording a review: \
+             the review log holds no `review` event from `{worker}` in this start. Before you \
+             end, record your verdict (APPROVE, REJECT or COMMENT) with this one command:\n\n\
+             {}",
+            stage.name,
+            review_command(worker, round, launch, "APPROVE")
+        )),
+        Some("REJECT") if left.blocking.is_empty() => Some(format!(
+            "`{}` has `x-review`, and its worker `{worker}` recorded `REJECT` with no open \
+             blocking thread of its own: a `REJECT` needs at least one open thread with \
+             `blocking: true` by `{worker}`, so the next round finds what must change. Append \
+             one for each thing that must change, then the verdict:\n\n\
+             factory review append '{{\"type\":\"comment\",\"comment\":{{\"id\":\"{}-1\",\"kind\":\"issue\",\"blocking\":true,\"body\":\"What must change, and where.\"}}}}'\n\
+             {}",
+            stage.name,
+            review_id(worker, round, launch),
+            review_command(worker, round, launch, "REJECT")
+        )),
+        Some(_) => None,
+    }
+}
+
+/// The id a worker is shown for its review: one per launch, since ORF refuses a second
+/// review with the same id.
+fn review_id(worker: &str, round: u64, launch: u64) -> String {
+    if launch <= 1 {
+        format!("{worker}-r{round}")
+    } else {
+        format!("{worker}-r{round}.{launch}")
+    }
+}
+
+/// The command that records a review, in the single quotes a shell call needs.
+pub fn review_command(worker: &str, round: u64, launch: u64, verdict: &str) -> String {
+    format!(
+        "factory review append '{{\"type\":\"review\",\"review\":{{\"id\":\"{}\",\"verdict\":\"{verdict}\"}}}}'",
+        review_id(worker, round, launch)
+    )
+}
+
+/// The worker's last message for the record: what the harness reported, else its summary.
+fn last_message(result: &LaunchResult) -> Option<String> {
+    let text = result.message.clone().or_else(|| {
+        let output = result.structured_output.as_ref()?;
+        output.get("summary")?.as_str().map(str::to_string)
+    })?;
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut cut: String = text.chars().take(MESSAGE_CHARS).collect();
+    if cut.len() < text.len() {
+        cut.push('…');
+    }
+    Some(cut)
+}
+
 /// The foreman's answer: an eligible target, or why not, with what it said.
 fn verdict(eligible: &[String], result: &LaunchResult) -> Result<String, (Option<String>, String)> {
     let refuse = |reason: String| match &result.error {
@@ -738,6 +822,12 @@ impl Turn<'_> {
             (Fact::Published(publication), Next::Publish) => {
                 self.emit(Event::Published { publication });
             }
+            (Fact::Driving(_), _) if self.state.status.finished() => {}
+            (Fact::Driving(program), _) => self.emit(Event::WorkerProgram {
+                program: program.program,
+                version: program.version,
+                checked_against: program.checked_against,
+            }),
             (Fact::Resumed, _) if self.state.status.finished() => {}
             (Fact::Resumed, _) => {
                 // Without a commit their work is gone from the worktree, also when the worker
@@ -777,11 +867,13 @@ impl Turn<'_> {
         loop {
             match self.next() {
                 Next::Fail(stage, reason) => {
-                    let round = self.state.stage(&stage).round;
+                    let node = self.state.stage(&stage);
                     let cause = Cause::WorkerFailed {
                         stage: stage.clone(),
-                        round,
+                        round: node.round,
                         reason,
+                        message: node.message.clone(),
+                        denials: node.denials.clone(),
                     };
                     // DESIGN §3 rule 3: `onFail` is about the work, not about a crash.
                     let to = stage.clone();
@@ -822,14 +914,22 @@ impl Turn<'_> {
             let Some(stage) = self.factory.blueprint.stage(&exit.stage) else {
                 continue;
             };
-            let outcome = if stopped {
+            let node = self.state.stage(&exit.stage);
+            let (round, launch) = (node.round, node.launches);
+            let mut outcome = if stopped {
                 Outcome::Interrupted
             } else {
                 classify(stage, &exit.result)
             };
+            // Before the stage's checks, which judge the review it should have left.
+            if stage.review
+                && matches!(outcome, Outcome::Done { .. })
+                && let Some(reason) = review_missing(stage, round + 1, exit.review.as_ref())
+            {
+                outcome = Outcome::Failed { reason };
+            }
             interrupted |= outcome == Outcome::Interrupted;
-            let node = self.state.stage(&exit.stage);
-            let (round, launch) = (node.round, node.launches);
+            let message = last_message(&exit.result);
             let session = exit
                 .result
                 .session_id
@@ -847,6 +947,7 @@ impl Turn<'_> {
                 turns: exit.result.turns,
                 command_line: exit.result.command_line,
                 denials: exit.result.denials,
+                message,
                 outcome,
             });
         }
@@ -894,17 +995,16 @@ impl Turn<'_> {
         for stage in ended {
             let node = self.state.stage(&stage);
             let round = node.round;
-            let mut causes = vec![Cause::WorkerFailed {
+            let failed = |reason: &str| Cause::WorkerFailed {
                 stage: stage.clone(),
                 round,
-                reason: reason.clone(),
-            }];
+                reason: reason.to_string(),
+                message: node.message.clone(),
+                denials: node.denials.clone(),
+            };
+            let mut causes = vec![failed(&reason)];
             if let Phase::Ended(Outcome::Failed { reason }) = &node.phase {
-                causes.push(Cause::WorkerFailed {
-                    stage: stage.clone(),
-                    round,
-                    reason: reason.clone(),
-                });
+                causes.push(failed(reason));
             }
             self.fail(&stage, stage.clone(), causes);
         }

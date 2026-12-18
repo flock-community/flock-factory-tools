@@ -4,6 +4,7 @@ use profile::Check;
 use serde_json::{Value, json};
 
 use crate::error::Error;
+use crate::machine::ReviewLeft;
 use crate::seam::Review;
 
 /// How a check is named in events and in a worker's input.
@@ -65,6 +66,55 @@ pub(crate) fn judge(check: &Check, view: &Value) -> (bool, String) {
             (failures.is_empty(), lines.join("\n"))
         }
         Check::Run { .. } => (false, "not a review check".to_string()),
+    }
+}
+
+/// What `worker` left in the log after its first `mark` lines (DESIGN §3 rule 9): the verdicts
+/// it appended since, and the open blocking thread roots it authored at any time.
+pub(crate) fn left_by(log: &str, mark: usize, worker: &str) -> ReviewLeft {
+    let since: String = log
+        .lines()
+        .skip(mark)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let (events, _) = orf::parse_log(&since);
+    let verdicts = events
+        .iter()
+        .filter(|event| event["type"] == "review" && event["actor"]["name"] == worker)
+        .filter_map(|event| event["review"]["verdict"].as_str().map(str::to_string))
+        .collect();
+    let blocking = match view(log) {
+        Ok(view) => comments(&view)
+            .filter(|c| c["reply_to"].is_null() && c["blocking"] == true)
+            .filter(|c| matches!(c["status"].as_str(), None | Some("open")))
+            .filter(|c| c["author"]["name"] == worker)
+            .filter_map(|c| c["id"].as_str().map(str::to_string))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    ReviewLeft { verdicts, blocking }
+}
+
+/// A review without a `head` gets the log's current `diff.head` (DESIGN §3 rule 9): the worker
+/// can't know the commit the runtime will make of its work, and ORF requires one.
+pub fn fill_head(event: &mut Value, log: &str) {
+    if event["type"] != "review" {
+        return;
+    }
+    let Some(review) = event.get_mut("review").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if review.get("head").is_some_and(|head| !head.is_null()) {
+        return;
+    }
+    let head = log
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|e| e["type"] == "diff")
+        .find_map(|e| e["diff"]["head"].as_str().map(str::to_string));
+    if let Some(head) = head {
+        review.insert("head".into(), json!(head));
     }
 }
 

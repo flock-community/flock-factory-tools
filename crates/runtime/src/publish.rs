@@ -1,5 +1,5 @@
-//! The end of a run (DESIGN §3 rule 10): the pull request's text, and a publisher that pushes
-//! the branch and the review and opens the pull request with `gh`.
+//! The end of a run (DESIGN §3 rule 11): its result, which is also the pull request's text, and
+//! a publisher that pushes the branch and the review and opens the pull request with `gh`.
 
 use std::fmt::Write as _;
 use std::io;
@@ -19,10 +19,10 @@ const TITLE_CHARS: usize = 100;
 /// Notes longer than this are cut in the pull request; the events keep them whole.
 const NOTES_CHARS: usize = 200;
 
-/// The pull request's title and body. The title is the ticket key, when there is one, and the
-/// first line of the run's input; the body holds the ticket key, the run id, each stage's last
-/// summary, every check that ran with its result, every answer with where it came from, and a
-/// summary of the review.
+/// The pull request's title and the run's result, `result.md`, which is the pull request's body.
+/// The title is the ticket key, when there is one, and the first line of the run's input; the
+/// body holds the ticket key, the run id, each stage's last summary in full, every check that ran
+/// with its result, every answer with where it came from, and a summary of the review.
 pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (String, String) {
     let first = state
         .input
@@ -48,13 +48,17 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
     if state.summaries.is_empty() {
         body.push_str("None.\n");
     }
-    for summary in &state.summaries {
+    // Whole: a ticket run's tickets exist nowhere else.
+    for (index, summary) in state.summaries.iter().enumerate() {
+        if index > 0 {
+            body.push('\n');
+        }
         let _ = writeln!(
             body,
-            "- `{}`, round {}: {}",
+            "### `{}`, round {}\n\n{}",
             summary.stage,
             summary.round,
-            summary.summary.trim().replace('\n', " ")
+            summary.summary.trim()
         );
     }
 
@@ -282,6 +286,7 @@ impl Publisher for GitPublisher {
         Ok(match self.pull_request(request) {
             Ok(url) => Publication {
                 pushed: true,
+                result: None,
                 note: format!(
                     "pushed {} and its review; pull request {url}",
                     request.branch
@@ -291,6 +296,7 @@ impl Publisher for GitPublisher {
             Err(error) => Publication {
                 pushed: true,
                 pull_request: None,
+                result: None,
                 note: format!(
                     "pushed {} and its review; open the pull request by hand: {error}",
                     request.branch

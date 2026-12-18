@@ -9,7 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{FakeProcesses, OWN_PID, World, done, exit, questions};
-use runtime::{AnswerSource, ItemKind, Phase, Progress, Status, find_worker, review_input, sign};
+use runtime::{
+    AnswerSource, ItemKind, Phase, Progress, Status, find_worker, find_worker_patiently,
+    review_input, sign,
+};
 use serde_json::{Value, json};
 
 // ---- the quiet point
@@ -283,6 +286,22 @@ fn a_worker_is_found_up_the_process_tree_and_nothing_else_is() {
         foreman.child(30, "foreman", 2);
         foreman.child(OWN_PID, "boot", 30);
         seen.push(find_worker(&repo, &foreman).unwrap());
+        // The launcher's first record, before `ps` gave the start time.
+        fs::write(request.pid_file(), r#"{"pid":40}"#).unwrap();
+        seen.push(find_worker(&repo, &inside).unwrap());
+        // No record yet: the patient look waits for it, the plain one doesn't.
+        fs::remove_file(request.pid_file()).unwrap();
+        seen.push(find_worker(&repo, &inside).unwrap());
+        let pid_file = request.pid_file();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            fs::write(pid_file, r#"{"pid":40,"started":"worker"}"#).unwrap();
+        });
+        seen.push(find_worker_patiently(&repo, &inside).unwrap());
+        writer.join().unwrap();
+        let since = std::time::Instant::now();
+        seen.push(find_worker_patiently(&repo, &outside).unwrap());
+        assert!(since.elapsed() < std::time::Duration::from_secs(1));
         done("tickets written")
     });
 
@@ -296,6 +315,10 @@ fn a_worker_is_found_up_the_process_tree_and_nothing_else_is() {
     assert_eq!(found[1], None);
     assert_eq!(found[2], None);
     assert_eq!(found[3], None);
+    assert_eq!(found[4].as_ref(), Some(worker));
+    assert_eq!(found[5], None);
+    assert_eq!(found[6].as_ref(), Some(worker));
+    assert_eq!(found[7], None);
 }
 
 #[test]
@@ -365,11 +388,11 @@ fn every_stage_start_gets_the_review_so_far() {
 
     let prepare = &w.launcher.stage("prepare")[0].input;
     assert!(
-        prepare.ends_with("## Review so far\n\nNothing in the review yet: no tags on the diff and no open threads.\n"),
+        prepare.contains("## Review so far\n\nNothing in the review yet: no tags on the diff and no open threads.\n\n## How you end\n"),
         "{prepare}"
     );
     let qa = &w.launcher.stage("qa-run")[0].input;
-    assert!(qa.contains("- `risk` by risk@1.0.0: 0.8\n"), "{qa}");
+    assert!(qa.contains("- `risk` 0.8 by risk@1.0.0\n"), "{qa}");
     assert!(qa.contains("Open threads: 0"), "{qa}");
 
     // The blocking thread sent the run back to build: its input has the thread with its reply,
@@ -447,7 +470,7 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
     assert_eq!(request.title, "PRICE-7: Add a price endpoint for a store.");
     assert_eq!(request.base, "c0");
     assert_eq!(request.head, w.workspace.current());
-    assert_eq!(request.body_file, w.store.dir().join("pull-request.md"));
+    assert_eq!(request.body_file, w.store.dir().join("result.md"));
     assert_eq!(
         fs::read_to_string(&request.body_file).unwrap(),
         request.body
@@ -456,8 +479,8 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
     for part in [
         "Ticket: PRICE-7\nRun: run-1\n",
         "## Stages\n\n",
-        "- `build`, round 2: build done\n",
-        "- `review-full`, round 1: approved with a nit\n",
+        "### `build`, round 2\n\nbuild done\n",
+        "### `review-full`, round 1\n\napproved with a nit\n",
         "## Checks\n\n- `verify-build`, round 1: `run: ./gradlew check` failed\n- `verify-build`, round 2: `run: ./gradlew check` passed\n",
         "- `verify-findings`, round 1: `orf: no-open-blocking` passed\n",
     ] {
@@ -480,6 +503,38 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
     let event = &w.of("published")[0];
     assert_eq!(event["pushed"], true);
     assert_eq!(event["pull_request"], "https://example.com/pr/1");
+    // The result is named in the event, and the done run's worktree is gone; the branch has
+    // the work, so it stays.
+    assert_eq!(event["result"], json!(request.body_file));
+    assert_eq!(w.workspace.finished(), [false]);
+}
+
+#[test]
+fn the_result_has_every_summary_in_full_and_an_empty_branch_is_removed() {
+    let w = World::new("result-in-full");
+    // The ticket worker changes nothing.
+    w.workspace.freeze();
+    w.launcher.choose("ticket");
+    let tickets = "Wrote two tickets:\n\nT-1: Show the price in euros.\nT-2: Round to cents.";
+    w.launcher.then("ticket", move |_| done(tickets));
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.answer_gate("approve", "approved", None);
+    assert_eq!(w.drive(), Progress::Done);
+
+    let result = fs::read_to_string(w.store.dir().join("result.md")).unwrap();
+    assert!(
+        result.contains(&format!(
+            "## Stages\n\n### `ticket`, round 1\n\n{tickets}\n"
+        )),
+        "{result}"
+    );
+    assert_eq!(w.workspace.finished(), [true], "the empty branch goes too");
+    let event = &w.of("published")[0];
+    assert_eq!(
+        event["result"],
+        json!(w.store.dir().join("result.md")),
+        "{event}"
+    );
 }
 
 #[test]
@@ -598,4 +653,53 @@ fn an_event_written_before_denials_existed_still_reads() {
         record.event,
         runtime::Event::WorkerExited { ref denials, .. } if denials.is_empty()
     ));
+}
+
+// ---- tags and a review's head
+
+#[test]
+fn tags_show_their_value_who_set_them_and_why_also_on_a_tag_only_comment() {
+    let log = [
+        json!({ "eid": "d", "type": "diff", "at": "2026-12-18T10:00:00Z", "actor": { "name": "factory", "type": "agent" },
+                "diff": { "base": "a", "head": "b" } }),
+        json!({ "eid": "t", "type": "tag", "at": "2026-12-18T10:00:01Z", "actor": { "name": "risk", "type": "agent" },
+                "target": "diff", "tag": { "id": "risk", "by": "risk@1.0.0", "value": 0.7, "reason": "Touches pricing." } }),
+        json!({ "eid": "c", "type": "comment", "at": "2026-12-18T10:00:02Z", "actor": { "name": "reviewer", "type": "agent" },
+                "comment": { "id": "c-1", "body": "", "path": "src/Price.kt",
+                             "tags": [{ "id": "attention", "by": "reviewer@1.0.0", "value": 0.9, "reason": "Currency assumed." }] } }),
+    ]
+    .iter()
+    .map(|e| format!("{e}\n"))
+    .collect::<String>();
+    let text = review_input(&log);
+    assert!(
+        text.contains("- `risk` 0.7 by risk@1.0.0: Touches pricing.\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "- `c-1`, blocking not stated, at src/Price.kt, by reviewer:\n  tag `attention` 0.9 by reviewer@1.0.0: Currency assumed.\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("(no text)"), "{text}");
+}
+
+#[test]
+fn a_review_without_a_head_gets_the_diffs() {
+    let log = format!(
+        "{}\n{}\n",
+        json!({ "eid": "d1", "type": "diff", "diff": { "base": "a", "head": "a" } }),
+        json!({ "eid": "d2", "type": "diff", "diff": { "base": "a", "head": "b" } })
+    );
+    let mut review = json!({ "type": "review", "review": { "id": "r", "verdict": "APPROVE" } });
+    runtime::fill_head(&mut review, &log);
+    assert_eq!(review["review"]["head"], "b");
+    let mut given =
+        json!({ "type": "review", "review": { "id": "r", "head": "a", "verdict": "APPROVE" } });
+    runtime::fill_head(&mut given, &log);
+    assert_eq!(given["review"]["head"], "a", "a head the worker gave stays");
+    let mut comment = json!({ "type": "comment", "comment": { "id": "c", "body": "x" } });
+    runtime::fill_head(&mut comment, &log);
+    assert!(comment["comment"].get("head").is_none());
 }

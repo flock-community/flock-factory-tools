@@ -596,8 +596,24 @@ fn deliver_runs_to_the_merge_gate_and_ends_with_one_commit_per_quiet_point() {
         env.git(&["log", "-1", "--format=%an", &branch]).trim(),
         "Product Owner"
     );
+    // A done run's worktree is gone; its branch holds the work.
     let worktree = env.run_dir(&run).join("worktree");
-    assert_eq!(env.git_in(&worktree, &["status", "--porcelain"]), "");
+    assert!(!worktree.exists());
+    assert!(
+        !env.git(&["worktree", "list"]).contains(&run),
+        "{}",
+        env.git(&["worktree", "list"])
+    );
+    // Driving it again says so, before it looks for a sync or the worktree.
+    for command in ["drive", "resume"] {
+        let again = env.run(&["run", command, &run]);
+        assert_eq!(again.code, 0, "{}", again.stderr);
+        assert_eq!(again.stdout, "");
+        assert_eq!(
+            again.stderr,
+            format!("factory run {command}: run {run} is already done; nothing to drive\n")
+        );
+    }
 
     // The check really ran; its failure sent the run back to build with the output.
     let failed = env.of(&run, "stage-failed");
@@ -668,6 +684,9 @@ fn deliver_runs_to_the_merge_gate_and_ends_with_one_commit_per_quiet_point() {
         note.contains("no `origin` remote") && note.contains(&branch),
         "{note}"
     );
+    let result = env.run_dir(&run).join("result.md");
+    assert_eq!(published["result"], json!(result));
+    assert!(result.is_file());
     assert!(env.gh_calls().is_empty());
 }
 
@@ -926,8 +945,10 @@ fn resume_takes_over_a_stale_lock_and_ends_the_worker_left_behind() {
     let run = env.start(&[]);
     let driver = env.spawn("drive", &run, &[]);
     let pid_file = env.run_dir(&run).join("workers/ticket-1/pid");
+    // The record with the start time: a worker is only ended on that one's word.
     let worker = wait_for("the worker's pid file", || {
         let held: Value = serde_json::from_str(&fs::read_to_string(&pid_file).ok()?).ok()?;
+        held["started"].as_str()?;
         held["pid"].as_u64()
     }) as u32;
     let worktree = env.run_dir(&run).join("worktree");
@@ -1050,6 +1071,9 @@ fn answer_refuses_unknown_ids_answers_not_allowed_and_a_second_answer() {
 fn a_run_is_named_unless_exactly_one_is_unfinished() {
     let env = Env::new("which-run");
     let none = env.run(&["run", "status"]);
+    assert_eq!(none.code, 2);
+    assert!(none.stderr.contains("no run yet"), "{}", none.stderr);
+    let none = env.run(&["run", "questions"]);
     assert_eq!(none.code, 2);
     assert!(none.stderr.contains("no unfinished run"), "{}", none.stderr);
     let drive = env.drive("drive", "", &[]);
@@ -1228,6 +1252,44 @@ fn review_append_writes_as_the_worker_in_every_form() {
 }
 
 #[test]
+fn review_append_gives_a_review_the_diffs_head_and_status_shows_tags() {
+    let env = Env::new("review-head");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [{ "orf": [
+            { "type": "review", "review": { "id": "r-1", "verdict": "COMMENT",
+                                            "author": { "name": "someone else" } } },
+            { "type": "comment", "comment": { "id": "c-tags", "body": "",
+              "tags": [{ "id": "attention", "value": 0.9, "reason": "Currency assumed." }] } },
+        ] }],
+    }));
+    let run = env.start(&[]);
+    let driver = env.spawn("drive", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+
+    let appended = env.calls("orf:ticket");
+    for result in &appended {
+        assert_eq!(result["code"], 0, "{result}");
+    }
+    let log = env.review(&run);
+    let head = log.iter().rfind(|e| e["type"] == "diff").unwrap()["diff"]["head"].clone();
+    let review = log.iter().find(|e| e["type"] == "review").unwrap();
+    assert_eq!(review["review"]["head"], head);
+    assert_eq!(review["actor"]["name"], "ticket-writer");
+    assert!(review["review"].get("author").is_none());
+
+    let status = env.ok(&["run", "status", &run]);
+    assert!(
+        status.contains(
+            "  c-tags (): \n    tag `attention` 0.9 by ticket-writer@1.0.0: Currency assumed.\n"
+        ),
+        "{status}"
+    );
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    assert_eq!(driver.wait().code, 0);
+}
+
+#[test]
 fn a_worker_closes_only_its_own_blocking_threads_and_parallel_workers_are_themselves() {
     let env = Env::new("review-close");
     let blocking = json!({ "type": "comment", "comment": { "id": "c-qa", "kind": "issue", "blocking": true, "body": "No test for a negative price." } });
@@ -1376,8 +1438,10 @@ fn ctrl_c_ends_the_workers_and_resume_finishes_the_run() {
     let run = env.start(&[]);
     let driver = env.spawn("drive", &run, &[]);
     let pid_file = env.run_dir(&run).join("workers/ticket-1/pid");
+    // The record with the start time: a worker is only ended on that one's word.
     let worker = wait_for("the worker's pid file", || {
         let held: Value = serde_json::from_str(&fs::read_to_string(&pid_file).ok()?).ok()?;
+        held["started"].as_str()?;
         held["pid"].as_u64()
     }) as u32;
     let child = wait_for("the worker's own child", || read_pid(&grandchild));
@@ -1454,7 +1518,7 @@ fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() 
         .iter()
         .map(|a| a.as_str().unwrap())
         .collect();
-    let body_file = env.run_dir(&run).join("pull-request.md");
+    let body_file = env.run_dir(&run).join("result.md");
     assert_eq!(
         args,
         [
@@ -1472,8 +1536,8 @@ fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() 
     for part in [
         "Ticket: PRICE-7\n",
         &format!("Run: {run}\n"),
-        "- `build`, round 1: build done\n",
-        "- `merge`, round 1: merge done\n",
+        "### `build`, round 1\n\nbuild done\n",
+        "### `merge`, round 1\n\nmerge done\n",
         "- `verify-build`, round 1: `run: grep -qx ok status.txt",
         "` passed\n",
         "- `verify-findings`, round 1: `orf: no-open-blocking` passed\n",
@@ -1492,6 +1556,14 @@ fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() 
         "{}",
         drove.stdout
     );
+    assert!(
+        drove
+            .stdout
+            .contains(&format!("; result: {}", body_file.display())),
+        "{}",
+        drove.stdout
+    );
+    assert_eq!(fs::read_to_string(&body_file).unwrap(), body);
 }
 
 #[test]
@@ -1542,4 +1614,24 @@ fn a_run_that_only_wrote_tickets_pushes_nothing() {
     );
     assert_eq!(env.git_in(&origin, &["for-each-ref"]), "");
     assert!(env.gh_calls().is_empty());
+    // Nothing to keep: the worktree and the empty branch are gone, the result stays.
+    assert!(!env.run_dir(&run).join("worktree").exists());
+    assert_eq!(
+        env.git(&["branch", "--list", &format!("factory/{run}")]),
+        ""
+    );
+    let result = env.run_dir(&run).join("result.md");
+    assert_eq!(published["result"], json!(result));
+    assert!(
+        fs::read_to_string(&result)
+            .unwrap()
+            .contains("### `ticket`, round 1\n\n"),
+        "the tickets are in the result"
+    );
+    // With no unfinished run, status shows the last one, without its worktree.
+    let status = env.ok(&["run", "status"]);
+    assert!(
+        status.starts_with(&format!("run {run}: done\n")),
+        "{status}"
+    );
 }

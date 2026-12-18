@@ -1242,6 +1242,33 @@ fn x_questions_defaults_to_false_and_may_be_set_anywhere() {
 }
 
 #[test]
+fn x_review_is_a_boolean() {
+    schema_rejects(
+        "review-text",
+        "      worker: reviewer\n      prompt: { file: stages/review-full.md }\n",
+        "      worker: reviewer\n      prompt: { file: stages/review-full.md }\n      x-review: \"yes\"\n",
+        "/blueprint/stages/review-full/x-review",
+        156,
+    );
+}
+
+#[test]
+fn x_review_defaults_to_false() {
+    let dir = fixture("review");
+    edit(
+        &dir,
+        "factory.yaml",
+        "      worker: reviewer\n      prompt: { file: stages/review-full.md }\n",
+        "      worker: reviewer\n      prompt: { file: stages/review-full.md }\n      x-review: true\n",
+    );
+    let factory = clean(&dir);
+    let reviews = |name: &str| factory.blueprint.stage(name).unwrap().review;
+    assert!(reviews("review-full"));
+    assert!(!reviews("review-light"));
+    assert!(!reviews("build"));
+}
+
+#[test]
 fn a_gate_answer_is_not_a_check() {
     schema_rejects(
         "answer-in-checks",

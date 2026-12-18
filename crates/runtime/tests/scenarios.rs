@@ -1368,3 +1368,273 @@ fn status_reports_the_state_the_history_and_what_waits() {
     assert_eq!(report.history.len(), w.types().len());
     assert!(report.failed_checks.is_empty());
 }
+
+// ---- x-review: a review stage must leave its verdict in the log
+
+/// The fixture with `x-review: true` on `stage`.
+fn reviewing(name: &str, stage: &str) -> World {
+    let mut factory = fixture();
+    let found = factory
+        .blueprint
+        .stages
+        .iter_mut()
+        .find(|s| s.name == stage)
+        .expect("the stage is in the fixture");
+    found.review = true;
+    World::with(name, factory, None)
+}
+
+fn verdict(review: &common::FakeReview, worker: &str, id: &str, verdict: &str) {
+    review.write(
+        worker,
+        json!({ "type": "review", "review": { "id": id, "head": "c1", "verdict": verdict } }),
+    );
+}
+
+#[test]
+fn a_review_stage_whose_worker_left_a_review_goes_on() {
+    let w = reviewing("review-left", "review-full");
+    w.deliver(0.8);
+    let review = w.review.clone();
+    w.launcher.then("review-full", move |_| {
+        verdict(&review, "reviewer", "reviewer-r1", "APPROVE");
+        done("approved")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+    assert_eq!(w.round("review-full"), 1);
+    assert!(w.of("stage-failed").is_empty());
+    // Its input said how to record the review, and offered no questions.
+    let input = &w.launcher.stage("review-full")[0].input;
+    assert!(
+        input.contains(r#"factory review append '{"type":"review","review":{"id":"reviewer-r1","verdict":"APPROVE"}}'"#),
+        "{input}"
+    );
+    assert!(!input.contains("status: questions"), "{input}");
+}
+
+#[test]
+fn a_review_stage_without_a_review_starts_again_with_what_is_missing() {
+    let w = reviewing("review-missing", "review-full");
+    w.deliver(0.8);
+    // A review by another worker, or one from before this start, does not count.
+    let review = w.review.clone();
+    w.launcher.then("risk", move |_| {
+        review.risk(0.8);
+        verdict(&review, "risk", "risk-r1", "APPROVE");
+        done("risk tagged")
+    });
+    w.launcher
+        .then("review-full", |_| done("Looks good to me, approved."));
+    let review = w.review.clone();
+    w.launcher.then("review-full", move |_| {
+        verdict(&review, "reviewer", "reviewer-r2", "APPROVE");
+        done("approved")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+    let starts = w.launcher.stage("review-full");
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[1].round, 2, "a failed worker counts as a round");
+    let exited = &w
+        .of("worker-exited")
+        .into_iter()
+        .find(|e| e["stage"] == "review-full")
+        .unwrap();
+    let reason = exited["outcome"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("`review-full` has `x-review`")
+            && reason.contains("no `review` event from `reviewer`"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains(r#"factory review append '{"type":"review","review":{"id":"reviewer-r2","verdict":"APPROVE"}}'"#),
+        "{reason}"
+    );
+    // The next start has the reason and what the worker said.
+    assert!(starts[1].input.contains(reason), "{}", starts[1].input);
+    assert!(
+        starts[1].input.contains("> Looks good to me, approved."),
+        "{}",
+        starts[1].input
+    );
+}
+
+#[test]
+fn a_reject_without_a_blocking_thread_fails_before_the_checks() {
+    let w = reviewing("reject-unblocked", "verify-findings");
+    w.deliver(0.8);
+    let review = w.review.clone();
+    w.launcher.then("verify-findings", move |_| {
+        verdict(&review, "verifier", "verifier-r1", "REJECT");
+        done("rejected: the price can be negative")
+    });
+    let review = w.review.clone();
+    w.launcher.then("verify-findings", move |_| {
+        verdict(&review, "verifier", "verifier-r2", "APPROVE");
+        done("approved")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+    let failed = w.of("stage-failed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["stage"], "verify-findings");
+    assert_eq!(
+        failed[0]["to"], "verify-findings",
+        "a worker failure, not onFail"
+    );
+    let reason = failed[0]["causes"][0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("recorded `REJECT` with no open blocking thread"),
+        "{reason}"
+    );
+    assert!(reason.contains(r#""blocking":true"#), "{reason}");
+    // Its checks ran once, for the second start only.
+    let checked: Vec<Value> = w
+        .of("checks-evaluated")
+        .into_iter()
+        .filter(|e| e["stage"] == "verify-findings")
+        .collect();
+    assert_eq!(checked.len(), 1);
+    assert_eq!(checked[0]["round"], 2);
+}
+
+#[test]
+fn a_reject_with_a_blocking_thread_goes_to_the_checks() {
+    let w = reviewing("reject-blocked", "verify-findings");
+    w.deliver(0.8);
+    let review = w.review.clone();
+    w.launcher.then("verify-findings", move |_| {
+        review.blocking("neg-1", "verifier", "The price can be negative.");
+        verdict(&review, "verifier", "verifier-r1", "REJECT");
+        done("rejected")
+    });
+
+    // Only the verifier may close its thread, so the rework loop ends at the round limit.
+    assert_eq!(w.drive(), Progress::Waiting);
+    let failed = &w.of("stage-failed")[0];
+    // The worker did its part; `no-open-blocking` failed and sent the run to `onFail`.
+    assert_eq!(failed["stage"], "verify-findings");
+    assert_eq!(failed["causes"][0]["kind"], "check-failed");
+    assert_eq!(failed["to"], "build");
+    let exited = w
+        .of("worker-exited")
+        .into_iter()
+        .find(|e| e["stage"] == "verify-findings")
+        .unwrap();
+    assert_eq!(exited["outcome"]["status"], "done");
+    assert!(
+        w.launcher.stage("build")[1].input.contains("neg-1"),
+        "{}",
+        w.launcher.stage("build")[1].input
+    );
+}
+
+// ---- what a worker reads and what a human sees after a failure
+
+#[test]
+fn a_failed_workers_reason_message_and_denials_go_to_its_next_start_and_the_escalation() {
+    let w = World::new("failure-cause");
+    w.deliver(0.8);
+    let long = "y".repeat(3000);
+    let failing = move |_: &LaunchRequest| LaunchResult {
+        message: Some(format!(
+            "I could not run the build: the shell is off. {long}"
+        )),
+        denials: vec![runtime::Denial::new(
+            "Bash",
+            &json!({ "command": "timeout 600 ./gradlew check" }),
+        )],
+        ..exit(1)
+    };
+    for _ in 0..3 {
+        w.launcher.then("verify-build", failing.clone());
+    }
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    let again = &w.launcher.stage("verify-build")[1].input;
+    for part in [
+        "### The worker of `verify-build` failed in round 1\n\nthe worker ended with exit code 1",
+        "Its last message:\n\n> I could not run the build: the shell is off.",
+        "Tool calls it was denied:\n\n- Bash: `{\"command\":\"timeout 600 ./gradlew check\"}`",
+    ] {
+        assert!(again.contains(part), "{part}\n---\n{again}");
+    }
+    assert!(again.contains(&format!("{}…", "y".repeat(100))));
+    assert!(!again.contains(&"y".repeat(runtime::machine::MESSAGE_CHARS)));
+
+    let gate = w.only(ItemKind::Escalation);
+    for part in [
+        "the worker ended with exit code 1",
+        "> I could not run the build: the shell is off.",
+        "- Bash: `{\"command\":\"timeout 600 ./gradlew check\"}`",
+    ] {
+        assert!(
+            gate.evidence.contains(part),
+            "{part}\n---\n{}",
+            gate.evidence
+        );
+    }
+}
+
+#[test]
+fn every_input_says_how_to_see_the_change_how_to_end_and_how_the_shell_works() {
+    let w = World::new("input-ending");
+    w.deliver(0.8);
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let prepare = &w.launcher.stage("prepare")[0].input;
+    assert!(
+        prepare.contains("## The change so far\n\nNothing has changed yet: the run's branch is at its base commit `c0`."),
+        "{prepare}"
+    );
+    let verify = &w.launcher.stage("verify-build")[0].input;
+    assert!(
+        verify.contains("The run started from commit `c0`. Everything it changed: `git diff c0..HEAD`; one file: `git diff c0..HEAD -- <path>`."),
+        "{verify}"
+    );
+    for input in [prepare, verify] {
+        let end = input.find("## How you end").expect("how to end");
+        assert!(input.find("## Review so far") < Some(end), "{input}");
+        let ending = &input[end..];
+        assert!(
+            ending.contains("`status: done` and a `summary`"),
+            "{ending}"
+        );
+        assert!(!ending.contains("status: questions"), "{ending}");
+        assert!(!ending.contains("## Your review"), "{ending}");
+        assert!(ending.contains("## The shell"), "{ending}");
+        assert!(
+            ending.contains("(`timeout`, a subshell, `env`)"),
+            "{ending}"
+        );
+        assert!(ending.contains("try the plain command"), "{ending}");
+    }
+    let request = &w.launcher.stage("prepare")[0];
+    assert!(!request.questions);
+    assert_eq!(
+        request.result_schema()["properties"]["status"]["enum"],
+        json!(["done"])
+    );
+
+    // `ticket` has `x-questions`: it alone is offered questions, in its input and its schema.
+    let w = World::new("input-ending-questions");
+    w.launcher.choose("ticket");
+    assert_eq!(w.drive(), Progress::Waiting);
+    let ticket = &w.launcher.stage("ticket")[0];
+    assert!(ticket.questions);
+    assert!(
+        ticket.input.contains(
+            "Or, when you can't go on without a person: `status: questions` with your questions."
+        ),
+        "{}",
+        ticket.input
+    );
+    assert_eq!(
+        ticket.result_schema()["properties"]["status"]["enum"],
+        json!(["done", "questions"])
+    );
+}

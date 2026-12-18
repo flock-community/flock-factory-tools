@@ -22,7 +22,8 @@ use profile::Factory;
 pub use control::CONTROL_HOOKS;
 pub use error::Error;
 pub use launcher::{
-    ClaudeLauncher, Limits, MAX_BUDGET_USD, MAX_TURNS, SyncedWriteRules, check_version, read_result,
+    ClaudeLauncher, Installed, Limits, MAX_BUDGET_USD, MAX_TURNS, SyncedWriteRules, check_version,
+    read_result,
 };
 pub use lock::{SyncLock, read_lock, verify, verify_worker};
 pub use pattern::{WritePolicy, matches};
@@ -48,6 +49,9 @@ pub struct Options {
     pub cache_dir: PathBuf,
     /// Maps a `repo` value to something `git fetch` accepts; tests point it at local repositories.
     pub locate: Locate,
+    /// The Claude Code version `check_version` found, for the lock; `None` records
+    /// [`CLAUDE_CODE_VERSION`].
+    pub claude_code: Option<String>,
 }
 
 impl Options {
@@ -70,6 +74,7 @@ impl Options {
         Ok(Options {
             cache_dir: base.join("flock-factory").join("skills"),
             locate: Box::new(github),
+            claude_code: None,
         })
     }
 }
@@ -194,7 +199,7 @@ pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result
     }
     files.insert(
         ".claude/commands/factory.md".to_string(),
-        control::factory_command(&factory_root.to_string_lossy()).into_bytes(),
+        control::FACTORY_COMMAND.as_bytes().to_vec(),
     );
     files.insert(
         ".claude/commands/gate.md".to_string(),
@@ -219,8 +224,13 @@ pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result
         }
     }
     let lock = json!({
-        "factory": { "name": factory.name, "version": factory.version },
-        "claudeCode": CLAUDE_CODE_VERSION,
+        "factory": {
+            "name": factory.name,
+            "version": factory.version,
+            "path": factory_root.to_string_lossy(),
+        },
+        "claudeCode": options.claude_code.as_deref().unwrap_or(CLAUDE_CODE_VERSION),
+        "claudeCodeCheckedAgainst": CLAUDE_CODE_VERSION,
         "skillSources": source_commits,
         "files": hashes,
     });

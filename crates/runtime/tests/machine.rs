@@ -51,6 +51,7 @@ fn stage(name: &str, to: Edges) -> Stage {
         parallel: false,
         join: Vec::new(),
         questions: false,
+        review: false,
         raw: Value::Null,
     }
 }
@@ -239,6 +240,7 @@ impl Sim {
         let exits = exits.iter().map(|(stage, result)| Exit {
             stage: stage.to_string(),
             result: result.clone(),
+            review: None,
         });
         self.feed(Fact::Ended(exits.collect()));
     }
@@ -742,6 +744,7 @@ fn a_fact_that_does_not_fit_is_refused() {
     unexpected(sim.try_feed(Fact::Ended(vec![Exit {
         stage: "a".into(),
         result: done(),
+        review: None,
     }])));
     let unknown = sim.try_feed(Fact::Answered {
         id: "run-1.1".into(),

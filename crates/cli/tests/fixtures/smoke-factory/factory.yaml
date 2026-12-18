@@ -23,4 +23,5 @@ blueprint:
     review:
       worker: reviewer
       prompt: { file: stages/review.md }
+      x-review: true
       to: end

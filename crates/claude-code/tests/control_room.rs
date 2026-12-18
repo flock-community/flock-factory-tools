@@ -41,8 +41,10 @@ fn a_fresh_repository_gets_both_hooks_and_both_commands() {
     );
     let root = std::fs::canonicalize(&dir).unwrap().display().to_string();
     let factory = read(&repo, ".claude/commands/factory.md");
-    assert!(factory.contains(&format!("`factory run start '{root}' --idea <input>`")));
-    assert!(factory.contains(&format!("`factory run start '{root}' --input <file>`")));
+    // No path: the same file on every machine; `run start` takes the synced factory.
+    assert!(factory.contains("`factory run start --idea <input>`"));
+    assert!(factory.contains("`factory run start --input <file>`"));
+    assert!(!factory.contains(&root), "{factory}");
     assert!(factory.contains("    factory run drive\n"));
     assert!(factory.contains("`factory run status` and `factory run questions`"));
     let gate = read(&repo, ".claude/commands/gate.md");

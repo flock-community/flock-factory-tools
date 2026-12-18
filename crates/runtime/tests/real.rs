@@ -339,6 +339,7 @@ fn request(dir: &Path, worktree: &Path) -> LaunchRequest {
         worktree: worktree.to_path_buf(),
         session: "s-1".into(),
         resume: None,
+        questions: false,
     }
 }
 

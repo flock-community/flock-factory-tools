@@ -616,6 +616,10 @@ impl Cx<'_> {
                 .get("x-questions")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            review: value
+                .get("x-review")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             raw: value.clone(),
         })
     }

@@ -227,6 +227,13 @@
       "description": "The stage's worker may end with questions for a human instead of its outputs. The runtime continues the same session with the answers; that is not a new round.",
       "type": "boolean"
     },
+    "x-review": {
+      "appliesTo": [
+        "blueprint stage"
+      ],
+      "description": "The stage's worker must append an ORF review (a verdict) to the run's log before it ends; a REJECT needs an open blocking thread by that worker. Otherwise the worker has failed the stage.",
+      "type": "boolean"
+    },
     "x-answers": {
       "appliesTo": [
         "blueprint gate"

@@ -32,7 +32,7 @@ fn sources_name_the_pinned_commits() {
         source("open-factory-profile"),
         (
             "https://github.com/flock-community/open-factory-profile".into(),
-            "c99d7d2e1c4191680fc8096cc37f36efeb2467cf".into()
+            "d9c6b930e784f991e218f979e9900e072e1a9160".into()
         )
     );
 }
@@ -314,11 +314,12 @@ fn vendored_profile_matches_the_sibling_checkout() {
         return;
     };
     let ours = spec().join("open-factory-profile");
-    let schemas: Vec<PathBuf> = files_under(&ours.join("schema"))
+    let mut files: Vec<PathBuf> = files_under(&ours.join("schema"))
         .iter()
         .map(|f| Path::new("schema").join(f))
         .collect();
-    assert_same_bytes(&ours, &theirs, &schemas);
+    files.push("PROFILE.md".into());
+    assert_same_bytes(&ours, &theirs, &files);
     let example = Path::new("examples/flock-factory");
     assert_eq!(
         files_under(&ours.join(example)),

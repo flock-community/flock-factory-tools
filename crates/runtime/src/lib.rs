@@ -29,23 +29,24 @@ pub use event::{CheckPurpose, CheckResult, Event, Record, StartMode};
 pub use git::{GitWorkspace, RefReview, check_identity, exclude_run_directory, product_repo};
 pub use input::{
     REVIEW_BODY_CHARS, REVIEW_THREADS, answers_input, choice_input, render_causes, review_input,
-    stage_input,
+    stage_ending, stage_input, tag_text,
 };
 pub use program::{
     CHECK_TIMEOUT, INTERRUPT_GRACE, ProgramLauncher, ShellCommands, WORKER_TIMEOUT, WorkerRun,
     not_started, run_worker,
 };
 pub use publish::{GitPublisher, pull_request};
-pub use review::{open_threads, sign};
+pub use review::{fill_head, open_threads, sign};
 pub use run::{FailedCheck, NewRun, StatusReport, answer, create, questions, status};
 pub use seam::{
     Answered, AnyPath, Clock, CommandRequest, CommandResult, Commands, Denial, Ids, LaunchRequest,
     LaunchResult, Launcher, Processes, PsProcesses, Publication, PublishRequest, Publisher,
-    Purpose, RandomIds, Resume, Review, SeamError, SeamResult, SystemClock, Workspace, WriteRules,
+    Purpose, RandomIds, Resume, Review, SeamError, SeamResult, SystemClock, WorkerProgram,
+    Workspace, WriteRules,
 };
 pub use state::{
     Answer, AnswerSource, Cause, END, FactoryRef, Item, ItemKind, Outcome, Phase, RunState,
     StageState, Status, Summary, rebuild,
 };
 pub use store::Store;
-pub use worker::{WorkerProcess, find_worker};
+pub use worker::{WorkerProcess, find_worker, find_worker_patiently};
