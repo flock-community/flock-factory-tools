@@ -501,7 +501,7 @@ fn no_eligible_edge_opens_the_escalation_gate() {
     let mut sim = escalated();
     sim.answer("continue", None);
     assert_eq!(sim.launch(), [("s".to_string(), 2)]);
-    assert_eq!(sim.state.stage("s").granted, 1);
+    assert_eq!(sim.state.granted, 1);
     assert_eq!(sim.state.status, Status::Running);
 
     let mut sim = escalated();
@@ -632,6 +632,81 @@ fn a_restart_keeps_the_round_and_a_new_start_counts() {
     // A failure is a new start.
     sim.end(&[("a", result(1, None))]);
     assert_eq!(sim.launch(), [("a".to_string(), 2)]);
+}
+
+// ---- failures and the round limit
+
+/// `a` leads to `b`, whose check sends the run back to `a`; each may start once.
+fn loop_of_two() -> Factory {
+    let mut a = stage("a", to("b"));
+    a.max_rounds = 1;
+    let mut b = stage("b", to("end"));
+    b.max_rounds = 1;
+    b.check = gradle("a");
+    factory(to("a"), vec![a, b])
+}
+
+#[test]
+fn a_failed_worker_starts_its_own_stage_and_a_failed_check_goes_to_on_fail() {
+    let mut blueprint = loop_of_two();
+    for stage in &mut blueprint.blueprint.stages {
+        stage.max_rounds = 3;
+    }
+    let mut sim = Sim::new(blueprint);
+    sim.run(&[("a", 1)]);
+    sim.launch();
+    sim.end(&[("b", result(1, None))]);
+
+    // The worker failed: `b` again, and no check ran on what it left behind.
+    assert_eq!(sim.launch(), [("b".to_string(), 2)]);
+    assert_eq!(sim.state.stage("a").round, 1);
+    sim.end(&[("b", done())]);
+
+    // The check failed: `a`, as `onFail` says.
+    assert!(matches!(sim.step(), Decision::Evaluate { .. }));
+    sim.feed(Fact::Evaluated(vec![check(false)]));
+    assert_eq!(sim.launch(), [("a".to_string(), 2)]);
+}
+
+#[test]
+fn an_escalation_answer_raises_every_stages_limit_by_one() {
+    let mut sim = Sim::new(loop_of_two());
+    let fail_the_check = |sim: &mut Sim| {
+        assert!(matches!(sim.step(), Decision::Evaluate { .. }));
+        sim.feed(Fact::Evaluated(vec![check(false)]));
+    };
+    let escalated_at = |sim: &mut Sim, stage: &str| {
+        assert_eq!(sim.step(), Decision::Wait);
+        assert_eq!(sim.state.status, Status::Escalated);
+        let open: Vec<_> = sim.state.open_items().collect();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].kind, ItemKind::Escalation);
+        assert_eq!(open[0].stage.as_deref(), Some(stage));
+    };
+    sim.run(&[("a", 1)]);
+    sim.run(&[("b", 1)]);
+    fail_the_check(&mut sim);
+    escalated_at(&mut sim, "a");
+    assert_eq!(sim.state.granted, 0);
+
+    // One answer: `a` and `b` each start once more, though both were at their limit.
+    sim.answer("continue", None);
+    assert_eq!(sim.state.granted, 1);
+    sim.run(&[("a", 2)]);
+    sim.run(&[("b", 2)]);
+
+    // The grant is used up: the next failure escalates again.
+    fail_the_check(&mut sim);
+    escalated_at(&mut sim, "a");
+    assert_eq!(sim.state.stage("a").round, 2);
+
+    sim.answer("rework", Some("try the other way"));
+    assert_eq!(sim.state.granted, 2);
+    sim.run(&[("a", 3)]);
+    sim.run(&[("b", 3)]);
+    assert!(matches!(sim.step(), Decision::Evaluate { .. }));
+    sim.feed(Fact::Evaluated(vec![check(true)]));
+    sim.finish();
 }
 
 // ---- refusals

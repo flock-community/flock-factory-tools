@@ -88,6 +88,8 @@ pub struct RunState {
     pub items: Vec<Item>,
     /// The last summary of every stage that ended `done`, oldest first.
     pub summaries: Vec<Summary>,
+    /// Rounds past `x-max-rounds` that escalation answers allowed, for every stage alike.
+    pub granted: u64,
 }
 
 /// One stage in one run.
@@ -95,8 +97,6 @@ pub struct RunState {
 pub struct StageState {
     /// How often the stage has started.
     pub round: u64,
-    /// Starts past `x-max-rounds` that escalation answers allowed.
-    pub granted: u64,
     /// How often the stage was left through its edges.
     pub finished: u64,
     /// Worker launches in this round: 1, plus one per resumed question session or restart.
@@ -126,7 +126,6 @@ impl StageState {
 
 static UNTOUCHED: StageState = StageState {
     round: 0,
-    granted: 0,
     finished: 0,
     launches: 0,
     choices: 0,
@@ -434,15 +433,12 @@ impl RunState {
             }
             Event::ChecksEvaluated { .. } => {}
             Event::StageFailed {
-                stage,
-                on_fail,
-                causes,
-                ..
+                stage, to, causes, ..
             } => {
                 let origin = Some(stage.clone());
                 self.node_mut(&origin).phase = Phase::Idle;
                 self.leave_queue(&origin);
-                self.request(on_fail, causes);
+                self.request(to, causes);
             }
             Event::ItemOpened(item) => {
                 self.items.push(item.clone());
@@ -459,21 +455,19 @@ impl RunState {
             }
             Event::ItemAnswered { id, answer, notes } => self.answered(id, answer, notes),
             Event::StartAllowed {
-                stage: Some(stage),
+                stage,
                 granted,
                 causes,
             } => {
-                self.request(stage, causes);
-                self.node_mut(&Some(stage.clone())).granted = *granted;
-            }
-            Event::StartAllowed {
-                stage: None,
-                causes,
-                ..
-            } => {
-                self.start.causes.extend(causes.iter().cloned());
-                self.start.phase = Phase::Passed;
-                self.queue.push(None);
+                self.granted = *granted;
+                match stage {
+                    Some(stage) => self.request(stage, causes),
+                    None => {
+                        self.start.causes.extend(causes.iter().cloned());
+                        self.start.phase = Phase::Passed;
+                        self.queue.push(None);
+                    }
+                }
             }
             Event::ChoiceNeeded { stage, eligible } => {
                 self.node_mut(stage).phase = Phase::Choosing {
@@ -650,6 +644,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         reached_end: false,
         published: false,
         items: Vec::new(),
+        granted: 0,
         summaries: Vec::new(),
     };
     for event in events {

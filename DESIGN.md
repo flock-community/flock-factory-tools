@@ -32,7 +32,7 @@ ORF is a module of its own. Its crates use no factory code, it has its own comma
 | `orf append <log> <event.json>` | Validates the event against the ORF event schema and the writer rules (no duplicate ids, no event that makes the view invalid). Appends one line under a file lock |
 | `orf view <log> [--diff <file>]` | Folds the log: dedupe by `eid`, order by `at`, **defer** events whose target doesn't exist yet. Prints the view; with `--diff` also checks anchors. A log without a `diff` event is incomplete: no view, exit 3 |
 | `orf check <log> no-open-blocking` | Exit 0 when no thread root is `blocking` and `open` |
-| `orf check <log> tag-below <id> <value>` | Exit 0 when every value of the tag, on the diff and on open roots, is below `value` |
+| `orf check <log> tag-below <id> <value>` | Exit 0 when the tag has at least one value and every value, on the diff and on open roots, is below `value` |
 | `orf github <log> --pr <n>` | Posts the view as a GitHub review using ORF's GitHub mapping. Built in M6 |
 
 A `<log>` is a `*.review.jsonl` file or, with `--ref`, a log under a git ref such as `refs/orf/<id>`. There every append is a commit on the ref, moved only if the ref hasn't changed in between, so no lock file is needed and the log's history can't be rewritten quietly. The ref store is built with M3, in this module.
@@ -95,7 +95,7 @@ The run's ORF log is not a file here or in the worktree. It lives under the git 
 
 `run questions` and `run answer` are the only way in for answers. The control room, and later MCP and REST, are thin layers that call these commands; none of them touches the loop.
 
-There is no daemon. `drive` writes its process ID to `lock` and removes it on exit. A second `drive` or `resume` is refused while that process exists; a lock whose process is gone, or whose process ID now belongs to a process with another start time, is stale, and only `resume` takes it over.
+There is no daemon. `drive` writes its process ID to `lock`, keeps it while it waits at a gate, and removes it on exit. A second `drive` or `resume` is refused while that process exists; a lock whose process is gone, or whose process ID now belongs to a process with another start time, is stale, and only `resume` takes it over.
 
 ### Worker result
 
@@ -107,12 +107,12 @@ The runtime writes each worker's input: the stage prompt, the run's input, the s
 
 1. A stage starts by starting its worker through a launcher. M3 has a launcher that runs a given program (`run drive --launcher <program>`, request JSON on stdin, result JSON on stdout), which the tests script; M4 adds Claude Code and makes it the default.
 2. A stage ends when its worker exits. **Workers never commit.** The runtime commits at the next **quiet point**, when no worker is running in the worktree, and appends an ORF `diff` event with the new head. It then handles each ended stage in the order they ended: checks, gates, edges. So every check result and review is evidence about one commit, and the runtime needs no list of paths per stage.
-3. A stage **fails** when the worker's exit code is not 0, its result says `is_error`, its `structured_output` is missing, or an `x-check` check fails. All checks of a stage run, so the next round sees every failure. The failure output and the failing ORF threads go as input to `onFail` (default: the stage itself).
+3. A stage **fails** when the worker's exit code is not 0, its result says `is_error`, its `structured_output` is missing, or an `x-check` check fails. All checks of a stage run, so the next round sees every failure. A failed check sends the run to `onFail` (default: the stage itself) with the failure output and the failing ORF threads as input. A failed worker starts its own stage again, since `onFail` is about the work, not about a crash. Both count as a round.
 4. Exit code 143 (SIGTERM) is **interrupted**, not failed: the driver waits for the other workers, stops without committing, and `resume` starts the current stages again; that start doesn't count as a round. A worker the runtime stops itself for running past its time limit is failed.
 5. An edge is **eligible** when its `x-when` passes (or it has none). One eligible edge, or an unconditional `to`: follow it. Several: the foreman is started headless and chooses; any answer that isn't an eligible target is refused and the foreman is asked again, three times at most. None eligible, or no valid choice: the escalation gate opens.
 6. `x-parallel`: start every edge's target at once, in the same worktree. Their write paths are kept apart by deny rules; their work is committed together at the quiet point after the last of them ends. `x-join`: a stage starts when each listed stage has finished at least once and none is running.
-7. Each stage start increments its round. Past `x-max-rounds`: status `escalated`, open the escalation gate. `continue` and `rework` allow the stage one more start, `rework` with your note as input; `stop` ends the run as `failed`.
-8. A stage's gates are asked after its checks pass and pause the run (`waiting`) until `run answer`, which accepts only the gate's `x-answers`. The edge whose `x-when` names the answer is followed; no model is asked. Notes given with the answer go as input to the next stage.
+7. Each stage start increments its round. Past `x-max-rounds`: status `escalated`, open the escalation gate. `continue` and `rework` allow one more round: every stage's limit goes up by one, so one answer buys one whole attempt. `rework` passes your note as input; `stop` ends the run as `failed`.
+8. A stage's gates are asked after its checks pass and hold that stage (status `waiting`; parallel stages go on) until `run answer`, which accepts only the gate's `x-answers`. The edge whose `x-when` names the answer is followed; no model is asked. Notes given with the answer go as input to the next stage.
 9. A stage with `x-questions: true` (refinement, with skills such as grill-with-docs) may end with `questions` in its structured output instead of its outputs; in any other stage that is a failure. The run pauses on a **question gate**. After `run answer` the runtime resumes the same worker session with the answers as input; that is not a new round.
 10. A run is `done` when an edge has reached `end` and no stage is running, waiting or about to start. A run ends at a pull request: at `end` the runtime pushes the branch and the ORF ref and opens it. The factory never merges. You do, in GitHub or in Claude Desktop.
 11. Every step appends to `events.jsonl`; nothing is overwritten.

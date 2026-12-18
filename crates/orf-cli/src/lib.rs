@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use clap::{ArgGroup, Args, Subcommand};
 use orf::{
-    AppendError, Diagnostic, FoldOptions, RefLog, Severity, append, check_anchors, fold,
+    AppendError, Diagnostic, Failure, FoldOptions, RefLog, Severity, append, check_anchors, fold,
     no_open_blocking, parse_log, parse_unified_diff, tag_below, to_pretty,
 };
 use serde_json::Value;
@@ -76,7 +76,8 @@ pub struct RefArgs {
 pub enum CheckCommand {
     /// Fail while a blocking thread is open.
     NoOpenBlocking,
-    /// Fail unless every value of this tag, on the diff and on open threads, is strictly below `value`.
+    /// Fail unless this tag has a value, on the diff or on an open thread, and every value is
+    /// strictly below `value`.
     TagBelow {
         /// Exact tag id.
         id: String,
@@ -235,7 +236,10 @@ fn run_check(log: Option<PathBuf>, at: RefArgs, check: &CheckCommand) -> u8 {
             .collect(),
         CheckCommand::TagBelow { id, value } => tag_below(&view, id, *value)
             .into_iter()
-            .map(|failure| format!("tag-below: {failure}, not below {value}"))
+            .map(|failure| match failure {
+                Failure::NotBelow { .. } => format!("tag-below: {failure}, not below {value}"),
+                Failure::NoValue { .. } => format!("tag-below: {failure}"),
+            })
             .collect(),
     };
     for failure in &failures {

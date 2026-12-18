@@ -139,14 +139,15 @@ pub enum Event {
         /// One result per check, in order.
         results: Vec<CheckResult>,
     },
-    /// A stage failed; `on_fail` will start with the causes as input.
+    /// A stage failed; `to` will start with the causes as input.
     StageFailed {
         /// The stage.
         stage: String,
         /// Its round.
         round: u64,
-        /// The stage that handles the failure.
-        on_fail: String,
+        /// The stage that starts next: the stage itself when its worker failed, its `onFail`
+        /// when a check failed.
+        to: String,
         /// The worker's failure, or every failed check.
         causes: Vec<Cause>,
     },
@@ -161,11 +162,12 @@ pub enum Event {
         /// Notes given with it.
         notes: Option<String>,
     },
-    /// An escalation answer lets a stage start once more, or the start choose again.
+    /// An escalation answer allows one more round: the stage starts again, or the start
+    /// chooses again.
     StartAllowed {
         /// The stage.
         stage: Option<String>,
-        /// The stage's starts past `x-max-rounds` allowed so far.
+        /// Rounds past `x-max-rounds` allowed so far, for every stage of the run.
         granted: u64,
         /// The answer, as input.
         causes: Vec<Cause>,

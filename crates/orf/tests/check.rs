@@ -38,12 +38,16 @@ fn risk(by: &str, value: f64) -> Value {
 }
 
 fn failure(on: &str, by: &str, value: f64) -> Failure {
-    Failure {
+    Failure::NotBelow {
         on: on.into(),
         id: "risk".into(),
         by: by.into(),
         value,
     }
+}
+
+fn no_value(id: &str) -> Failure {
+    Failure::NoValue { id: id.into() }
 }
 
 #[test]
@@ -52,7 +56,7 @@ fn full_example_has_two_open_blocking_threads_and_one_high_attention() {
     assert_eq!(no_open_blocking(&full), ["c4", "c5"]);
     assert_eq!(
         tag_below(&full, "attention", 0.7),
-        [Failure {
+        [Failure::NotBelow {
             on: "comment:c1".into(),
             id: "attention".into(),
             by: "coding-agent@0.3".into(),
@@ -62,12 +66,64 @@ fn full_example_has_two_open_blocking_threads_and_one_high_attention() {
 }
 
 #[test]
-fn minimal_and_rework_pass_both_checks() {
+fn minimal_and_rework_have_no_open_blocking_thread_and_rework_is_below() {
     for name in ["minimal", "rework"] {
-        let view = example_view(name);
-        assert!(no_open_blocking(&view).is_empty(), "{name}");
-        assert!(tag_below(&view, "attention", 0.7).is_empty(), "{name}");
+        assert!(no_open_blocking(&example_view(name)).is_empty(), "{name}");
     }
+    assert!(tag_below(&example_view("rework"), "attention", 0.7).is_empty());
+}
+
+#[test]
+fn tag_below_fails_on_a_view_without_the_tag() {
+    // `minimal` has no tag at all: nobody judged it, so nothing says it is below.
+    let minimal = example_view("minimal");
+    assert_eq!(
+        tag_below(&minimal, "attention", 0.7),
+        [no_value("attention")]
+    );
+    // `rework` has `attention` values, but none for `risk`.
+    assert_eq!(
+        tag_below(&example_view("rework"), "risk", 1.0),
+        [no_value("risk")]
+    );
+}
+
+#[test]
+fn tag_below_needs_a_value_where_values_count() {
+    // The tag without a value, and values only where they don't count: on a closed root, on a
+    // reply, on a review (`view` puts 0.9 there), and under another id.
+    let v = view(
+        json!([
+            comment(
+                "novalue",
+                json!({ "tags": [ { "id": "risk", "by": "a@1" } ] })
+            ),
+            comment(
+                "resolved",
+                json!({ "status": "resolved", "tags": [risk("a@1", 0.1)] })
+            ),
+            comment(
+                "reply",
+                json!({ "reply_to": "novalue", "tags": [risk("a@1", 0.1)] })
+            ),
+            comment(
+                "other-id",
+                json!({ "tags": [ { "id": "risk/x", "by": "a@1", "value": 0.1 } ] })
+            )
+        ]),
+        json!([ { "id": "risk", "by": "d@1" } ]),
+    );
+    assert_eq!(tag_below(&v, "risk", 0.5), [no_value("risk")]);
+    assert_eq!(tag_below(&v, "risk", 1.0), [no_value("risk")]);
+
+    // One value that counts is enough, on the diff or on an open root.
+    let on_diff = view(json!([]), json!([risk("d@1", 0.1)]));
+    assert!(tag_below(&on_diff, "risk", 0.5).is_empty());
+    let on_root = view(
+        json!([comment("c1", json!({ "tags": [risk("a@1", 0.1)] }))]),
+        json!([]),
+    );
+    assert!(tag_below(&on_root, "risk", 0.5).is_empty());
 }
 
 #[test]
@@ -164,11 +220,12 @@ fn tag_below_ignores_what_does_not_count() {
 }
 
 #[test]
-fn a_view_without_tags_or_comments_passes() {
+fn a_view_without_tags_or_comments_has_no_open_thread_and_no_value() {
     let v = json!({ "format": "open-review-format", "version": "0.1",
                     "diff": { "base": "main", "head": "h1" }, "comments": [] });
     assert!(no_open_blocking(&v).is_empty());
-    assert!(tag_below(&v, "risk", 0.0).is_empty());
+    assert_eq!(tag_below(&v, "risk", 0.0), [no_value("risk")]);
+    assert_eq!(tag_below(&v, "risk", 1.0), [no_value("risk")]);
 }
 
 #[test]
@@ -176,5 +233,9 @@ fn failure_says_where_by_whom_and_what() {
     assert_eq!(
         failure("comment:c1", "a@1", 0.7).to_string(),
         "risk by a@1 on comment:c1 is 0.7"
+    );
+    assert_eq!(
+        no_value("risk").to_string(),
+        "risk has no value on the diff or on an open thread"
     );
 }

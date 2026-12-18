@@ -62,6 +62,17 @@ pub struct LaunchRequest {
     pub resume: Option<Resume>,
 }
 
+impl LaunchRequest {
+    /// Where the launcher records the worker's process as soon as it has started it:
+    /// `{"pid": …, "started": …}`, the form of the run's `lock`, with the start time as
+    /// [`Processes::start_time`] reads it. The driver may be gone before the worker is; this
+    /// file is how `resume` can find a worker that was left behind. One worker runs per
+    /// directory at a time, so a later launch overwrites it.
+    pub fn pid_file(&self) -> PathBuf {
+        self.dir.join("pid")
+    }
+}
+
 /// A session to continue after its questions were answered.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Resume {

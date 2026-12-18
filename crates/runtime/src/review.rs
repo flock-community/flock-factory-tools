@@ -57,7 +57,10 @@ pub(crate) fn judge(check: &Check, view: &Value) -> (bool, String) {
             let failures = orf::tag_below(view, id, *value);
             let lines: Vec<String> = failures
                 .iter()
-                .map(|failure| format!("- {failure}, not below {value}"))
+                .map(|failure| match failure {
+                    orf::Failure::NotBelow { .. } => format!("- {failure}, not below {value}"),
+                    orf::Failure::NoValue { .. } => format!("- {failure}"),
+                })
                 .collect();
             (failures.is_empty(), lines.join("\n"))
         }

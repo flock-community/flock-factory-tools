@@ -425,7 +425,7 @@ fn plan(factory: &Factory, state: &RunState) -> (Vec<Launch>, Vec<String>) {
             (Phase::Idle, Some(causes))
                 if node.escalation.is_none() && join_ready(state, stage) =>
             {
-                if node.round + 1 > stage.max_rounds + node.granted {
+                if node.round + 1 > stage.max_rounds + state.granted {
                     over.push(stage.name.clone());
                 } else {
                     batch.push(Launch {
@@ -724,7 +724,9 @@ impl Turn<'_> {
                         round,
                         reason,
                     };
-                    self.fail(&stage, vec![cause]);
+                    // DESIGN §3 rule 3: `onFail` is about the work, not about a crash.
+                    let to = stage.clone();
+                    self.fail(&stage, to, vec![cause]);
                 }
                 Next::Ask(stage, questions) => {
                     for question in questions {
@@ -811,22 +813,22 @@ impl Turn<'_> {
             results,
         });
         if !causes.is_empty() {
-            self.fail(stage, causes);
+            let on_fail = self
+                .factory
+                .blueprint
+                .stage(stage)
+                .and_then(|stage| stage.check.as_ref())
+                .map_or(stage, |check| check.on_fail.as_str())
+                .to_string();
+            self.fail(stage, on_fail, causes);
         }
     }
 
-    fn fail(&mut self, stage: &str, causes: Vec<Cause>) {
-        let on_fail = self
-            .factory
-            .blueprint
-            .stage(stage)
-            .and_then(|stage| stage.check.as_ref())
-            .map_or(stage, |check| check.on_fail.as_str())
-            .to_string();
+    fn fail(&mut self, stage: &str, to: String, causes: Vec<Cause>) {
         self.emit(Event::StageFailed {
             stage: stage.to_string(),
             round: self.state.stage(stage).round,
-            on_fail,
+            to,
             causes,
         });
     }
@@ -1030,8 +1032,8 @@ impl Turn<'_> {
             }
         };
         let prompt = format!(
-            "{reason} Answer `continue` (one more round), `rework` (back to the stage that \
-             failed with your note) or `stop` (end the run as failed)."
+            "{reason} Answer `continue` (one more round), `rework` (one more round, with your \
+             note as input) or `stop` (end the run as failed)."
         );
         let answers = ESCALATION_ANSWERS.map(str::to_string).to_vec();
         self.open_with(
@@ -1077,18 +1079,12 @@ impl Turn<'_> {
             notes: notes.filter(|_| answer == "rework"),
             answer,
         };
-        // One more start, whether the limit was the reason or not.
-        let granted = item
-            .stage
-            .as_deref()
-            .and_then(|name| self.factory.blueprint.stage(name))
-            .map_or(0, |stage| {
-                node.granted
-                    .max((node.round + 1).saturating_sub(stage.max_rounds))
-            });
+        // DESIGN §3 rule 7: one answer buys one whole attempt, so the grant is the run's and
+        // not the stage's. A stage is never more than one start past its limit, so one is
+        // enough for the stage that waits here, whatever opened the gate.
         self.emit(Event::StartAllowed {
             stage: item.stage,
-            granted,
+            granted: self.state.granted + 1,
             causes: vec![cause],
         });
         Ok(())

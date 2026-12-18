@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use common::{INPUT, World, done, exit, fixture, output, questions, wait_until};
 use runtime::{
-    Answered, Driver, Error, ItemKind, LaunchResult, NewRun, Phase, Progress, Purpose, Resume,
-    Status,
+    Answered, Driver, Error, ItemKind, LaunchRequest, LaunchResult, NewRun, Phase, Progress,
+    Purpose, Resume, Status,
 };
 use serde_json::{Value, json};
 
@@ -191,7 +191,7 @@ fn a_failing_check_sends_the_run_to_on_fail_with_the_output() {
     let failed = w.of("stage-failed");
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0]["stage"], "verify-build");
-    assert_eq!(failed[0]["on_fail"], "build");
+    assert_eq!(failed[0]["to"], "build");
     let report = runtime::status(&w.store).unwrap();
     assert_eq!(report.failed_checks.len(), 1);
     assert_eq!(
@@ -231,7 +231,7 @@ fn an_open_blocking_thread_sends_the_run_back_with_the_thread() {
 }
 
 #[test]
-fn every_kind_of_worker_failure_fails_the_stage() {
+fn every_kind_of_worker_failure_starts_the_stage_again() {
     let kinds: Vec<(&str, LaunchResult, &str)> = vec![
         ("exit-code", exit(1), "exit code 1"),
         (
@@ -281,46 +281,83 @@ fn every_kind_of_worker_failure_fails_the_stage() {
             "without x-questions",
         ),
     ];
+    // `verify-build` has `onFail: build`, which is for its checks: none of these goes there.
     for (name, result, reason) in kinds {
         let w = World::new(&format!("worker-fails-{name}"));
         w.deliver(0.8);
-        w.launcher.then("build", move |_| result.clone());
+        w.launcher.then("verify-build", move |_| result.clone());
 
         assert_eq!(w.drive(), Progress::Waiting, "{name}");
         w.only(ItemKind::Gate);
 
-        let build = w.launcher.stage("build");
-        assert_eq!(build.len(), 2, "{name}");
-        assert_eq!(build[1].round, 2, "{name}");
+        let verify = w.launcher.stage("verify-build");
+        assert_eq!(verify.len(), 2, "{name}");
+        assert_eq!(verify[1].round, 2, "{name}: a failure counts as a round");
         assert!(
-            build[1].input.contains(reason),
+            verify[1].input.contains(reason),
             "{name}: {}",
-            build[1].input
+            verify[1].input
         );
         let failed = w.of("stage-failed");
         assert_eq!(failed.len(), 1, "{name}");
-        assert_eq!(failed[0]["stage"], "build");
-        assert_eq!(failed[0]["on_fail"], "build");
-        // The join waited for the second build.
-        assert_eq!(w.round("verify-build"), 1, "{name}");
-        assert_eq!(w.round("acceptance-tests"), 1, "{name}");
+        assert_eq!(failed[0]["stage"], "verify-build");
+        assert_eq!(failed[0]["to"], "verify-build");
+        assert_eq!(failed[0]["causes"][0]["kind"], "worker-failed");
+        assert_eq!(w.round("build"), 1, "{name}");
+        assert_eq!(
+            w.commands.calls().len(),
+            1,
+            "{name}: no check ran for the failure"
+        );
     }
 }
 
 #[test]
-fn a_failed_worker_goes_to_the_stages_on_fail() {
-    let w = World::new("worker-fails-on-fail");
+fn a_failed_worker_starts_its_own_stage_again_and_not_on_fail() {
+    // The crash is not the builder's work: `build` is not started for it, and the stage that
+    // crashed gets its own failure as input.
+    let w = World::new("worker-fails-own-stage");
     w.deliver(0.8);
     w.launcher.then("verify-build", |_| exit(2));
 
     assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
 
-    let build = w.launcher.stage("build");
-    assert_eq!(build.len(), 2);
-    assert!(build[1].input.contains("verify-build"));
-    assert!(build[1].input.contains("exit code 2"));
-    assert_eq!(w.commands.calls().len(), 1, "no check ran for the failure");
-    assert_eq!(w.round("verify-build"), 2);
+    let mut order = w.launcher.order();
+    order[1..3].sort();
+    assert_eq!(
+        order[..6],
+        [
+            "prepare",
+            "acceptance-tests",
+            "build",
+            "verify-build",
+            "verify-build",
+            "risk"
+        ]
+    );
+    let again = &w.launcher.stage("verify-build")[1];
+    assert!(again.input.contains("`verify-build`"), "{}", again.input);
+    assert!(again.input.contains("exit code 2"), "{}", again.input);
+    assert_eq!((w.round("build"), w.round("verify-build")), (1, 2));
+}
+
+#[test]
+fn a_worker_that_keeps_failing_reaches_its_own_round_limit() {
+    let w = World::new("worker-fails-limit");
+    w.deliver(0.8);
+    for _ in 0..3 {
+        w.launcher.then("verify-build", |_| exit(2));
+    }
+
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let gate = w.only(ItemKind::Escalation);
+    assert_eq!(gate.stage.as_deref(), Some("verify-build"));
+    assert!(gate.evidence.contains("exit code 2"), "{}", gate.evidence);
+    assert_eq!(w.round("verify-build"), 3);
+    assert_eq!(w.round("build"), 1);
+    assert!(w.commands.calls().is_empty());
 }
 
 // ---- interrupted
@@ -428,6 +465,34 @@ fn high_risk_follows_the_full_review_without_asking() {
         .collect();
     assert_eq!(evaluated.len(), 1);
     assert_eq!(evaluated[0]["results"][0]["passed"], false);
+}
+
+#[test]
+fn no_risk_tag_follows_the_full_review_without_asking() {
+    // The risk worker ends well but tags nothing: nothing says the change is low risk, so the
+    // light review is not eligible. An unscripted choice would panic.
+    let w = World::new("no-risk-tag");
+    w.launcher.choose("prepare");
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+
+    assert_eq!(w.review.view()["diff"].get("tags"), None);
+    assert_eq!(w.launcher.choices().len(), 1, "only the start");
+    let order = w.launcher.order();
+    assert!(order.contains(&"review-full".to_string()));
+    assert!(!order.contains(&"review-light".to_string()));
+    let evaluated: Vec<_> = w
+        .of("checks-evaluated")
+        .into_iter()
+        .filter(|e| e["purpose"] == "edges")
+        .collect();
+    assert_eq!(evaluated.len(), 1);
+    assert_eq!(evaluated[0]["results"][0]["passed"], false);
+    assert_eq!(
+        evaluated[0]["results"][0]["detail"],
+        "- risk has no value on the diff or on an open thread"
+    );
 }
 
 #[test]
@@ -618,17 +683,51 @@ fn past_the_round_limit_continue_allows_one_more_start() {
     let (w, gate) = exhausted("limit-continue");
     w.answer(&gate, "continue", Some("not passed on"));
 
-    // The fourth build runs; then `verify-build` is past its own limit.
+    // The fourth build runs, and so does the fourth `verify-build`: the answer is for the
+    // whole run. Its check passes now, so the run goes on to the merge gate.
     assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
     let build = w.launcher.stage("build");
     assert_eq!(build.len(), 4);
     assert_eq!(build[3].round, 4);
     assert!(build[3].input.contains("failure 3"));
     assert!(!build[3].input.contains("not passed on"));
-    let next = w.only(ItemKind::Escalation);
-    assert_eq!(next.stage.as_deref(), Some("verify-build"));
-    assert_eq!(w.round("verify-build"), 3);
-    assert_eq!(w.state().stages["build"].granted, 1);
+    assert_eq!(w.round("verify-build"), 4);
+    assert_eq!(w.state().granted, 1);
+}
+
+#[test]
+fn one_continue_buys_the_whole_rework_loop_one_more_round() {
+    let (w, gate) = exhausted("limit-cascade");
+    w.commands.then("./gradlew check", false, "failure 4\n");
+    w.answer(&gate, "continue", None);
+
+    // `build` and `verify-build` both start once more on the one answer, with no escalation
+    // in between; the failure after that escalates again.
+    assert_eq!(w.drive(), Progress::Waiting);
+    assert_eq!(w.launcher.stage("build").len(), 4);
+    assert_eq!(w.launcher.stage("verify-build").len(), 4);
+    assert_eq!((w.round("build"), w.round("verify-build")), (4, 4));
+    let escalations = |w: &World| {
+        w.of("item-opened")
+            .iter()
+            .filter(|e| e["kind"] == "escalation")
+            .count()
+    };
+    assert_eq!(escalations(&w), 2);
+    let again = w.only(ItemKind::Escalation);
+    assert_eq!(again.stage.as_deref(), Some("build"));
+    assert!(again.evidence.contains("failure 4"), "{}", again.evidence);
+    assert_eq!(w.state().status, Status::Escalated);
+    assert_eq!(w.state().granted, 1);
+
+    // A second answer buys a second attempt, again for both stages.
+    w.answer(&again.id, "rework", Some("Mock the store repository."));
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+    assert_eq!((w.round("build"), w.round("verify-build")), (5, 5));
+    assert_eq!(escalations(&w), 2);
+    assert_eq!(w.state().granted, 2);
 }
 
 #[test]
@@ -879,6 +978,85 @@ fn a_second_driver_is_refused_while_the_first_drives() {
     assert!(seen[2].contains("Locked"), "{}", seen[2]);
     assert!(!w.store.dir().join("lock").exists(), "released on return");
     assert_eq!(w.launcher.stage("ticket").len(), 1);
+}
+
+#[test]
+fn a_second_driver_is_refused_while_the_first_waits_at_a_gate() {
+    let w = World::new("lock-while-waiting");
+    w.launcher.choose("ticket");
+    let lock = w.store.dir().join("lock");
+    let mut waits = 0;
+
+    let progress = w.driver().drive_while(&mut |state| {
+        waits += 1;
+        // No worker runs: the first driver only waits for the answer, and still holds the lock.
+        assert_eq!(state.status, Status::Waiting);
+        let held: Value = serde_json::from_str(&fs::read_to_string(&lock).unwrap()).unwrap();
+        assert_eq!(held, json!({ "pid": common::OWN_PID, "started": "boot" }));
+        let refused = w.driver().drive();
+        assert!(
+            matches!(
+                refused,
+                Err(Error::Locked {
+                    pid: common::OWN_PID
+                })
+            ),
+            "{refused:?}"
+        );
+        let refused = w.driver().resume();
+        assert!(
+            matches!(
+                refused,
+                Err(Error::Locked {
+                    pid: common::OWN_PID
+                })
+            ),
+            "{refused:?}"
+        );
+        if waits == 2 {
+            // The answer comes in while it waits; no second `drive` is needed to go on.
+            w.answer(&w.only(ItemKind::Gate).id, "approved", None);
+        }
+        true
+    });
+
+    assert_eq!(progress.unwrap(), Progress::Done);
+    assert_eq!(waits, 2);
+    assert!(!lock.exists(), "released on return");
+    w.check_snapshot();
+    assert_eq!(w.launcher.stage("ticket").len(), 1);
+}
+
+#[test]
+fn a_launcher_has_a_place_to_record_each_workers_process() {
+    // The launcher's own business; the scenario only shows the place is there, one per
+    // worker directory, before the worker starts.
+    let w = World::new("pid-file");
+    let record = |request: &LaunchRequest| {
+        fs::write(request.pid_file(), r#"{"pid":4711,"started":"then"}"#).unwrap();
+    };
+    w.launcher.choose_with(move |request| {
+        record(request);
+        common::choice("ticket")
+    });
+    w.launcher.then("ticket", move |request| {
+        record(request);
+        done("tickets written")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let workers = w.store.dir().join("workers");
+    assert_eq!(
+        w.launcher.choices()[0].pid_file(),
+        workers.join("start/choice-1/pid")
+    );
+    assert_eq!(
+        w.launcher.stage("ticket")[0].pid_file(),
+        workers.join("ticket-1/pid")
+    );
+    assert!(workers.join("start/choice-1/pid").exists());
+    assert!(workers.join("ticket-1/pid").exists());
 }
 
 #[test]

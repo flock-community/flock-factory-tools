@@ -224,11 +224,23 @@ fn check_passes_with_exit_0() {
     for name in ["minimal", "rework"] {
         let log = example(&format!("{name}.review.jsonl"));
         assert_eq!(factory_orf(&["check", &log, "no-open-blocking"]).code, 0);
-        assert_eq!(
-            factory_orf(&["check", &log, "tag-below", "attention", "0.7"]).code,
-            0
-        );
     }
+    let rework = example("rework.review.jsonl");
+    assert_eq!(
+        factory_orf(&["check", &rework, "tag-below", "attention", "0.7"]).code,
+        0
+    );
+}
+
+#[test]
+fn tag_below_fails_when_the_tag_has_no_value() {
+    let minimal = example("minimal.review.jsonl");
+    let out = factory_orf(&["check", &minimal, "tag-below", "attention", "0.7"]);
+    assert_eq!(out.code, 1);
+    assert_eq!(
+        out.stderr,
+        "tag-below: attention has no value on the diff or on an open thread\n"
+    );
 }
 
 #[test]

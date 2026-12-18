@@ -52,6 +52,46 @@ fn orf_view_prints_the_example_view() {
 }
 
 #[test]
+fn tag_below_fails_when_the_tag_has_no_value() {
+    // `minimal` carries no `attention` tag: nobody judged it, so the check does not pass.
+    let (code, stdout, stderr) = orf(&[
+        "check",
+        &example("minimal.review.jsonl"),
+        "tag-below",
+        "attention",
+        "0.7",
+    ]);
+    assert_eq!(
+        (code, stdout.as_str(), stderr.as_str()),
+        (
+            1,
+            "",
+            "tag-below: attention has no value on the diff or on an open thread\n"
+        )
+    );
+    // `rework` has `attention` values, all below 0.7; `full` has one that is not.
+    let rework = example("rework.review.jsonl");
+    assert_eq!(
+        orf(&["check", &rework, "tag-below", "attention", "0.7"]).0,
+        0
+    );
+    let (code, _, stderr) = orf(&[
+        "check",
+        &example("full.review.jsonl"),
+        "tag-below",
+        "attention",
+        "0.7",
+    ]);
+    assert_eq!(
+        (code, stderr.as_str()),
+        (
+            1,
+            "tag-below: attention by coding-agent@0.3 on comment:c1 is 0.8, not below 0.7\n"
+        )
+    );
+}
+
+#[test]
 fn orf_usage_errors_exit_2() {
     assert_eq!(orf(&[]).0, 2);
     assert_eq!(
