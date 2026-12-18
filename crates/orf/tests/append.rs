@@ -119,12 +119,20 @@ fn existing_log_with_warnings_only_accepts_appends() {
 
 #[test]
 fn event_schema_is_checked() {
+    let only_schema = |event: &Value| {
+        let found = refused(&[diff_event()], event);
+        assert!(
+            !found.is_empty() && found.iter().all(|r| *r == Rule::EventSchema),
+            "{found:?}"
+        );
+    };
     let mut event = root("e1", "c1", human("sjors"), None);
     event["comment"]["colour"] = "red".into();
-    assert_eq!(refused(&[diff_event()], &event), [Rule::EventSchema]);
+    only_schema(&event);
     let mut event = root("e1", "c1", human("sjors"), None);
     event["at"] = "yesterday".into();
-    assert_eq!(refused(&[diff_event()], &event), [Rule::EventSchema]);
+    only_schema(&event);
+    only_schema(&json!([1, 2]));
 }
 
 #[test]
@@ -175,10 +183,35 @@ fn duplicate_ids_are_refused_before_the_log_has_a_diff() {
 }
 
 #[test]
-fn tag_redefinition_is_refused_and_an_identical_one_accepted() {
-    let define = |eid: &str, actor: Value, tag: Value| {
-        json!({ "eid": eid, "type": "define_tag", "at": at(1), "actor": actor, "tag": tag })
+fn the_stand_in_diff_never_shows() {
+    let log = scratch("stand-in").join("r.review.jsonl");
+    let first = root("e1", "c1", human("sjors"), None);
+    append_ok(&log, &first);
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        format!("{}\n", serde_json::to_string(&first).unwrap()),
+        "only the event is written"
+    );
+    let refusal = match append(&log, &root("e2", "c1", human("sjors"), None)) {
+        Err(AppendError::Refused(diagnostics)) => diagnostics,
+        other => panic!("expected a refusal, got {other:?}"),
     };
+    for diagnostic in &refusal {
+        let text = diagnostic.to_string();
+        assert!(
+            !text.contains("placeholder") && !text.contains("stand-in"),
+            "{text}"
+        );
+        assert!(!text.contains("/diff"), "{text}");
+    }
+    let (events, _) = parse_log(&fs::read_to_string(&log).unwrap());
+    assert_eq!(events, [first]);
+    assert!(fold(&events, FoldOptions::default()).view.is_none());
+}
+
+#[test]
+fn tag_redefinition_is_refused_and_a_reuse_accepted() {
+    let define = |eid: &str, actor: Value, tag: Value| json!({ "eid": eid, "type": "define_tag", "at": at(1), "actor": actor, "tag": tag });
     let existing = [
         diff_event(),
         define(
@@ -187,62 +220,69 @@ fn tag_redefinition_is_refused_and_an_identical_one_accepted() {
             json!({ "id": "risk", "description": "How risky" }),
         ),
     ];
-    assert_eq!(
-        refused(
-            &existing,
-            &define(
-                "e2",
-                human("sjors"),
-                json!({ "id": "risk", "description": "Other" })
-            )
+    for (why, actor, tag) in [
+        (
+            "other description",
+            human("sjors"),
+            json!({ "id": "risk", "description": "Other" }),
         ),
-        [Rule::TagRedefined]
-    );
-    // Same words from someone else: `defined_by` would differ, so it is a redefinition.
-    assert_eq!(
-        refused(
-            &existing,
-            &define(
-                "e2",
-                human("anna"),
-                json!({ "id": "risk", "description": "How risky" })
-            )
+        (
+            "stated other definer",
+            human("anna"),
+            json!({ "id": "risk", "description": "How risky", "defined_by": "anna" }),
         ),
-        [Rule::TagRedefined]
-    );
-    assert_eq!(
-        accepted(
-            &existing,
-            &define(
-                "e2",
-                human("sjors"),
-                json!({ "id": "risk", "description": "How risky" })
-            )
+        (
+            "extra x_ field",
+            human("sjors"),
+            json!({ "id": "risk", "description": "How risky", "x_note": "n" }),
         ),
-        Appended::Written
-    );
-    assert_eq!(
-        accepted(
-            &existing,
-            &define(
-                "e2",
-                human("anna"),
-                json!({ "id": "risk", "description": "How risky", "defined_by": "sjors" })
-            )
+        (
+            "bands added",
+            human("sjors"),
+            json!({ "id": "risk", "description": "How risky",
+                 "bands": [ { "min": 0.0, "max": 1.0, "meaning": "m" } ] }),
         ),
-        Appended::Written
-    );
-    assert_eq!(
-        accepted(
-            &existing,
-            &define(
-                "e2",
-                human("sjors"),
-                json!({ "id": "noise", "description": "New" })
-            )
+    ] {
+        assert_eq!(
+            refused(&existing, &define("e2", actor, tag)),
+            [Rule::TagRedefined],
+            "{why}"
+        );
+    }
+    for (why, actor, tag) in [
+        (
+            "identical",
+            human("sjors"),
+            json!({ "id": "risk", "description": "How risky" }),
         ),
-        Appended::Written
-    );
+        // `defined_by` only counts when the event states it.
+        (
+            "reuse by someone else",
+            human("anna"),
+            json!({ "description": "How risky", "id": "risk" }),
+        ),
+        (
+            "stated same definer",
+            human("anna"),
+            json!({ "id": "risk", "description": "How risky", "defined_by": "sjors" }),
+        ),
+        (
+            "new id",
+            human("anna"),
+            json!({ "id": "noise", "description": "New" }),
+        ),
+    ] {
+        let event = define("e2", actor, tag);
+        assert_eq!(accepted(&existing, &event), Appended::Written, "{why}");
+        let mut events = existing.to_vec();
+        events.push(event);
+        let view = fold(&events, FoldOptions::default()).view.unwrap();
+        assert_eq!(
+            view["definitions"]["tags"][0],
+            json!({ "id": "risk", "description": "How risky", "defined_by": "sjors" }),
+            "{why}: the first definition stays"
+        );
+    }
 }
 
 #[test]
@@ -304,21 +344,100 @@ fn missing_targets_are_refused_and_present_ones_accepted() {
         reply("c1"),
         in_review("r1"),
     ] {
-        assert_eq!(accepted(&with_review, &present), Appended::Written, "{present}");
+        assert_eq!(
+            accepted(&with_review, &present),
+            Appended::Written,
+            "{present}"
+        );
     }
 }
 
 #[test]
-fn a_target_with_a_later_at_is_missing_for_the_writer() {
-    // The writer doesn't defer: the target must come first in `at` order, not only in the file.
-    let existing = [diff_event(), comment("e1", 5, human("sjors"), json!({ "id": "c1", "body": "b" }))];
+fn a_candidate_with_an_earlier_at_than_its_target_is_accepted() {
+    // A clock running behind: the target is in the log, so the writer accepts; the fold defers.
+    let existing = [
+        diff_event(),
+        comment("e1", 5, human("sjors"), json!({ "id": "c1", "body": "b" })),
+    ];
     let early_reply = comment(
         "e2",
         4,
         human("anna"),
         json!({ "id": "c2", "reply_to": "c1", "body": "r" }),
     );
-    assert_eq!(refused(&existing, &early_reply), [Rule::TargetMissing]);
+    let early_status = json!({ "eid": "e3", "type": "status", "at": at(3), "actor": human("anna"),
+                               "comment": "c1", "status": "resolved", "status_reason": "ok" });
+    assert_eq!(accepted(&existing, &early_reply), Appended::Written);
+    let mut events = existing.to_vec();
+    events.push(early_reply);
+    assert_eq!(accepted(&events, &early_status), Appended::Written);
+    events.push(early_status);
+    let folded = fold(&events, FoldOptions::default());
+    assert!(folded.diagnostics.is_empty(), "{:?}", folded.diagnostics);
+    let view = folded.view.unwrap();
+    assert_eq!(view["comments"][1]["id"], "c2");
+    assert_eq!(view["comments"][0]["status"], "resolved");
+}
+
+#[test]
+fn the_writer_does_not_defer_targets_that_are_not_in_the_log() {
+    let rework = example_events("rework");
+    let upto = |last: &str| -> Vec<Value> {
+        let end = rework.iter().position(|e| e["eid"] == last).unwrap();
+        rework[..=end].to_vec()
+    };
+    let event = |eid: &str| rework.iter().find(|e| e["eid"] == eid).unwrap().clone();
+    let without_c6 = upto("e20");
+    let refusal = check_append(&without_c6, &event("e22")).unwrap_err();
+    assert_eq!(
+        refusal
+            .iter()
+            .map(|d| (d.rule, d.at.as_str()))
+            .collect::<Vec<_>>(),
+        [(Rule::TargetMissing, "event e22")]
+    );
+    assert_eq!(refused(&without_c6, &event("e23")), [Rule::TargetMissing]);
+
+    let actor = event("e21")["actor"].clone();
+    let on_c6 = |kind: &str, extra: Value| {
+        let mut e = json!({ "eid": "x1", "type": kind, "at": "2026-12-18T10:30:00+01:00",
+                            "actor": actor });
+        e.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        e
+    };
+    for missing in [
+        on_c6(
+            "anchor",
+            json!({ "comment": "c6", "anchor": { "path": "a.kt" } }),
+        ),
+        on_c6(
+            "applied",
+            json!({ "comment": "c6", "applied_in": "e7f8a9b" }),
+        ),
+        on_c6(
+            "tag",
+            json!({ "target": "comment:c6",
+                             "tag": { "id": "attention", "by": "coding-agent@0.3", "value": 0.1 } }),
+        ),
+        // r3 is e24's review, not in the log before e21.
+        on_c6(
+            "tag",
+            json!({ "target": "review:r3",
+                             "tag": { "id": "attention", "by": "coding-agent@0.3", "value": 0.1 } }),
+        ),
+        on_c6(
+            "comment",
+            json!({ "comment": { "id": "c9", "review_id": "r3", "body": "b" } }),
+        ),
+    ] {
+        assert_eq!(
+            refused(&without_c6, &missing),
+            [Rule::TargetMissing],
+            "{missing}"
+        );
+    }
 }
 
 #[test]
@@ -546,7 +665,10 @@ fn a_refused_append_leaves_the_file_byte_identical() {
 #[test]
 fn an_unparsable_existing_log_is_refused() {
     let log = scratch("garbage").join("r.review.jsonl");
-    let existing = format!("{}\nnot json\n", serde_json::to_string(&diff_event()).unwrap());
+    let existing = format!(
+        "{}\nnot json\n",
+        serde_json::to_string(&diff_event()).unwrap()
+    );
     fs::write(&log, &existing).unwrap();
     assert_eq!(
         append_refused(&log, &root("e1", "c1", human("sjors"), None)),
@@ -556,42 +678,58 @@ fn an_unparsable_existing_log_is_refused() {
 }
 
 #[test]
-fn appending_the_full_example_event_by_event_reproduces_its_view() {
-    let log = scratch("full").join("full.review.jsonl");
-    for event in example_events("full") {
-        assert_eq!(append_ok(&log, &event), Appended::Written, "{}", event["eid"]);
+fn replaying_each_example_in_file_order_reproduces_its_view() {
+    for name in ["minimal", "full", "rework"] {
+        let log = scratch(name).join(format!("{name}.review.jsonl"));
+        for event in example_events(name) {
+            assert_eq!(
+                append_ok(&log, &event),
+                Appended::Written,
+                "{name} {}",
+                event["eid"]
+            );
+        }
+        let (events, diagnostics) = parse_log(&fs::read_to_string(&log).unwrap());
+        assert!(diagnostics.is_empty(), "{name}");
+        let folded = fold(&events, FoldOptions::default());
+        let errors: Vec<&Diagnostic> = folded
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity() == Severity::Error)
+            .collect();
+        assert!(errors.is_empty(), "{name}: {errors:?}");
+        assert_eq!(
+            to_pretty(&folded.view.unwrap()),
+            example(&format!("{name}.review.json")),
+            "{name}"
+        );
     }
-    let (events, diagnostics) = parse_log(&fs::read_to_string(&log).unwrap());
-    assert!(diagnostics.is_empty());
-    let folded = fold(&events, FoldOptions::default());
-    assert!(folded.diagnostics.is_empty(), "{:?}", folded.diagnostics);
-    assert_eq!(
-        to_pretty(&folded.view.unwrap()),
-        example("full.review.json")
-    );
 }
 
 #[test]
-fn replaying_rework_in_file_order_refuses_the_reply_that_predates_its_target() {
-    let log = scratch("rework").join("rework.review.jsonl");
-    for event in example_events("rework") {
-        if event["eid"] == "e22" {
-            let refusal = match append(&log, &event) {
-                Err(AppendError::Refused(diagnostics)) => diagnostics,
-                other => panic!("expected a refusal, got {other:?}"),
-            };
-            assert_eq!(
-                refusal
-                    .iter()
-                    .map(|d| (d.rule, d.at.as_str()))
-                    .collect::<Vec<_>>(),
-                [(Rule::TargetMissing, "event e22")]
-            );
-            return;
-        }
-        assert_eq!(append_ok(&log, &event), Appended::Written, "{}", event["eid"]);
-    }
-    panic!("rework has an e22");
+fn the_rework_log_as_it_stands_takes_a_further_append() {
+    let log = scratch("rework-more").join("rework.review.jsonl");
+    let original = example("rework.review.jsonl");
+    fs::write(&log, &original).unwrap();
+    let reply = json!({ "eid": "e31", "type": "comment", "at": "2026-12-18T10:30:00+01:00",
+                        "actor": human("sjors"),
+                        "comment": { "id": "c9", "reply_to": "c7", "body": "Thanks." } });
+    assert_eq!(append_ok(&log, &reply), Appended::Written);
+    let text = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        text,
+        format!("{original}{}\n", serde_json::to_string(&reply).unwrap())
+    );
+    let (events, _) = parse_log(&text);
+    let folded = fold(&events, FoldOptions::default());
+    assert!(
+        folded
+            .diagnostics
+            .iter()
+            .all(|d| d.severity() == Severity::Warning),
+        "{:?}",
+        folded.diagnostics
+    );
 }
 
 #[test]

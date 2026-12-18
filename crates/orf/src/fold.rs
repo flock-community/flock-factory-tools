@@ -181,15 +181,20 @@ impl State {
 
     /// The existing definition a `define_tag` event disagrees with, if any.
     ///
-    /// The event's definition gets its default `defined_by` first, so repeating a definition
-    /// without that field is not a conflict when the same actor defined it.
+    /// `defined_by` only counts when the event states it: repeating a definition without that
+    /// field reuses it, whoever repeats it.
     pub fn conflicting_definition(&self, event: &Value) -> Option<&Value> {
         if event.get("type")?.as_str()? != "define_tag" {
             return None;
         }
-        let candidate = definition_of(event)?;
+        let candidate = event.get("tag")?.as_object()?;
         let existing = self.definition(candidate.get("id")?.as_str()?)?;
-        (!same_json(existing, &candidate)).then_some(existing)
+        let mut compared = existing.as_object()?.clone();
+        if !candidate.contains_key("defined_by") {
+            compared.shift_remove("defined_by");
+        }
+        let candidate = Value::Object(candidate.clone());
+        (!same_json(&Value::Object(compared), &candidate)).then_some(existing)
     }
 
     /// The view as it stands; `None` while no `diff` event has been applied.

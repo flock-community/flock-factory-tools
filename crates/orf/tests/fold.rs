@@ -1412,10 +1412,22 @@ fn state_applies_one_event_strictly_and_answers_lookups() {
         &agent,
         json!({ "id": "risk", "description": "other" }),
     );
-    let other_definer = define(
+    // `defined_by` only counts when the event states it: someone else repeating the
+    // definition without it reuses the definition.
+    let reuse_by_other = define(
         "n9",
         &json!({ "name": "sjors", "type": "human" }),
         json!({ "id": "risk", "description": "d" }),
+    );
+    let other_definer = define(
+        "n12",
+        &json!({ "name": "sjors", "type": "human" }),
+        json!({ "id": "risk", "description": "d", "defined_by": "sjors" }),
+    );
+    let extra_field = define(
+        "n13",
+        &agent,
+        json!({ "id": "risk", "description": "d", "x_note": "more" }),
     );
     let new_id = define("n10", &agent, json!({ "id": "noise", "description": "n" }));
     assert!(state.conflicting_definition(&same_by_default).is_none());
@@ -1424,7 +1436,9 @@ fn state_applies_one_event_strictly_and_answers_lookups() {
         state.conflicting_definition(&other_text),
         state.definition("risk")
     );
+    assert!(state.conflicting_definition(&reuse_by_other).is_none());
     assert!(state.conflicting_definition(&other_definer).is_some());
+    assert!(state.conflicting_definition(&extra_field).is_some());
     assert!(state.conflicting_definition(&new_id).is_none());
     assert!(
         state

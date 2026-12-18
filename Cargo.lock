@@ -210,7 +210,7 @@ name = "factory-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "orf",
+ "orf-cli",
  "serde_json",
 ]
 
@@ -448,6 +448,15 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+]
+
+[[package]]
+name = "orf-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "orf",
+ "serde_json",
 ]
 
 [[package]]

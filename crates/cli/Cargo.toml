@@ -11,8 +11,10 @@ name = "factory"
 path = "src/main.rs"
 
 [dependencies]
-orf.workspace = true
+orf-cli.workspace = true
 clap.workspace = true
+
+[dev-dependencies]
 serde_json.workspace = true
 
 [lints]

@@ -28,7 +28,10 @@ pub fn tag_redefined() -> Vec<Diagnostic> {
                 "actor": { "name": "sjors", "type": "human" },
                 "tag": { "id": "risk", "description": description } })
     };
-    refused(&[diff(), define("e2", "How risky")], define("e3", "Something else"))
+    refused(
+        &[diff(), define("e2", "How risky")],
+        define("e3", "Something else"),
+    )
 }
 
 pub fn close_not_allowed() -> Vec<Diagnostic> {
