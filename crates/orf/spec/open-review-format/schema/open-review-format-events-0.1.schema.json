@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:open-review-format:events:0.1",
+  "title": "Open Review Format for Git 0.1 — one event (one line of a .review.jsonl log)",
+  "type": "object",
+  "required": ["eid", "type", "at", "actor"],
+  "properties": {
+    "eid": { "$ref": "urn:open-review-format:0.1#/$defs/id" },
+    "type": { "enum": ["diff", "define_tag", "review", "comment", "tag", "status", "anchor", "applied"] },
+    "at": { "type": "string", "format": "date-time" },
+    "actor": { "$ref": "urn:open-review-format:0.1#/$defs/author" }
+  },
+  "patternProperties": { "^x_": {} },
+  "unevaluatedProperties": false,
+  "allOf": [
+    { "if": { "properties": { "type": { "const": "diff" } } },
+      "then": { "required": ["diff"], "properties": {
+        "diff": { "$ref": "urn:open-review-format:0.1#/$defs/diff" } } } },
+
+    { "if": { "properties": { "type": { "const": "define_tag" } } },
+      "then": { "required": ["tag"], "properties": {
+        "tag": { "$ref": "urn:open-review-format:0.1#/$defs/tagDefinition" } } } },
+
+    { "if": { "properties": { "type": { "const": "review" } } },
+      "then": { "required": ["review"], "properties": {
+        "review": { "$ref": "#/$defs/reviewBody" } } } },
+
+    { "if": { "properties": { "type": { "const": "comment" } } },
+      "then": { "required": ["comment"], "properties": {
+        "comment": { "$ref": "#/$defs/commentBody" } } } },
+
+    { "if": { "properties": { "type": { "const": "tag" } } },
+      "then": { "required": ["target", "tag"], "properties": {
+        "target": { "$ref": "#/$defs/target" },
+        "tag": { "$ref": "urn:open-review-format:0.1#/$defs/tag" } } } },
+
+    { "if": { "properties": { "type": { "const": "status" } } },
+      "then": { "required": ["comment", "status"], "properties": {
+        "comment": { "$ref": "urn:open-review-format:0.1#/$defs/id" },
+        "status": { "enum": ["open", "resolved", "wontfix", "orphaned"] },
+        "status_reason": { "type": ["string", "null"] } } } },
+
+    { "if": { "properties": { "type": { "const": "anchor" } } },
+      "then": { "required": ["comment", "anchor"], "properties": {
+        "comment": { "$ref": "urn:open-review-format:0.1#/$defs/id" },
+        "anchor": { "$ref": "#/$defs/anchor" } } } },
+
+    { "if": { "properties": { "type": { "const": "applied" } } },
+      "then": { "required": ["comment", "applied_in"], "properties": {
+        "comment": { "$ref": "urn:open-review-format:0.1#/$defs/id" },
+        "applied_in": { "type": "string", "minLength": 1 } } } }
+  ],
+  "$defs": {
+    "target": {
+      "description": "What a tag applies to: the whole diff, a review or a comment.",
+      "type": "string",
+      "pattern": "^(diff|review:[A-Za-z0-9._:-]+|comment:[A-Za-z0-9._:-]+)$"
+    },
+    "reviewBody": {
+      "description": "A review without author/submitted_at: those come from the event's actor and at.",
+      "type": "object",
+      "required": ["id", "head", "verdict"],
+      "properties": {
+        "id": { "$ref": "urn:open-review-format:0.1#/$defs/id" },
+        "head": { "type": "string", "minLength": 1 },
+        "verdict": { "enum": ["APPROVE", "REJECT", "COMMENT"] },
+        "body": { "type": "string" },
+        "tags": { "$ref": "urn:open-review-format:0.1#/$defs/tags" }
+      },
+      "patternProperties": { "^x_": {} },
+      "additionalProperties": false
+    },
+    "commentBody": {
+      "description": "A comment without author/timestamp: those come from the event's actor and at.",
+      "type": "object",
+      "required": ["id", "body"],
+      "properties": {
+        "id": { "$ref": "urn:open-review-format:0.1#/$defs/id" },
+        "body": { "type": "string" },
+        "reply_to": { "anyOf": [{ "$ref": "urn:open-review-format:0.1#/$defs/id" }, { "type": "null" }] },
+        "review_id": { "anyOf": [{ "$ref": "urn:open-review-format:0.1#/$defs/id" }, { "type": "null" }] },
+        "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
+        "blocking": { "type": "boolean" },
+        "to": { "type": "string" },
+        "tags": { "$ref": "urn:open-review-format:0.1#/$defs/tags" },
+        "path": { "type": "string", "minLength": 1 },
+        "side": { "enum": ["LEFT", "RIGHT"] },
+        "line": { "type": "integer", "minimum": 1 },
+        "start_side": { "enum": ["LEFT", "RIGHT"] },
+        "start_line": { "type": "integer", "minimum": 1 },
+        "selected_text": { "type": "string" },
+        "status": { "enum": ["open", "resolved", "wontfix", "orphaned"] },
+        "status_reason": { "type": ["string", "null"] },
+        "suggestion": { "type": "string" },
+        "applied_in": { "type": ["string", "null"] }
+      },
+      "dependentRequired": {
+        "line": ["path", "side"],
+        "start_line": ["line", "start_side"],
+        "side": ["line"],
+        "start_side": ["start_line"]
+      },
+      "patternProperties": { "^x_": {} },
+      "additionalProperties": false
+    },
+    "anchor": {
+      "description": "New location for a thread root after re-anchoring. Replaces all location fields.",
+      "type": "object",
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "side": { "enum": ["LEFT", "RIGHT"] },
+        "line": { "type": "integer", "minimum": 1 },
+        "start_side": { "enum": ["LEFT", "RIGHT"] },
+        "start_line": { "type": "integer", "minimum": 1 },
+        "selected_text": { "type": "string" }
+      },
+      "dependentRequired": {
+        "line": ["path", "side"],
+        "start_line": ["line", "start_side"],
+        "side": ["line"],
+        "start_side": ["start_line"]
+      },
+      "patternProperties": { "^x_": {} },
+      "additionalProperties": false
+    }
+  }
+}

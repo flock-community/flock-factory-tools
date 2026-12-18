@@ -1,0 +1,420 @@
+//! Unified diff parsing and the anchor check against it.
+
+use std::collections::BTreeSet;
+
+use serde_json::Value;
+
+use crate::rule::{Diagnostic, Rule};
+
+/// The files of a git unified diff, each with the lines its hunks show.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnifiedDiff {
+    /// Files in diff order.
+    pub files: Vec<DiffFile>,
+}
+
+/// One file of a [`UnifiedDiff`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiffFile {
+    /// Path before the change; `None` for an added file.
+    pub old_path: Option<String>,
+    /// Path after the change; `None` for a deleted file.
+    pub new_path: Option<String>,
+    /// Old-side (`LEFT`) line numbers in a hunk: context and removed lines.
+    pub left: BTreeSet<u64>,
+    /// New-side (`RIGHT`) line numbers in a hunk: context and added lines.
+    pub right: BTreeSet<u64>,
+}
+
+impl DiffFile {
+    /// The path ORF comments use for this file: the new path, or the old one for a deleted file.
+    pub fn anchor_path(&self) -> Option<&str> {
+        self.new_path.as_deref().or(self.old_path.as_deref())
+    }
+
+    fn has(&self, side: &str, line: u64) -> bool {
+        match side {
+            "LEFT" => self.left.contains(&line),
+            "RIGHT" => self.right.contains(&line),
+            _ => false,
+        }
+    }
+}
+
+impl UnifiedDiff {
+    /// Files whose [`DiffFile::anchor_path`] is `path`.
+    pub fn files_at<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a DiffFile> + 'a {
+        self.files
+            .iter()
+            .filter(move |f| f.anchor_path() == Some(path))
+    }
+}
+
+#[derive(Default)]
+struct FileBuilder {
+    git: bool,
+    header_old: Option<String>,
+    header_new: Option<String>,
+    // Outer `Some` = stated explicitly; inner `None` = `/dev/null`.
+    old: Option<Option<String>>,
+    new: Option<Option<String>>,
+    created: bool,
+    deleted: bool,
+    has_minus_plus: bool,
+    has_hunks: bool,
+    binary: bool,
+    left: BTreeSet<u64>,
+    right: BTreeSet<u64>,
+}
+
+impl FileBuilder {
+    fn finish(self, files: &mut Vec<DiffFile>) {
+        let old_path = if self.created {
+            None
+        } else {
+            self.old.unwrap_or(self.header_old)
+        };
+        let new_path = if self.deleted {
+            None
+        } else {
+            self.new.unwrap_or(self.header_new)
+        };
+        if old_path.is_some() || new_path.is_some() {
+            files.push(DiffFile {
+                old_path,
+                new_path,
+                left: self.left,
+                right: self.right,
+            });
+        }
+    }
+}
+
+/// Parse a git unified diff (or a plain `diff -u`); errors name the 1-based line.
+pub fn parse_unified_diff(text: &str) -> Result<UnifiedDiff, String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut files = Vec::new();
+    let mut current: Option<FileBuilder> = None;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let n = i + 1;
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            if let Some(done) = current.take() {
+                done.finish(&mut files);
+            }
+            let (header_old, header_new) = git_header_paths(rest, n)?;
+            current = Some(FileBuilder {
+                git: true,
+                header_old,
+                header_new,
+                ..FileBuilder::default()
+            });
+            i += 1;
+            continue;
+        }
+        if current.as_ref().is_some_and(|b| b.binary) {
+            i += 1;
+            continue;
+        }
+        // Only a `---` directly followed by `+++` starts a file, so a commit message or
+        // diffstat separator before the first file is not taken for one.
+        if let (Some(minus), Some(plus)) = (
+            line.strip_prefix("--- "),
+            lines.get(i + 1).and_then(|l| l.strip_prefix("+++ ")),
+        ) {
+            let joins_git_header = current
+                .as_ref()
+                .is_some_and(|b| b.git && !b.has_minus_plus && !b.has_hunks);
+            if !joins_git_header && let Some(done) = current.take() {
+                done.finish(&mut files);
+            }
+            let b = current.get_or_insert_with(FileBuilder::default);
+            b.old = Some(header_path(minus, "a/", n)?);
+            b.new = Some(header_path(plus, "b/", n + 1)?);
+            b.has_minus_plus = true;
+            i += 2;
+            continue;
+        }
+        let Some(b) = current.as_mut() else {
+            i += 1;
+            continue;
+        };
+        if line.starts_with("@@") {
+            i = read_hunk(&lines, i, b)?;
+            continue;
+        }
+        if b.git && !b.has_minus_plus && !b.has_hunks {
+            if let Some(p) = line
+                .strip_prefix("rename from ")
+                .or_else(|| line.strip_prefix("copy from "))
+            {
+                b.old = Some(Some(plain_path(p, n)?));
+            } else if let Some(p) = line
+                .strip_prefix("rename to ")
+                .or_else(|| line.strip_prefix("copy to "))
+            {
+                b.new = Some(Some(plain_path(p, n)?));
+            } else if line.starts_with("new file mode ") {
+                b.created = true;
+            } else if line.starts_with("deleted file mode ") {
+                b.deleted = true;
+            } else if line == "GIT binary patch" {
+                b.binary = true;
+            }
+        }
+        i += 1;
+    }
+    if let Some(done) = current.take() {
+        done.finish(&mut files);
+    }
+    Ok(UnifiedDiff { files })
+}
+
+/// Reads the hunk whose header is at `lines[start]`; returns the index after its body.
+fn read_hunk(lines: &[&str], start: usize, b: &mut FileBuilder) -> Result<usize, String> {
+    let header_n = start + 1;
+    let (mut old_line, old_count, mut new_line, new_count) =
+        hunk_header(lines[start]).ok_or_else(|| {
+            format!("line {header_n}: malformed hunk header, expected `@@ -a,b +c,d @@`.")
+        })?;
+    b.has_hunks = true;
+    let (mut old_left, mut new_left) = (old_count, new_count);
+    let mut i = start + 1;
+    // The declared counts, not the line prefixes, decide where the hunk ends: a removed
+    // `-- x` line reads as `--- x` and must not end it.
+    while old_left > 0 || new_left > 0 {
+        let Some(line) = lines.get(i) else {
+            return Err(format!(
+                "line {header_n}: the hunk declares {old_count} old and {new_count} new lines but the diff ends with {old_left} old and {new_left} new lines missing."
+            ));
+        };
+        let fits = match line.as_bytes().first() {
+            // An empty line is a context line whose single space was stripped.
+            None | Some(b' ') if old_left > 0 && new_left > 0 => {
+                b.left.insert(old_line);
+                b.right.insert(new_line);
+                old_line = old_line.saturating_add(1);
+                new_line = new_line.saturating_add(1);
+                old_left -= 1;
+                new_left -= 1;
+                true
+            }
+            Some(b'-') if old_left > 0 => {
+                b.left.insert(old_line);
+                old_line = old_line.saturating_add(1);
+                old_left -= 1;
+                true
+            }
+            Some(b'+') if new_left > 0 => {
+                b.right.insert(new_line);
+                new_line = new_line.saturating_add(1);
+                new_left -= 1;
+                true
+            }
+            Some(b'\\') => true,
+            _ => false,
+        };
+        if !fits {
+            return Err(format!(
+                "line {}: this line does not fit the hunk declared at line {header_n}, which still expects {old_left} old and {new_left} new lines.",
+                i + 1
+            ));
+        }
+        i += 1;
+    }
+    Ok(i)
+}
+
+/// `@@ -a[,b] +c[,d] @@ section` → (a, b, c, d); a missing count is 1.
+fn hunk_header(line: &str) -> Option<(u64, u64, u64, u64)> {
+    let rest = line.strip_prefix("@@ -")?;
+    let (old, rest) = rest.split_once(" +")?;
+    let (new, _section) = rest.split_once(" @@")?;
+    let (a, b) = range(old)?;
+    let (c, d) = range(new)?;
+    Some((a, b, c, d))
+}
+
+fn range(text: &str) -> Option<(u64, u64)> {
+    let (start, count) = text.split_once(',').unwrap_or((text, "1"));
+    Some((number(start)?, number(count)?))
+}
+
+fn number(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// A `---`/`+++` path: quoted or up to a tab (timestamps follow one), `/dev/null` → `None`.
+fn header_path(raw: &str, prefix: &str, n: usize) -> Result<Option<String>, String> {
+    let name = if raw.starts_with('"') {
+        unquote(raw, n)?.0
+    } else {
+        raw.split('\t').next().unwrap_or(raw).to_string()
+    };
+    if name == "/dev/null" {
+        return Ok(None);
+    }
+    Ok(Some(match name.strip_prefix(prefix) {
+        Some(stripped) => stripped.to_string(),
+        None => name,
+    }))
+}
+
+/// A `rename`/`copy` path: no prefix, possibly quoted.
+fn plain_path(raw: &str, n: usize) -> Result<String, String> {
+    if raw.starts_with('"') {
+        Ok(unquote(raw, n)?.0)
+    } else {
+        Ok(raw.to_string())
+    }
+}
+
+/// The two paths of `diff --git a/X b/Y`, used only when no `---`/`+++` or rename lines follow.
+fn git_header_paths(rest: &str, n: usize) -> Result<(Option<String>, Option<String>), String> {
+    let strip = |s: String, prefix: &str| match s.strip_prefix(prefix) {
+        Some(stripped) => stripped.to_string(),
+        None => s,
+    };
+    let (old, new) = if rest.starts_with('"') {
+        let (old, after) = unquote(rest, n)?;
+        let after = after.trim_start_matches(' ');
+        let new = if after.starts_with('"') {
+            unquote(after, n)?.0
+        } else {
+            after.to_string()
+        };
+        (old, new)
+    } else if let Some((old, _)) = rest.split_once(" \"") {
+        (old.to_string(), unquote(&rest[old.len() + 1..], n)?.0)
+    } else if let Some(name) = symmetric(rest) {
+        (format!("a/{name}"), format!("b/{name}"))
+    } else if let Some((old, new)) = rest.split_once(" b/") {
+        (old.to_string(), format!("b/{new}"))
+    } else {
+        return Ok((None, None));
+    };
+    Ok((Some(strip(old, "a/")), Some(strip(new, "b/"))))
+}
+
+// Unquoted names may contain spaces; when old and new are equal, `a/NAME b/NAME` splits
+// unambiguously in the middle (as git itself does).
+fn symmetric(rest: &str) -> Option<&str> {
+    let len = rest.len().checked_sub(5)?;
+    if len % 2 != 0 {
+        return None;
+    }
+    let half = len / 2;
+    let old = rest.strip_prefix("a/")?.get(..half)?;
+    let new = rest.get(2 + half..)?.strip_prefix(" b/")?;
+    (old == new).then_some(old)
+}
+
+/// Decodes a C-style quoted name as git writes it; returns it and the text after the quote.
+fn unquote(raw: &str, n: usize) -> Result<(String, &str), String> {
+    let bad = |what: &str| format!("line {n}: {what} in a quoted path.");
+    let body = &raw[1..];
+    let bytes = body.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                let name = String::from_utf8_lossy(&out).into_owned();
+                return Ok((name, &body[i + 1..]));
+            }
+            b'\\' => {
+                let Some(&esc) = bytes.get(i + 1) else {
+                    return Err(bad("unterminated escape"));
+                };
+                i += 2;
+                out.push(match esc {
+                    b'a' => 0x07,
+                    b'b' => 0x08,
+                    b't' => b'\t',
+                    b'n' => b'\n',
+                    b'v' => 0x0b,
+                    b'f' => 0x0c,
+                    b'r' => b'\r',
+                    b'"' => b'"',
+                    b'\\' => b'\\',
+                    b'0'..=b'3' => {
+                        let digits = bytes
+                            .get(i..i + 2)
+                            .ok_or_else(|| bad("short octal escape"))?;
+                        if !digits.iter().all(|d| (b'0'..=b'7').contains(d)) {
+                            return Err(bad("bad octal escape"));
+                        }
+                        i += 2;
+                        ((esc - b'0') << 6) | ((digits[0] - b'0') << 3) | (digits[1] - b'0')
+                    }
+                    _ => return Err(bad("unknown escape")),
+                });
+            }
+            other => {
+                out.push(other);
+                i += 1;
+            }
+        }
+    }
+    Err(bad("missing closing quote"))
+}
+
+/// Check that every root comment's anchor lands in the diff.
+///
+/// Roots without `path`, `orphaned` roots and replies are skipped; a root without `line`
+/// only needs its path in the diff.
+pub fn check_anchors(view: &Value, diff: &UnifiedDiff) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    let Some(comments) = view.get("comments").and_then(Value::as_array) else {
+        return out;
+    };
+    for (index, comment) in comments.iter().enumerate() {
+        let text = |key: &str| comment.get(key).and_then(Value::as_str);
+        if comment.get("reply_to").is_some_and(|r| !r.is_null())
+            || text("status") == Some("orphaned")
+        {
+            continue;
+        }
+        let Some(path) = text("path") else {
+            continue;
+        };
+        let id = text("id").unwrap_or("?");
+        let files: Vec<&DiffFile> = diff.files_at(path).collect();
+        if files.is_empty() {
+            out.push(Diagnostic {
+                rule: Rule::PathNotInDiff,
+                at: format!("/comments/{index}/path"),
+                message: format!("comment {id}: path {path} is not a file of the diff."),
+            });
+            continue;
+        }
+        let side = text("side");
+        let anchors = [
+            (Rule::LineNotInHunk, "line", side),
+            (
+                Rule::StartLineNotInHunk,
+                "start_line",
+                text("start_side").or(side),
+            ),
+        ];
+        for (rule, key, side) in anchors {
+            let (Some(line), Some(side)) = (comment.get(key).and_then(Value::as_u64), side) else {
+                continue;
+            };
+            if !files.iter().any(|f| f.has(side, line)) {
+                out.push(Diagnostic {
+                    rule,
+                    at: format!("/comments/{index}/{key}"),
+                    message: format!(
+                        "comment {id}: {side} line {line} of {path} is not in a hunk of the diff."
+                    ),
+                });
+            }
+        }
+    }
+    out
+}

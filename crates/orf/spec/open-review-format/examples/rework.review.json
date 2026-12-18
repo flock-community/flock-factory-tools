@@ -1,0 +1,305 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "repo": "flock/price-service",
+    "base": "a1b2c3d",
+    "head": "e7f8a9b",
+    "ticket": "PRICE-123",
+    "run": "run-42"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "assumption",
+        "description": "Agent filled a gap the story didn't specify",
+        "defined_by": "coding-agent@0.3"
+      },
+      {
+        "id": "attention",
+        "description": "How much a human reviewer should look at this",
+        "defined_by": "coding-agent@0.3",
+        "bands": [
+          {
+            "min": 0.0,
+            "max": 0.5,
+            "meaning": "Routine change, skim"
+          },
+          {
+            "min": 0.5,
+            "max": 1.0,
+            "meaning": "A decision the story did not cover"
+          }
+        ]
+      },
+      {
+        "id": "security/input-validation",
+        "description": "Untrusted input is used without checking it. Value = exploitability × impact.",
+        "defined_by": "security-review@1.2",
+        "bands": [
+          {
+            "min": 0.0,
+            "max": 0.3,
+            "meaning": "No reachable untrusted input"
+          },
+          {
+            "min": 0.3,
+            "max": 0.7,
+            "meaning": "Reachable after login"
+          },
+          {
+            "min": 0.7,
+            "max": 1.0,
+            "meaning": "Exploitable without login"
+          }
+        ]
+      },
+      {
+        "id": "noise",
+        "description": "How little value a comment added for the reader",
+        "defined_by": "sjors"
+      }
+    ]
+  },
+  "reviews": [
+    {
+      "id": "r1",
+      "author": {
+        "name": "security-review",
+        "type": "agent",
+        "role": "reviewer",
+        "model": "claude-opus-5-5",
+        "version": "1.2"
+      },
+      "head": "d4e5f6a",
+      "verdict": "REJECT",
+      "body": "Found: 0 critical, 1 blocking issue. Disposition: Request changes.",
+      "submitted_at": "2026-12-18T09:20:00+01:00"
+    },
+    {
+      "id": "r2",
+      "author": {
+        "name": "sjors",
+        "type": "human",
+        "role": "reviewer"
+      },
+      "head": "d4e5f6a",
+      "verdict": "COMMENT",
+      "submitted_at": "2026-12-18T09:35:00+01:00"
+    },
+    {
+      "id": "r3",
+      "author": {
+        "name": "security-review",
+        "type": "agent",
+        "role": "reviewer",
+        "model": "claude-opus-5-5",
+        "version": "1.2"
+      },
+      "head": "e7f8a9b",
+      "verdict": "APPROVE",
+      "body": "Store is now checked before the lookup.",
+      "submitted_at": "2026-12-18T10:10:00+01:00"
+    },
+    {
+      "id": "r4",
+      "author": {
+        "name": "sjors",
+        "type": "human",
+        "role": "reviewer"
+      },
+      "head": "e7f8a9b",
+      "verdict": "APPROVE",
+      "submitted_at": "2026-12-18T10:21:00+01:00"
+    }
+  ],
+  "tags": [
+    {
+      "id": "attention",
+      "by": "triage-agent@1.0",
+      "value": 0.6,
+      "reason": "Changes a public pricing signature"
+    }
+  ],
+  "comments": [
+    {
+      "id": "c1",
+      "author": {
+        "name": "coding-agent",
+        "type": "agent",
+        "role": "coder",
+        "model": "claude-opus-5-5",
+        "version": "0.3"
+      },
+      "timestamp": "2026-12-18T09:10:00+01:00",
+      "kind": "attention",
+      "body": "Assumed prices are always in EUR; the story doesn't mention currency.",
+      "status": "resolved",
+      "tags": [
+        {
+          "id": "assumption",
+          "by": "coding-agent@0.3"
+        },
+        {
+          "id": "attention",
+          "by": "coding-agent@0.3",
+          "value": 0.8,
+          "reason": "Currency not in story"
+        }
+      ],
+      "path": "src/main/kotlin/PriceService.kt",
+      "side": "RIGHT",
+      "line": 46,
+      "selected_text": "return Money(amount, store.currency)",
+      "status_reason": "Currency now comes from the store"
+    },
+    {
+      "id": "c4",
+      "author": {
+        "name": "security-review",
+        "type": "agent",
+        "role": "reviewer",
+        "model": "claude-opus-5-5",
+        "version": "1.2"
+      },
+      "timestamp": "2026-12-18T09:20:00+01:00",
+      "review_id": "r1",
+      "kind": "issue",
+      "blocking": true,
+      "body": "storeId comes from the request path and is passed to the repository without checking it against known stores.",
+      "status": "resolved",
+      "tags": [
+        {
+          "id": "security/input-validation",
+          "by": "security-review@1.2",
+          "value": 0.55,
+          "reason": "Endpoint requires login",
+          "factors": {
+            "exploitability": 0.4,
+            "impact": 0.7
+          }
+        },
+        {
+          "id": "noise",
+          "by": "sjors",
+          "value": 0.1
+        }
+      ],
+      "path": "src/main/kotlin/PriceService.kt",
+      "side": "RIGHT",
+      "start_side": "RIGHT",
+      "start_line": 42,
+      "line": 43,
+      "selected_text": "fun priceFor(productId: String, storeId: String): Money {\n        val store = stores.find(storeId) ?: throw UnknownStore(storeId)",
+      "applied_in": "e7f8a9b",
+      "status_reason": "Store is checked before the lookup"
+    },
+    {
+      "id": "c2",
+      "author": {
+        "name": "sjors",
+        "type": "human",
+        "role": "reviewer"
+      },
+      "timestamp": "2026-12-18T09:30:00+01:00",
+      "reply_to": "c1",
+      "kind": "question",
+      "to": "coding-agent",
+      "body": "Why EUR only here? The story mentions Belgian stores."
+    },
+    {
+      "id": "c3",
+      "author": {
+        "name": "coding-agent",
+        "type": "agent",
+        "role": "coder",
+        "model": "claude-opus-5-5",
+        "version": "0.3"
+      },
+      "timestamp": "2026-12-18T09:31:00+01:00",
+      "reply_to": "c2",
+      "kind": "suggestion",
+      "body": "Belgium also uses EUR, but I hardcoded it. Proposal: take the currency from the store.",
+      "suggestion": "        val price = Money(amount, store.currency)",
+      "applied_in": "e7f8a9b"
+    },
+    {
+      "id": "c5",
+      "author": {
+        "name": "sjors",
+        "type": "human",
+        "role": "reviewer"
+      },
+      "timestamp": "2026-12-18T09:35:00+01:00",
+      "review_id": "r2",
+      "kind": "todo",
+      "blocking": true,
+      "to": "coding-agent",
+      "body": "Please add a test for an unknown product.",
+      "status": "resolved",
+      "applied_in": "e7f8a9b"
+    },
+    {
+      "id": "c6",
+      "author": {
+        "name": "coding-agent",
+        "type": "agent",
+        "role": "coder",
+        "model": "claude-opus-5-5",
+        "version": "0.3"
+      },
+      "timestamp": "2026-12-18T10:06:00+01:00",
+      "kind": "attention",
+      "body": "Adds one store lookup per price call.",
+      "path": "src/main/kotlin/PriceService.kt",
+      "side": "RIGHT",
+      "line": 43,
+      "selected_text": "val store = stores.find(storeId) ?: throw UnknownStore(storeId)",
+      "status": "resolved",
+      "tags": [
+        {
+          "id": "attention",
+          "by": "coding-agent@0.3",
+          "value": 0.4,
+          "reason": "Extra query on a hot path"
+        }
+      ],
+      "status_reason": "Lookup is cached"
+    },
+    {
+      "id": "c7",
+      "author": {
+        "name": "security-review",
+        "type": "agent",
+        "role": "reviewer",
+        "model": "claude-opus-5-5",
+        "version": "1.2"
+      },
+      "timestamp": "2026-12-18T10:05:40+01:00",
+      "reply_to": "c6",
+      "kind": "note",
+      "body": "Fine: StoreRepository is cached."
+    },
+    {
+      "id": "c8",
+      "author": {
+        "name": "security-review",
+        "type": "agent",
+        "role": "reviewer",
+        "model": "claude-opus-5-5",
+        "version": "1.2"
+      },
+      "timestamp": "2026-12-18T10:10:00+01:00",
+      "review_id": "r3",
+      "kind": "suggestion",
+      "blocking": false,
+      "body": "Consider a StoreId value class instead of String.",
+      "path": "src/main/kotlin/PriceService.kt",
+      "side": "RIGHT",
+      "line": 42,
+      "selected_text": "fun priceFor(productId: String, storeId: String): Money {",
+      "status": "wontfix",
+      "status_reason": "Out of scope for PRICE-123"
+    }
+  ]
+}

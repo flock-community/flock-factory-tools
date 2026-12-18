@@ -1,0 +1,405 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:open-review-format:0.1",
+  "title": "Open Review Format for Git 0.1",
+  "type": "object",
+  "required": [
+    "format",
+    "version",
+    "diff",
+    "comments"
+  ],
+  "properties": {
+    "format": {
+      "const": "open-review-format"
+    },
+    "version": {
+      "const": "0.1"
+    },
+    "diff": {
+      "$ref": "#/$defs/diff"
+    },
+    "definitions": {
+      "$ref": "#/$defs/definitions"
+    },
+    "reviews": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/review"
+      }
+    },
+    "comments": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/comment"
+      }
+    },
+    "tags": {
+      "$ref": "#/$defs/tags"
+    }
+  },
+  "patternProperties": {
+    "^x_": {}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "tagId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*(/[a-z0-9][a-z0-9-]*)*$"
+    },
+    "unit": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "side": {
+      "enum": [
+        "LEFT",
+        "RIGHT"
+      ]
+    },
+    "diff": {
+      "type": "object",
+      "required": [
+        "base",
+        "head"
+      ],
+      "properties": {
+        "repo": {
+          "type": "string"
+        },
+        "base": {
+          "type": "string",
+          "minLength": 1
+        },
+        "head": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ticket": {
+          "type": "string",
+          "minLength": 1
+        },
+        "run": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "author": {
+      "type": "object",
+      "required": [
+        "name",
+        "type"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "enum": [
+            "human",
+            "agent"
+          ]
+        },
+        "role": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "review": {
+      "type": "object",
+      "required": [
+        "id",
+        "author",
+        "head",
+        "verdict"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "author": {
+          "$ref": "#/$defs/author"
+        },
+        "head": {
+          "type": "string",
+          "minLength": 1
+        },
+        "verdict": {
+          "enum": [
+            "APPROVE",
+            "REJECT",
+            "COMMENT"
+          ]
+        },
+        "body": {
+          "type": "string"
+        },
+        "submitted_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "tags": {
+          "$ref": "#/$defs/tags"
+        }
+      },
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "comment": {
+      "type": "object",
+      "required": [
+        "id",
+        "author",
+        "body"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "author": {
+          "$ref": "#/$defs/author"
+        },
+        "body": {
+          "type": "string"
+        },
+        "reply_to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "review_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "kind": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$"
+        },
+        "blocking": {
+          "type": "boolean"
+        },
+        "to": {
+          "type": "string"
+        },
+        "tags": {
+          "$ref": "#/$defs/tags"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "side": {
+          "$ref": "#/$defs/side"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "start_side": {
+          "$ref": "#/$defs/side"
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "selected_text": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "open",
+            "resolved",
+            "wontfix",
+            "orphaned"
+          ]
+        },
+        "status_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suggestion": {
+          "type": "string"
+        },
+        "applied_in": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "dependentRequired": {
+        "line": [
+          "path",
+          "side"
+        ],
+        "start_line": [
+          "line",
+          "start_side"
+        ],
+        "side": [
+          "line"
+        ],
+        "start_side": [
+          "start_line"
+        ]
+      },
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "definitions": {
+      "type": "object",
+      "properties": {
+        "tags": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tagDefinition"
+          }
+        }
+      },
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "tagDefinition": {
+      "type": "object",
+      "required": [
+        "id",
+        "description"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/tagId"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "defined_by": {
+          "type": "string"
+        },
+        "bands": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "min",
+              "max",
+              "meaning"
+            ],
+            "properties": {
+              "min": {
+                "$ref": "#/$defs/unit"
+              },
+              "max": {
+                "$ref": "#/$defs/unit"
+              },
+              "meaning": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "patternProperties": {
+              "^x_": {}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "tag": {
+      "type": "object",
+      "required": [
+        "id",
+        "by"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/tagId"
+        },
+        "by": {
+          "$ref": "#/$defs/actorId"
+        },
+        "value": {
+          "$ref": "#/$defs/unit"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "factors": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/unit"
+          }
+        }
+      },
+      "dependentRequired": {
+        "factors": [
+          "value"
+        ]
+      },
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/tag"
+      }
+    },
+    "actorId": {
+      "type": "string",
+      "pattern": "^[^@\\s]+(@[^@\\s]+)?$"
+    }
+  }
+}

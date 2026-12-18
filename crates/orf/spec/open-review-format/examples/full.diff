@@ -1,0 +1,19 @@
+diff --git a/src/main/kotlin/PriceService.kt b/src/main/kotlin/PriceService.kt
+index 1111111..2222222 100644
+--- a/src/main/kotlin/PriceService.kt
++++ b/src/main/kotlin/PriceService.kt
+@@ -38,8 +38,12 @@ class PriceService(
+     private val repository: PriceRepository,
+ ) {
+ 
+-    fun priceFor(productId: String): Money =
+-        repository.find(productId)
++    fun priceFor(productId: String, storeId: String): Money {
++        val amount = repository.findAmount(productId, storeId)
++            ?: throw PriceNotFound(productId)
++        val price = Money(amount, EUR)
++        return price
++    }
+ 
+     companion object {
+         private val log = logger()
