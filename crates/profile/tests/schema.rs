@@ -101,6 +101,136 @@ fn exactly_the_reachable_ofs_schemas_are_vendored() {
     assert_eq!(ofs, vendored);
 }
 
+/// The OFS objects that take `x-` keys, and every `$ref` through which one is used.
+#[derive(Default)]
+struct Extensible {
+    levels: Vec<String>,
+    refs: Vec<(String, String)>,
+}
+
+impl Extensible {
+    fn walk(&mut self, file: &str, value: &Value, at: &str) {
+        match value {
+            Value::Object(map) => {
+                if let Some(patterns) = map.get("patternProperties") {
+                    assert_eq!(*patterns, serde_json::json!({ "^x-": {} }), "{file}#{at}");
+                    self.levels.push(format!("{file}#{at}"));
+                }
+                if let Some(Value::String(target)) = map.get("$ref") {
+                    let (other, pointer) = target.split_once('#').unwrap();
+                    let other = other.strip_suffix(".schema.json").unwrap_or(file);
+                    self.refs
+                        .push((format!("{file}#{at}"), format!("{other}#{pointer}")));
+                }
+                for (key, v) in map {
+                    self.walk(file, v, &format!("{at}/{key}"));
+                }
+            }
+            Value::Array(items) => {
+                for (i, v) in items.iter().enumerate() {
+                    self.walk(file, v, &format!("{at}/{i}"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The levels, then `from -> target` for each `$ref` whose target holds a level or such a `$ref`.
+    fn listing(mut self) -> Vec<String> {
+        let inside = |place: &str, target: &str| {
+            place
+                .strip_prefix(target)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        let mut reaching: Vec<(String, String)> = Vec::new();
+        loop {
+            let (found, rest): (Vec<_>, Vec<_>) = self.refs.into_iter().partition(|(_, target)| {
+                self.levels.iter().any(|level| inside(level, target))
+                    || reaching.iter().any(|(from, _)| inside(from, target))
+            });
+            self.refs = rest;
+            if found.is_empty() {
+                break;
+            }
+            reaching.extend(found);
+        }
+        reaching.sort();
+        self.levels.sort();
+        self.levels
+            .into_iter()
+            .chain(reaching.iter().map(|(from, to)| format!("{from} -> {to}")))
+            .collect()
+    }
+}
+
+/// The profile schemas close extension keys by path in `factory.yaml` and `worker.md`; they cannot
+/// follow OFS. A later OFS that adds an object taking `x-` keys, or uses one in a new place, would
+/// again accept a misplaced profile key without an error. This test fails first: extend the
+/// profile's factory and worker schemas and `LEVELS` in `boundary.rs`, then this list.
+#[test]
+fn the_ofs_levels_that_allow_extension_keys_are_the_ones_the_profile_closes() {
+    let mut found = Extensible::default();
+    for file in ["factory", "worker", "common"] {
+        let path = spec().join(format!("open-factory-spec/schemas/{file}.schema.json"));
+        let schema: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        found.walk(file, &schema, "");
+    }
+    let found = found.listing();
+    assert_eq!(found, EXTENSIBLE, "OFS now has {found:#?}");
+}
+
+const EXTENSIBLE: &[&str] = &[
+    "common#/$defs/harnessAuth",
+    "common#/$defs/harnessCommon",
+    "common#/$defs/hookSource",
+    "common#/$defs/mcpServerEntry",
+    "common#/$defs/networkPolicy",
+    "common#/$defs/requiredRepos/items",
+    "factory#",
+    "factory#/$defs/blueprint",
+    "factory#/$defs/blueprintEdges/oneOf/1/items",
+    "factory#/$defs/blueprintGate",
+    "factory#/$defs/blueprintStage",
+    "factory#/$defs/blueprintStage/properties/prompt/oneOf/1",
+    "factory#/$defs/blueprintStart",
+    "factory#/$defs/cloudProviders",
+    "factory#/$defs/cloudProviders/properties/aws",
+    "factory#/$defs/cloudProviders/properties/gcp",
+    "factory#/properties/integrations/items",
+    "factory#/properties/repositories/items",
+    "factory#/properties/scorerDefaults",
+    "factory#/properties/workerDefaults",
+    "worker#",
+    "common#/$defs/harnessCommon/properties/auth -> common#/$defs/harnessAuth",
+    "common#/$defs/harnessDefault/allOf/0 -> common#/$defs/harnessCommon",
+    "common#/$defs/harnessOverride/allOf/0 -> common#/$defs/harnessCommon",
+    "common#/$defs/hookSource/properties/repository -> common#/$defs/requiredRepos/items",
+    "common#/$defs/hooks/items -> common#/$defs/hookSource",
+    "common#/$defs/mcpServers/additionalProperties -> common#/$defs/mcpServerEntry",
+    "factory#/$defs/blueprint/properties/stages -> factory#/$defs/blueprintStages",
+    "factory#/$defs/blueprint/properties/start -> factory#/$defs/blueprintStart",
+    "factory#/$defs/blueprintStage/properties/gates/additionalProperties -> factory#/$defs/blueprintGate",
+    "factory#/$defs/blueprintStage/properties/stages -> factory#/$defs/blueprintStages",
+    "factory#/$defs/blueprintStage/properties/start -> factory#/$defs/blueprintStart",
+    "factory#/$defs/blueprintStage/properties/to -> factory#/$defs/blueprintEdges",
+    "factory#/$defs/blueprintStages/additionalProperties -> factory#/$defs/blueprintStage",
+    "factory#/$defs/blueprintStart/properties/to -> factory#/$defs/blueprintEdges",
+    "factory#/properties/blueprint -> factory#/$defs/blueprint",
+    "factory#/properties/cloudProviders -> factory#/$defs/cloudProviders",
+    "factory#/properties/hooks -> common#/$defs/hooks",
+    "factory#/properties/mcpServers -> common#/$defs/mcpServers",
+    "factory#/properties/networkPolicy -> common#/$defs/networkPolicy",
+    "factory#/properties/scorerDefaults/properties/mcpServers -> common#/$defs/mcpServers",
+    "factory#/properties/workerDefaults/properties/harness -> common#/$defs/harnessDefault",
+    "factory#/properties/workerDefaults/properties/hooks -> common#/$defs/hooks",
+    "factory#/properties/workerDefaults/properties/mcpServers -> common#/$defs/mcpServers",
+    "worker#/properties/harness -> common#/$defs/harnessOverride",
+    "worker#/properties/hooks -> common#/$defs/hooks",
+    "worker#/properties/mcpServers -> common#/$defs/mcpServers",
+    "worker#/properties/networkPolicy -> common#/$defs/networkPolicy",
+    "worker#/properties/requiredRepos -> common#/$defs/requiredRepos",
+];
+
 #[test]
 fn every_vendored_schema_is_draft_2020_12() {
     for dir in ["open-factory-spec/schemas", "open-factory-profile/schema"] {

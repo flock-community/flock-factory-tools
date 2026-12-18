@@ -175,6 +175,365 @@ fn x_warp_is_accepted_wherever_profile_keys_are() {
     clean(&dir);
 }
 
+// --- extension keys at the OFS levels the profile defines no key for ---
+
+/// One object in which OFS allows `x-` keys and the profile defines none: `to` puts `$K` there.
+struct Level {
+    file: &'static str,
+    from: &'static str,
+    to: &'static str,
+    object: &'static str,
+    line: usize,
+    /// What the loader says once the schema accepts the object: nothing, or that it cannot run it.
+    otherwise: Option<Rule>,
+}
+
+const fn level(
+    file: &'static str,
+    from: &'static str,
+    to: &'static str,
+    object: &'static str,
+    line: usize,
+) -> Level {
+    Level {
+        file,
+        from,
+        to,
+        object,
+        line,
+        otherwise: None,
+    }
+}
+
+const FACTORY: &str = "factory.yaml";
+const QA: &str = "workers/qa/worker.md";
+const BUILDER: &str = "workers/builder/worker.md";
+const DEFAULTS: &str = "workerDefaults:\n";
+const RUNNER: &str = "  runner: linux-docker\n";
+const VERSION: &str = "x-version: \"1.0.0\"\n";
+const RISK_PROMPT: &str = "      prompt: { file: stages/risk.md }\n";
+
+const LEVELS: &[Level] = &[
+    level(
+        FACTORY,
+        "name: price-service }",
+        "name: price-service, $K: 1 }",
+        "/repositories/1",
+        10,
+    ),
+    level(
+        FACTORY,
+        DEFAULTS,
+        "integrations:\n  - { type: slack, $K: 1 }\nworkerDefaults:\n",
+        "/integrations/0",
+        25,
+    ),
+    level(
+        FACTORY,
+        "    url: https://mcp.atlassian.com/v1/sse\n",
+        "    url: https://mcp.atlassian.com/v1/sse\n    $K: 1\n",
+        "/mcpServers/jira",
+        17,
+    ),
+    level(
+        FACTORY,
+        "    strict: true\n",
+        "    strict: true\n    $K: 1\n",
+        "/hooks/0",
+        23,
+    ),
+    level(
+        FACTORY,
+        "    repository: { owner: flock-community, name: flock-factory }",
+        "    repository: { owner: flock-community, name: flock-factory, $K: 1 }",
+        "/hooks/0/repository",
+        21,
+    ),
+    level(
+        FACTORY,
+        DEFAULTS,
+        "networkPolicy: { allowedHosts: [api.anthropic.com], $K: 1 }\nworkerDefaults:\n",
+        "/networkPolicy",
+        24,
+    ),
+    level(
+        FACTORY,
+        DEFAULTS,
+        "cloudProviders: { $K: 1 }\nworkerDefaults:\n",
+        "/cloudProviders",
+        24,
+    ),
+    level(
+        FACTORY,
+        DEFAULTS,
+        "cloudProviders:\n  gcp: { projectNumber: \"1\", workloadIdentityFederationPoolId: pool, workloadIdentityFederationProviderId: provider, $K: 1 }\nworkerDefaults:\n",
+        "/cloudProviders/gcp",
+        25,
+    ),
+    level(
+        FACTORY,
+        DEFAULTS,
+        "cloudProviders:\n  aws: { roleArn: \"arn:aws:iam::1:role/factory\", $K: 1 }\nworkerDefaults:\n",
+        "/cloudProviders/aws",
+        25,
+    ),
+    level(
+        FACTORY,
+        RUNNER,
+        "  runner: linux-docker\n  $K: 1\n",
+        "/workerDefaults",
+        27,
+    ),
+    level(
+        FACTORY,
+        "model: claude-opus-5-5 }",
+        "model: claude-opus-5-5, $K: 1 }",
+        "/workerDefaults/harness",
+        25,
+    ),
+    level(
+        FACTORY,
+        "model: claude-opus-5-5 }",
+        "model: claude-opus-5-5, auth: { source: environment, $K: 1 } }",
+        "/workerDefaults/harness/auth",
+        25,
+    ),
+    level(
+        FACTORY,
+        RUNNER,
+        "  runner: linux-docker\n  mcpServers:\n    docs: { command: docs-mcp, $K: 1 }\n",
+        "/workerDefaults/mcpServers/docs",
+        28,
+    ),
+    level(
+        FACTORY,
+        RUNNER,
+        "  runner: linux-docker\n  hooks:\n    - { format: claude-code, path: hooks/claude-code/guard, repository: { owner: flock-community, name: flock-factory }, $K: 1 }\n",
+        "/workerDefaults/hooks/0",
+        28,
+    ),
+    level(
+        FACTORY,
+        RUNNER,
+        "  runner: linux-docker\n  hooks:\n    - { format: claude-code, path: hooks/claude-code/guard, repository: { owner: flock-community, name: flock-factory, $K: 1 } }\n",
+        "/workerDefaults/hooks/0/repository",
+        28,
+    ),
+    level(
+        FACTORY,
+        DEFAULTS,
+        "scorerDefaults: { model: claude-haiku-5, $K: 1 }\nworkerDefaults:\n",
+        "/scorerDefaults",
+        24,
+    ),
+    level(
+        FACTORY,
+        DEFAULTS,
+        "scorerDefaults:\n  mcpServers:\n    docs: { command: docs-mcp, $K: 1 }\nworkerDefaults:\n",
+        "/scorerDefaults/mcpServers/docs",
+        26,
+    ),
+    level(
+        FACTORY,
+        "blueprint:\n",
+        "blueprint:\n  $K: 1\n",
+        "/blueprint",
+        72,
+    ),
+    level(
+        FACTORY,
+        "  start:\n",
+        "  start:\n    $K: 1\n",
+        "/blueprint/start",
+        74,
+    ),
+    level(
+        FACTORY,
+        "        approve:\n",
+        "        approve:\n          $K: 1\n",
+        "/blueprint/stages/ticket/gates/approve",
+        85,
+    ),
+    level(
+        FACTORY,
+        "{ file: stages/build.md }",
+        "{ file: stages/build.md, $K: 1 }",
+        "/blueprint/stages/build/prompt",
+        103,
+    ),
+    Level {
+        otherwise: Some(Rule::UnsupportedFeature),
+        ..level(
+            FACTORY,
+            RISK_PROMPT,
+            "      start: { to: grade, $K: 1 }\n      stages:\n        grade: { worker: risk, prompt: Grade., to: end }\n",
+            "/blueprint/stages/risk/start",
+            125,
+        )
+    },
+    Level {
+        otherwise: Some(Rule::UnsupportedFeature),
+        ..level(
+            FACTORY,
+            RISK_PROMPT,
+            "      start: { to: grade }\n      stages:\n        grade: { worker: risk, prompt: Grade., gates: { ok: { prompt: Look., outputs: ok, $K: 1 } }, to: end }\n",
+            "/blueprint/stages/risk/stages/grade/gates/ok",
+            127,
+        )
+    },
+    level(
+        QA,
+        VERSION,
+        "x-version: \"1.0.0\"\nharness: { reasoningLevel: high, $K: 1 }\n",
+        "/harness",
+        5,
+    ),
+    level(
+        QA,
+        VERSION,
+        "x-version: \"1.0.0\"\nharness: { auth: { source: environment, $K: 1 } }\n",
+        "/harness/auth",
+        5,
+    ),
+    level(
+        QA,
+        VERSION,
+        "x-version: \"1.0.0\"\nmcpServers: { docs: { command: docs-mcp, $K: 1 } }\n",
+        "/mcpServers/docs",
+        5,
+    ),
+    level(
+        QA,
+        VERSION,
+        "x-version: \"1.0.0\"\nrequiredRepos: [{ owner: flock, name: price-service, $K: 1 }]\n",
+        "/requiredRepos/0",
+        5,
+    ),
+    level(
+        QA,
+        VERSION,
+        "x-version: \"1.0.0\"\nnetworkPolicy: { deniedHosts: [example.com], $K: 1 }\n",
+        "/networkPolicy",
+        5,
+    ),
+    level(
+        BUILDER,
+        "    strict: true\n",
+        "    strict: true\n    $K: 1\n",
+        "/hooks/0",
+        10,
+    ),
+    level(
+        BUILDER,
+        "name: flock-factory }",
+        "name: flock-factory, $K: 1 }",
+        "/hooks/0/repository",
+        8,
+    ),
+];
+
+fn with_key(level: &Level, key: &str) -> profile::Loaded {
+    let dir = fixture("level");
+    edit(&dir, level.file, level.from, &level.to.replace("$K", key));
+    profile::load(&dir)
+}
+
+#[test]
+fn an_unknown_x_key_is_rejected_at_every_ofs_level() {
+    for level in LEVELS {
+        let loaded = with_key(level, "x-nonsense");
+        let rule = if level.file == FACTORY {
+            Rule::FactorySchema
+        } else {
+            Rule::WorkerSchema
+        };
+        let found: Vec<_> = loaded.diagnostics.iter().map(at).collect();
+        let pointer = format!("{}/x-nonsense", level.object);
+        assert_eq!(
+            found,
+            [(rule, level.file, Some(level.line), pointer.as_str())],
+            "{:#?}",
+            render(&loaded.diagnostics)
+        );
+        assert!(loaded.factory.is_none(), "{pointer}");
+    }
+}
+
+#[test]
+fn x_warp_is_accepted_at_every_ofs_level() {
+    for level in LEVELS {
+        let loaded = with_key(level, "x-warp");
+        let found: Vec<Rule> = loaded.diagnostics.iter().map(|d| d.rule).collect();
+        let expected: Vec<Rule> = level.otherwise.into_iter().collect();
+        assert_eq!(
+            found,
+            expected,
+            "{}: {:#?}",
+            level.object,
+            render(&loaded.diagnostics)
+        );
+    }
+}
+
+#[test]
+fn x_max_rounds_on_a_gate_is_rejected() {
+    unknown_x_key(
+        "factory.yaml",
+        "        approve:\n",
+        "          x-max-rounds: 2\n",
+        "/blueprint/stages/ticket/gates/approve/x-max-rounds",
+        85,
+    );
+}
+
+#[test]
+fn x_when_on_the_start_object_is_rejected() {
+    unknown_x_key(
+        "factory.yaml",
+        "  start:\n",
+        "    x-when: { orf: no-open-blocking }\n",
+        "/blueprint/start/x-when",
+        74,
+    );
+}
+
+#[test]
+fn x_check_on_the_blueprint_root_is_rejected() {
+    unknown_x_key(
+        "factory.yaml",
+        "blueprint:\n",
+        "  x-check: { checks: [{ run: \"./gradlew check\" }] }\n",
+        "/blueprint/x-check",
+        72,
+    );
+}
+
+#[test]
+fn names_in_free_form_maps_are_not_extension_keys() {
+    let dir = fixture("free-form");
+    edit(
+        &dir,
+        "factory.yaml",
+        "    url: https://mcp.atlassian.com/v1/sse\n",
+        "    url: https://mcp.atlassian.com/v1/sse\n    headers: { x-api-key: from-the-runner }\n  x-local:\n    command: docs-mcp\n    env: { x-debug: \"1\" }\n",
+    );
+    edit(
+        &dir,
+        "factory.yaml",
+        "        approve:\n",
+        "        x-approve:\n",
+    );
+    edit(&dir, "factory.yaml", "    risk:\n", "    x-risk:\n");
+    edit(
+        &dir,
+        "factory.yaml",
+        "      to: risk\n",
+        "      to: x-risk\n",
+    );
+    let factory = clean(&dir);
+    assert!(factory.blueprint.stage("x-risk").is_some());
+}
+
 // --- stage shapes and defaults ---
 
 #[test]

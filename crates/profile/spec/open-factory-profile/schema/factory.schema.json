@@ -30,14 +30,38 @@
         "x-learning": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-learning"
         },
+        "repositories": {
+          "items": {
+            "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys"
+          }
+        },
+        "integrations": {
+          "items": {
+            "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys"
+          }
+        },
+        "workerDefaults": {
+          "$ref": "#/$defs/defaults"
+        },
+        "scorerDefaults": {
+          "$ref": "#/$defs/defaults"
+        },
+        "cloudProviders": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys",
+          "properties": {
+            "gcp": {
+              "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys"
+            },
+            "aws": {
+              "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys"
+            }
+          }
+        },
         "blueprint": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys",
           "properties": {
             "start": {
-              "properties": {
-                "to": {
-                  "$ref": "#/$defs/edges"
-                }
-              }
+              "$ref": "#/$defs/start"
             },
             "stages": {
               "$ref": "#/$defs/stages"
@@ -45,9 +69,22 @@
           }
         }
       }
+    },
+    {
+      "$ref": "open-factory-profile-0.1.schema.json#/$defs/ofs-common"
     }
   ],
   "$defs": {
+    "defaults": {
+      "allOf": [
+        {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys"
+        },
+        {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/ofs-common"
+        }
+      ]
+    },
     "stages": {
       "type": "object",
       "additionalProperties": {
@@ -74,18 +111,30 @@
         "x-join": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-join"
         },
+        "prompt": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys"
+        },
+        "gates": {
+          "additionalProperties": {
+            "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys"
+          }
+        },
         "to": {
           "$ref": "#/$defs/edges"
         },
         "start": {
-          "properties": {
-            "to": {
-              "$ref": "#/$defs/edges"
-            }
-          }
+          "$ref": "#/$defs/start"
         },
         "stages": {
           "$ref": "#/$defs/stages"
+        }
+      }
+    },
+    "start": {
+      "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys",
+      "properties": {
+        "to": {
+          "$ref": "#/$defs/edges"
         }
       }
     },

@@ -199,6 +199,55 @@ mod tests {
         assert!(found[0].message.contains("required"), "{found:?}");
     }
 
+    fn factory_with_blueprint(blueprint: Value) -> Value {
+        json!({
+            "schemaVersion": "0.2.0",
+            "name": "factory",
+            "x-profile": "open-factory-profile@0.1",
+            "x-version": "1.0.0",
+            "repositories": [{ "owner": "flock", "name": "price-service" }],
+            "workerDefaults": { "model": "claude-opus-5-5" },
+            "blueprint": blueprint,
+        })
+    }
+
+    // The loader stops at `extends` as unsupported, so only the schema can show these maps.
+    #[test]
+    fn names_in_the_import_maps_and_params_are_not_extension_keys() {
+        let imported = factory_with_blueprint(json!({
+            "extends": "warp/core@^1",
+            "params": { "x-stage": { "x-param": "formal" } },
+            "staffing": { "x-stage": "builder" },
+            "gateOverrides": { "x-stage": { "x-gate": null } },
+        }));
+        assert_eq!(validate_factory(&imported), vec![]);
+        let worker = json!({
+            "x-version": "1.0.0",
+            "extends": "warp/core/qa@^1",
+            "params": { "x-tone": "formal" },
+        });
+        assert_eq!(validate_worker(&worker), vec![]);
+    }
+
+    #[test]
+    fn an_imported_blueprint_takes_no_profile_key() {
+        let found = validate_factory(&factory_with_blueprint(json!({
+            "extends": "warp/core@^1",
+            "x-max-rounds": 2,
+        })));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].pointer, "/blueprint/x-max-rounds");
+    }
+
+    #[test]
+    fn everything_under_x_warp_stays_free() {
+        let worker = json!({
+            "x-version": "1.0.0",
+            "networkPolicy": { "x-warp": { "x-anything": { "x-deeper": 1 } } },
+        });
+        assert_eq!(validate_worker(&worker), vec![]);
+    }
+
     #[test]
     fn unknown_core_key_points_at_the_key() {
         let found = validate_worker(&json!({ "x-version": "1.0.0", "colour": "red" }));

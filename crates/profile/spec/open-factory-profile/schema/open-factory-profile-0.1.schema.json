@@ -12,6 +12,50 @@
       "type": "string",
       "pattern": "^[0-9a-f]{40}$"
     },
+    "no-extension-keys": {
+      "description": "An OFS object this profile defines no key for: of the x- keys it takes only x-warp. OFS validates the rest, so this says nothing about the type.",
+      "propertyNames": {
+        "not": {
+          "pattern": "^x-(?!warp$)"
+        }
+      }
+    },
+    "ofs-common": {
+      "description": "The OFS objects that factory.yaml, workerDefaults, scorerDefaults and a worker share. The profile defines no key for any of them. The names of MCP servers and of their env and headers are not extension keys.",
+      "properties": {
+        "mcpServers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/no-extension-keys"
+          }
+        },
+        "harness": {
+          "$ref": "#/$defs/no-extension-keys",
+          "properties": {
+            "auth": {
+              "$ref": "#/$defs/no-extension-keys"
+            }
+          }
+        },
+        "hooks": {
+          "items": {
+            "$ref": "#/$defs/no-extension-keys",
+            "properties": {
+              "repository": {
+                "$ref": "#/$defs/no-extension-keys"
+              }
+            }
+          }
+        },
+        "networkPolicy": {
+          "$ref": "#/$defs/no-extension-keys"
+        },
+        "requiredRepos": {
+          "items": {
+            "$ref": "#/$defs/no-extension-keys"
+          }
+        }
+      }
+    },
     "x-profile": {
       "appliesTo": [
         "factory.yaml"

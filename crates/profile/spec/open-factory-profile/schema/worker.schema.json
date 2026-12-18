@@ -20,6 +20,9 @@
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-version"
         }
       }
+    },
+    {
+      "$ref": "open-factory-profile-0.1.schema.json#/$defs/ofs-common"
     }
   ]
 }
