@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Error;
 use crate::event::Record;
 use crate::seam::{CommandResult, Processes};
-use crate::state::{RunState, rebuild};
+use crate::state::{AnswerSource, RunState, rebuild};
 
 /// One run's directory, `.factory/runs/<run-id>/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +24,9 @@ pub(crate) struct AnswerFile {
     pub id: String,
     pub answer: String,
     pub notes: Option<String>,
+    /// `None` in a file from before answers had a source: unknown, not a terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<AnswerSource>,
 }
 
 /// `lock`, and a worker's `pid` file.

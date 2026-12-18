@@ -244,6 +244,20 @@ pub struct Answer {
     pub notes: Option<String>,
 }
 
+/// Where an answer was given. A hook gets nothing a model couldn't forge, so this is no proof
+/// that a person answered; it is the record the pull request shows before anyone merges.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum AnswerSource {
+    /// `factory run answer` in a terminal.
+    Terminal,
+    /// `/gate` in a control-room session.
+    ControlRoom {
+        /// The Claude Code session id the hook was given.
+        session: String,
+    },
+}
+
 /// A stage's summary, for the stages after it.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Summary {
@@ -453,7 +467,9 @@ impl RunState {
                 }
                 self.leave_queue(&item.stage);
             }
-            Event::ItemAnswered { id, answer, notes } => self.answered(id, answer, notes),
+            Event::ItemAnswered {
+                id, answer, notes, ..
+            } => self.answered(id, answer, notes),
             Event::StartAllowed {
                 stage,
                 granted,

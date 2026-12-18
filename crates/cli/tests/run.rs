@@ -1011,10 +1011,38 @@ fn answer_refuses_unknown_ids_answers_not_allowed_and_a_second_answer() {
         refused.stderr
     );
     assert_eq!(env.questions(&run), Vec::<Value>::new());
-    assert_eq!(driver.wait().code, 0);
+    let drove = driver.wait();
+    assert_eq!(drove.code, 0);
     assert_eq!(
         env.ok(&["run", "questions", &run]),
         "nothing waits for an answer\n"
+    );
+
+    // `run answer` records that it came from a terminal, and every view of the run says so.
+    let file: Value = serde_json::from_str(
+        &fs::read_to_string(env.run_dir(&run).join(format!("answers/{id}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file["source"], json!({ "kind": "terminal" }));
+    let answered = env
+        .events(&run)
+        .into_iter()
+        .find(|e| e["type"] == "item-answered")
+        .unwrap();
+    assert_eq!(answered["source"], json!({ "kind": "terminal" }));
+    let line = format!(
+        "{} item-answered {id}: approved (from a terminal)\n",
+        answered["at"].as_str().unwrap()
+    );
+    assert!(
+        drove.stdout.contains(&line),
+        "{line}\n---\n{}",
+        drove.stdout
+    );
+    let status = env.ok(&["run", "status", &run]);
+    assert!(
+        status.contains(&format!("  {line}")),
+        "{line}\n---\n{status}"
     );
 }
 

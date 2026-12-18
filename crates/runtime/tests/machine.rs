@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use profile::{Blueprint, Check, Edge, Edges, Factory, Gate, Stage, StageCheck, Target, When};
 use runtime::machine::{Decision, Exit, Fact, Refusal, Started, decide, handle};
 use runtime::{
-    CheckPurpose, CheckResult, Event, FactoryRef, ItemKind, LaunchResult, Phase, Publication,
-    RunState, StartMode, Status, rebuild,
+    AnswerSource, CheckPurpose, CheckResult, Event, FactoryRef, ItemKind, LaunchResult, Phase,
+    Publication, RunState, StartMode, Status, rebuild,
 };
 use serde_json::{Value, json};
 
@@ -274,6 +274,7 @@ impl Sim {
             id,
             answer: answer.into(),
             notes: notes.map(str::to_string),
+            source: Some(AnswerSource::Terminal),
         });
     }
 
@@ -746,6 +747,7 @@ fn a_fact_that_does_not_fit_is_refused() {
         id: "run-1.1".into(),
         answer: "continue".into(),
         notes: None,
+        source: None,
     });
     assert!(matches!(unknown, Err(Refusal::UnknownItem { .. })));
     assert_eq!(sim.events.len(), before, "a refused fact leaves no event");

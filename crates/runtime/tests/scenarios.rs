@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use common::{INPUT, World, done, exit, fixture, output, questions, wait_until};
 use runtime::{
-    Answered, Driver, Error, ItemKind, LaunchRequest, LaunchResult, NewRun, Phase, Progress,
-    Purpose, Resume, Status,
+    AnswerSource, Answered, Driver, Error, ItemKind, LaunchRequest, LaunchResult, NewRun, Phase,
+    Progress, Purpose, Resume, Status,
 };
 use serde_json::{Value, json};
 
@@ -807,12 +807,18 @@ fn an_answer_must_fit_the_gate_and_is_given_once() {
     assert_eq!(w.drive(), Progress::Waiting);
     let gate = w.only(ItemKind::Gate);
 
-    let refused = runtime::answer(&w.store, &gate.id, "maybe", None);
+    let refused = runtime::answer(&w.store, &gate.id, "maybe", None, &AnswerSource::Terminal);
     assert!(
         matches!(&refused, Err(Error::AnswerNotAllowed { answer, .. }) if answer == "maybe"),
         "{refused:?}"
     );
-    let unknown = runtime::answer(&w.store, "run-1.99", "approved", None);
+    let unknown = runtime::answer(
+        &w.store,
+        "run-1.99",
+        "approved",
+        None,
+        &AnswerSource::Terminal,
+    );
     assert!(
         matches!(unknown, Err(Error::UnknownItem { .. })),
         "{unknown:?}"
@@ -833,25 +839,73 @@ fn an_answer_must_fit_the_gate_and_is_given_once() {
     let written: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(
         written,
-        json!({ "id": gate.id, "answer": "approved", "notes": "Looks right." })
+        json!({
+            "id": gate.id, "answer": "approved", "notes": "Looks right.",
+            "source": { "kind": "terminal" }
+        })
     );
     assert!(
         w.open().is_empty(),
         "answered, though no driver has seen it"
     );
-    let again = runtime::answer(&w.store, &gate.id, "revise", None);
+    let again = runtime::answer(&w.store, &gate.id, "revise", None, &AnswerSource::Terminal);
     assert!(
         matches!(again, Err(Error::AlreadyAnswered { .. })),
         "{again:?}"
     );
 
     assert_eq!(w.drive(), Progress::Done);
-    let again = runtime::answer(&w.store, &gate.id, "revise", None);
+    let again = runtime::answer(&w.store, &gate.id, "revise", None, &AnswerSource::Terminal);
     assert!(
         matches!(again, Err(Error::AlreadyAnswered { .. })),
         "{again:?}"
     );
-    assert_eq!(w.of("item-answered")[0]["notes"], "Looks right.");
+    let answered = &w.of("item-answered")[0];
+    assert_eq!(answered["notes"], "Looks right.");
+    assert_eq!(answered["source"], json!({ "kind": "terminal" }));
+}
+
+#[test]
+fn an_answer_from_the_control_room_keeps_its_session() {
+    let w = World::new("control-room-answer");
+    w.launcher.choose("ticket");
+    assert_eq!(w.drive(), Progress::Waiting);
+    let gate = w.only(ItemKind::Gate);
+    let source = AnswerSource::ControlRoom {
+        session: "0f3c9a2e-1b4d-4c8e-9f00-123456789abc".into(),
+    };
+    runtime::answer(&w.store, &gate.id, "approved", None, &source).unwrap();
+    let file = w.store.dir().join(format!("answers/{}.json", gate.id));
+    let written: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let expected =
+        json!({ "kind": "control-room", "session": "0f3c9a2e-1b4d-4c8e-9f00-123456789abc" });
+    assert_eq!(written["source"], expected);
+    assert_eq!(w.drive(), Progress::Done);
+    assert_eq!(w.of("item-answered")[0]["source"], expected);
+}
+
+/// Answer files and events written before answers had a source: the source is unknown, not
+/// a terminal.
+#[test]
+fn an_answer_file_without_a_source_still_reads() {
+    let w = World::new("old-answer");
+    w.launcher.choose("ticket");
+    assert_eq!(w.drive(), Progress::Waiting);
+    let gate = w.only(ItemKind::Gate);
+    fs::write(
+        w.store.dir().join(format!("answers/{}.json", gate.id)),
+        json!({ "id": gate.id, "answer": "approved", "notes": null }).to_string() + "\n",
+    )
+    .unwrap();
+    assert_eq!(w.drive(), Progress::Done);
+    let answered = &w.of("item-answered")[0];
+    assert_eq!(answered["answer"], "approved");
+    assert!(answered.get("source").is_none(), "{answered}");
+    let report = runtime::status(&w.store).unwrap();
+    assert!(report.history.iter().any(|record| matches!(
+        &record.event,
+        runtime::Event::ItemAnswered { source: None, .. }
+    )));
 }
 
 // ---- questions

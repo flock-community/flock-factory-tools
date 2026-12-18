@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use clap::{Args, Subcommand};
 use profile::Factory;
 use runtime::{
-    AnyPath, CheckPurpose, Driver, Error, Event, GitPublisher, GitWorkspace, Item, ItemKind,
-    Launcher, NewRun, Outcome, ProgramLauncher, Progress, PsProcesses, RandomIds, Record,
+    AnswerSource, AnyPath, CheckPurpose, Driver, Error, Event, GitPublisher, GitWorkspace, Item,
+    ItemKind, Launcher, NewRun, Outcome, ProgramLauncher, Progress, PsProcesses, RandomIds, Record,
     RefReview, Seams, ShellCommands, StartMode, Store, SystemClock, WriteRules,
 };
 use time::OffsetDateTime;
@@ -494,7 +494,7 @@ fn answer_item(id: &str, answer: &str, notes: Option<&str>) -> Result<u8, Fail> 
     if run.is_empty() || run.contains('/') || !store.dir().join("events.jsonl").is_file() {
         return Err(unknown());
     }
-    runtime::answer(&store, id, answer, notes)?;
+    runtime::answer(&store, id, answer, notes, &AnswerSource::Terminal)?;
     println!("{id}: {answer}");
     Ok(0)
 }
@@ -730,7 +730,19 @@ pub(crate) fn describe(record: &Record) -> String {
                 item.id
             )
         }
-        Event::ItemAnswered { id, answer, .. } => format!("item-answered {id}: {answer}"),
+        Event::ItemAnswered {
+            id, answer, source, ..
+        } => {
+            let from = match source {
+                Some(AnswerSource::Terminal) => "from a terminal".to_string(),
+                Some(AnswerSource::ControlRoom { session }) => format!(
+                    "from control-room session {}",
+                    session.chars().take(8).collect::<String>()
+                ),
+                None => "source not recorded".to_string(),
+            };
+            format!("item-answered {id}: {answer} ({from})")
+        }
         Event::StartAllowed { stage, .. } => format!("start-allowed {}", node(stage)),
         Event::ChoiceNeeded { stage, eligible } => {
             format!("choice-needed {}: {}", node(stage), eligible.join(", "))

@@ -451,6 +451,45 @@ fn gate_answers_an_open_gate_and_reports_a_refusal_with_the_allowed_answers() {
     assert!(again.contains("already answered"), "{again}");
 }
 
+/// DESIGN §4: nothing proves a person typed `/gate`, so the answer keeps the session it came
+/// from, and drive, status and the session's next news show it.
+#[test]
+fn a_gate_answered_in_the_control_room_records_its_session() {
+    let env = Env::new("gate-source");
+    let run = env.start();
+    let driver = env.spawn_drive(&run);
+    let id = env.wait_gate(&run);
+    let session = "0f3c9a2e-1b4d-4c8e-9f00-123456789abc";
+    let accepted = env.gate(session, &format!("/gate {id} approved"));
+    assert!(accepted.contains("accepted"), "{accepted}");
+    assert_eq!(finish(driver), 0);
+
+    let expected = json!({ "kind": "control-room", "session": session });
+    let file: Value = serde_json::from_str(
+        &fs::read_to_string(
+            env.repo
+                .join(".factory/runs")
+                .join(&run)
+                .join(format!("answers/{id}.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file["source"], expected);
+    let answered = env
+        .events(&run)
+        .into_iter()
+        .find(|e| e["type"] == "item-answered")
+        .unwrap();
+    assert_eq!(answered["source"], expected);
+
+    let line = format!("item-answered {id}: approved (from control-room session 0f3c9a2e)\n");
+    let status = env.ok(&["run", "status", &run]);
+    assert!(status.contains(&line), "{line}\n---\n{status}");
+    let next = env.prompt(session, "and now?").stdout;
+    assert!(next.contains(&line), "{line}\n---\n{next}");
+}
+
 // ---- both hooks inside a worker
 
 #[test]

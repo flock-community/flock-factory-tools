@@ -162,13 +162,13 @@ Fixed before the run, by `factory sync <factory> <product-repo>`:
 | `skills/`, `workers/<name>/skills/`, `x-skill-sources` | `.claude/skills/<name>/` (sources fetched at their commit into a cache). Every worker can load every skill; a worker's prompt lists its own |
 | Control room | `.claude/commands/` (`/factory`, `/gate`) and two hooks in `.claude/settings.json`: `UserPromptSubmit` → `factory hook user-prompt`, `PreToolUse` → `factory hook pre-tool` |
 
-`sync` records the factory version, skill commits and file hashes in `.factory/sync.lock`. The runtime refuses to start a worker whose files don't match it.
+`sync` records the factory version, skill commits and file hashes in `.factory/sync.lock`. `drive` refuses a repo that was never synced or whose lock is for another factory version, and no worker starts whose files don't match the lock.
 
 - **Allow-list.** With `dontAsk`, a call that changes something and that no allow rule covers is denied. Read-only shell commands (`cat`, `ls`, `git status`) run without an allow rule, so only a worker whose tools leave out `Bash` has no shell. All allow rules are in the `--settings` file: Claude Code ignores a project file's allow rules in a folder nobody has trusted.
 - **Settings are validated by `sync` and by `factory validate`.** A hook folder's `settings.json` may hold `hooks` and `permissions` only, in the shapes Claude Code expects. Claude Code silently ignores a settings file it finds invalid, and every deny rule with it.
 - **Added for every worker:** deny every `factory run`, `factory hook` and `factory orf` command and `orf` itself, deny git commands that change anything, deny reading and writing `.factory/**` and writing `.claude/**`. Workers may read git, not change it.
 - **Checked again at the quiet point:** the branch head must be where the runtime left it, and every changed path must be covered by a write rule of a stage that just ended. Path rules are read as Claude Code reads them: one without a `/` matches at any depth, one with a `/` from the worktree's root. If not, those stages have failed and the worktree goes back to the last commit. Deny rules are best effort inside a shell; this check isn't.
-- **ORF.** `factory review append <event>` is a worker's only way to the review log. The event is a file, `-` for standard input, or the JSON itself. A review worker may write no file and Claude Code denies a here-document, so it passes the JSON itself, in single quotes. It walks up its parent processes to one the runtime started (the worker's `pid` file), takes the run, the worker name and its `x-version` from there, sets `actor` (type `agent`), and hands the event to the ORF module. There is no token, so there is nothing to read or pass on; outside a worker's process tree the command refuses. A worker can't close a thread as someone else, and the ORF module needs to know nothing about runs.
+- **ORF.** `factory review append <event>` is a worker's only way to the review log; the launcher puts the folder of the running `factory` first on the worker's `PATH`, so it is the same program that drives the run. The event is a file, `-` for standard input, or the JSON itself. A review worker may write no file and Claude Code denies a here-document, so it passes the JSON itself, in single quotes. It walks up its parent processes to one the runtime started (the worker's `pid` file), takes the run, the worker name and its `x-version` from there, sets `actor` (type `agent`), and hands the event to the ORF module. There is no token, so there is nothing to read or pass on; outside a worker's process tree the command refuses. A worker can't close a thread as someone else, and the ORF module needs to know nothing about runs.
 - **Answers.** `run answer`, `drive` and `resume` refuse to run inside a worker's process tree or from a Claude Code tool call (`CLAUDECODE` is set there), whatever the deny rules say.
 - **Synced files are committed.** `.claude/skills/`, `.claude/commands/` and the two hooks in `.claude/settings.json` are written in the product repo and you commit them, so every run's worktree has them. `sync` only touches its own entries. `run start` refuses when they don't match `sync.lock`.
 - **`Stop` hooks.** One that exits 2 keeps a worker going until `--max-turns`. A hook should let the worker stop when its input says `stop_hook_active`.
@@ -253,6 +253,7 @@ Confirmed by running Claude Code 2.1.352 headless on 2026-12-18 (about 45 runs):
 - An allow rule `Bash(factory review append:*)` covers the command with inline JSON, also over several lines, and behind a pipe. A here-document is denied whatever the rule, and so is a chain (`&&`) with a command that isn't allowed. `--tools` accepts `Skill`.
 - `UserPromptSubmit` fires for the prompt, and its output reaches the model. A turn Claude Code starts by itself (after a `Stop` hook) doesn't reach it. Its input has no field for who typed.
 
+- The project's hooks also run in every worker, so a hook command that fails there blocks the worker's tool calls. `--disallowedTools ''` is accepted. A real two-stage run (write a file, append one review comment) ended `done` for 0.0024 USD.
 - `UserPromptSubmit` gets `/gate …` as typed, not the expanded command. Exit 2 blocks the prompt, shows the hook's stderr and runs no model turn; exit 1 lets the prompt through and drops the hook's output.
 - `PreToolUse` denies with exit 2 and the reason on stderr; the call is listed in `permission_denials`.
 - A hook process and a tool call both get `CLAUDECODE=1`. Only a hook gets `CLAUDE_PROJECT_DIR`; `AI_AGENT` ends in `_harness` for a hook and `_agent` for a tool call.
@@ -261,6 +262,4 @@ Still to confirm, in the interactive app: how a `/gate` blocked by the hook look
 
 Also for M4:
 
-- The launcher reports the session id Claude Code really used; the runtime resumes with that one.
-- `resume` puts the worktree back at the recorded head, not at wherever a dead worker left it.
 - Every answer records where it came from; the pull request lists the answers.

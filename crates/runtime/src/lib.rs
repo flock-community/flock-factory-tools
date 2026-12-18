@@ -44,8 +44,8 @@ pub use seam::{
     Purpose, RandomIds, Resume, Review, SeamError, SeamResult, SystemClock, Workspace, WriteRules,
 };
 pub use state::{
-    Answer, Cause, END, FactoryRef, Item, ItemKind, Outcome, Phase, RunState, StageState, Status,
-    Summary, rebuild,
+    Answer, AnswerSource, Cause, END, FactoryRef, Item, ItemKind, Outcome, Phase, RunState,
+    StageState, Status, Summary, rebuild,
 };
 pub use store::Store;
 pub use worker::{WorkerProcess, find_worker};

@@ -656,6 +656,13 @@ fn sync_writes_the_files_and_refuses_another_claude_code() {
     );
     assert!(out.ends_with("now commit .claude/ (`git add .claude && git commit`): a run's worktree has only what is committed\n"), "{out}");
     assert!(env.repo.join(".factory/sync.lock").is_file());
+    // `git add .` after a sync must not pick up the workers' files.
+    let exclude = fs::read_to_string(env.repo.join(".git/info/exclude")).unwrap();
+    assert!(exclude.lines().any(|l| l == ".factory/"), "{exclude}");
+    env.ok(&["sync", fixture.to_str().unwrap()]);
+    let again = fs::read_to_string(env.repo.join(".git/info/exclude")).unwrap();
+    assert_eq!(again, exclude, "added once");
+    assert_eq!(env.git(&["status", "--porcelain", "--", ".factory"]), "");
 
     env.script_with(json!({ "plays": {}, "version": "2.0.0" }));
     let (code, _, stderr) = env.factory(&["sync", fixture.to_str().unwrap()]);

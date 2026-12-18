@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Subcommand;
-use runtime::{Error, Event, Item, ItemKind, PsProcesses, Record, RunState, Store};
+use runtime::{AnswerSource, Error, Event, Item, ItemKind, PsProcesses, Record, RunState, Store};
 use serde_json::{Value, json};
 
 /// Lines `user-prompt` adds to a message at most.
@@ -150,7 +150,11 @@ fn user_prompt(input: &Input) -> Result<Verdict, String> {
         // costs the session a summary, not the answer.
         let _ = begin_session(&repo, &input.session);
         // Blocked: the person reads the outcome, and no model turn sees or relays the answer.
-        return Ok(Verdict::Block(gate(&repo, rest.trim_start())));
+        return Ok(Verdict::Block(gate(
+            &repo,
+            rest.trim_start(),
+            &input.session,
+        )));
     }
     news(&repo, &input.session)
 }
@@ -165,7 +169,7 @@ fn from_claude_code_hook() -> bool {
     std::env::var_os("CLAUDE_PROJECT_DIR").is_some() && !agent.ends_with("_agent")
 }
 
-fn gate(repo: &Path, args: &str) -> String {
+fn gate(repo: &Path, args: &str, session: &str) -> String {
     let (id, rest) = word(args);
     if id.is_empty() || rest.trim().is_empty() {
         return format!(
@@ -173,7 +177,7 @@ fn gate(repo: &Path, args: &str) -> String {
             waiting_block(repo)
         );
     }
-    match answer_item(repo, id, rest) {
+    match answer_item(repo, id, rest, session) {
         Ok((answer, notes)) => format!(
             "factory: accepted {id}: {answer}{}. The run's `factory run drive` goes on; \
              if none is running, start one in a terminal.\n",
@@ -205,6 +209,7 @@ fn answer_item<'a>(
     repo: &Path,
     id: &str,
     rest: &'a str,
+    session: &str,
 ) -> Result<(&'a str, Option<&'a str>), Error> {
     let unknown = || Error::UnknownItem { id: id.to_string() };
     let (run, _) = id.rsplit_once('.').ok_or_else(unknown)?;
@@ -227,7 +232,10 @@ fn answer_item<'a>(
         let (answer, notes) = word(rest);
         (answer, Some(notes.trim()).filter(|n| !n.is_empty()))
     };
-    runtime::answer(&store, id, answer, notes)?;
+    let source = AnswerSource::ControlRoom {
+        session: session.to_string(),
+    };
+    runtime::answer(&store, id, answer, notes, &source)?;
     Ok((answer, notes))
 }
 

@@ -10,7 +10,7 @@ use profile::{Check, Edges, Factory, Stage, Target, When};
 use crate::event::{CheckPurpose, CheckResult, Event, StartMode};
 use crate::input::{answers_input, choice_input, render_causes, stage_input};
 use crate::seam::{LaunchResult, Publication, Resume};
-use crate::state::{Cause, END, Item, ItemKind, Outcome, Phase, RunState, Status};
+use crate::state::{AnswerSource, Cause, END, Item, ItemKind, Outcome, Phase, RunState, Status};
 
 /// DESIGN §3 rule 5: the foreman is asked three times at most.
 pub const CHOICE_ATTEMPTS: u32 = 3;
@@ -155,6 +155,8 @@ pub enum Fact {
         answer: String,
         /// The notes.
         notes: Option<String>,
+        /// Where it was given, if the file says.
+        source: Option<AnswerSource>,
     },
     /// The publisher was called.
     Published(Publication),
@@ -722,8 +724,16 @@ impl Turn<'_> {
             (Fact::ChoiceStopped { session, result }, Next::Choose(origin)) => {
                 self.chosen(&origin, session, &result, true);
             }
-            (Fact::Answered { id, answer, notes }, _) if !self.state.status.finished() => {
-                self.answered(id, answer, notes)?;
+            (
+                Fact::Answered {
+                    id,
+                    answer,
+                    notes,
+                    source,
+                },
+                _,
+            ) if !self.state.status.finished() => {
+                self.answered(id, answer, notes, source)?;
             }
             (Fact::Published(publication), Next::Publish) => {
                 self.emit(Event::Published { publication });
@@ -1164,12 +1174,14 @@ impl Turn<'_> {
         id: String,
         answer: String,
         notes: Option<String>,
+        source: Option<AnswerSource>,
     ) -> Result<(), Refusal> {
         let item = check_answer(&self.state, &id, &answer)?.clone();
         self.emit(Event::ItemAnswered {
             id: id.clone(),
             answer: answer.clone(),
             notes: notes.clone(),
+            source,
         });
         if item.kind != ItemKind::Escalation {
             return Ok(());

@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::event::{CheckPurpose, Event, Record};
 use crate::machine::check_answer;
 use crate::seam::Clock;
-use crate::state::{FactoryRef, Item, RunState};
+use crate::state::{AnswerSource, FactoryRef, Item, RunState};
 use crate::store::{AnswerFile, Store, exclusive};
 
 /// A run to create.
@@ -135,14 +135,22 @@ fn waiting(store: &Store, state: &RunState) -> Vec<Item> {
 
 /// `run answer`: writes `answers/<id>.json`, once. Refuses an id that isn't open, an item
 /// that has its answer, and an answer that is not one of a gate's `x-answers`; a question
-/// takes any text. The driver reads the file at its next quiet point.
-pub fn answer(store: &Store, id: &str, answer: &str, notes: Option<&str>) -> Result<(), Error> {
+/// takes any text. The driver reads the file at its next quiet point. The source goes into the
+/// record as given: nothing here can check it.
+pub fn answer(
+    store: &Store,
+    id: &str,
+    answer: &str,
+    notes: Option<&str>,
+    source: &AnswerSource,
+) -> Result<(), Error> {
     let state = store.state()?;
     check_answer(&state, id, answer)?;
     store.write_answer(&AnswerFile {
         id: id.to_string(),
         answer: answer.to_string(),
         notes: notes.map(str::to_string),
+        source: Some(source.clone()),
     })
 }
 

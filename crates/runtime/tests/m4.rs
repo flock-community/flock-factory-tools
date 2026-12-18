@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{FakeProcesses, OWN_PID, World, done, exit};
-use runtime::{ItemKind, Phase, Progress, Status, find_worker, review_input, sign};
+use common::{FakeProcesses, OWN_PID, World, done, exit, questions};
+use runtime::{AnswerSource, ItemKind, Phase, Progress, Status, find_worker, review_input, sign};
 use serde_json::{Value, json};
 
 // ---- the quiet point
@@ -460,13 +460,97 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
         "- `review-full`, round 1: approved with a nit\n",
         "## Checks\n\n- `verify-build`, round 1: `run: ./gradlew check` failed\n- `verify-build`, round 2: `run: ./gradlew check` passed\n",
         "- `verify-findings`, round 1: `orf: no-open-blocking` passed\n",
-        "## Review\n\n- Verdicts: reviewer@1.0.0 APPROVE (stale)\n- Open threads: 1, blocking: 0\n",
     ] {
         assert!(body.contains(part), "{part}\n---\n{body}");
     }
+    let opened = &w.of("item-opened")[0];
+    let answered = &w.of("item-answered")[0];
+    let answers = format!(
+        "\n## Answers\n\n- `{}`, gate `merge` of `{}`, round 1: merge — {}, from a terminal\n",
+        opened["id"].as_str().unwrap(),
+        opened["stage"].as_str().unwrap(),
+        answered["at"].as_str().unwrap()
+    );
+    let review = "\n## Review\n\n- Verdicts: reviewer@1.0.0 APPROVE (stale)\n- Open threads: 1, blocking: 0\n";
+    assert!(
+        body.contains(&format!("{answers}{review}")),
+        "the answers come after the checks, before the review\n---\n{body}"
+    );
+    assert!(body.find("## Checks") < body.find("## Answers"), "{body}");
     let event = &w.of("published")[0];
     assert_eq!(event["pushed"], true);
     assert_eq!(event["pull_request"], "https://example.com/pr/1");
+}
+
+#[test]
+fn the_pull_request_lists_every_answer_with_its_source_in_order() {
+    let w = World::new("pull-request-answers");
+    w.launcher.choose("ticket");
+    w.launcher.then("ticket", |_| {
+        questions(&["Which stores?", "Which currency?"])
+    });
+    assert_eq!(w.drive(), Progress::Waiting);
+    let open = w.open();
+    let session = "0f3c9a2e-1b4d-4c8e-9f00-123456789abc";
+    let room = AnswerSource::ControlRoom {
+        session: session.into(),
+    };
+    let long = "x".repeat(250);
+    runtime::answer(&w.store, &open[0].id, "Dutch\nstores", Some(&long), &room).unwrap();
+    // An answer file from before answers had a source.
+    fs::write(
+        w.store.dir().join(format!("answers/{}.json", open[1].id)),
+        json!({ "id": open[1].id, "answer": "EUR", "notes": null }).to_string(),
+    )
+    .unwrap();
+    assert_eq!(w.drive(), Progress::Waiting);
+    let gate = w.only(ItemKind::Gate);
+    w.answer(&gate.id, "approved", Some("Looks right."));
+    assert_eq!(w.drive(), Progress::Done);
+
+    let at: Vec<String> = w
+        .of("item-answered")
+        .iter()
+        .map(|e| e["at"].as_str().unwrap().to_string())
+        .collect();
+    let expected = format!(
+        "\n## Answers\n\n\
+         - `{}`, question of `ticket`: Dutch / stores — notes: {}… — {}, from control-room session {session}\n\
+         - `{}`, question of `ticket`: EUR — {}, source not recorded\n\
+         - `{}`, gate `approve` of `ticket`, round 1: approved — notes: Looks right. — {}, from a terminal\n\
+         \n## Review\n",
+        open[0].id,
+        "x".repeat(199),
+        at[0],
+        open[1].id,
+        at[1],
+        gate.id,
+        at[2],
+    );
+    let body = &w.publisher.calls()[0].body;
+    assert!(body.contains(&expected), "{expected}\n---\n{body}");
+}
+
+#[test]
+fn a_pull_request_without_answers_has_no_answers_section() {
+    let created = runtime::Event::RunCreated {
+        id: "run-1".into(),
+        factory: runtime::FactoryRef {
+            reference: "f".into(),
+            name: "f".into(),
+            version: "1.0.0".into(),
+        },
+        ticket: None,
+        branch: "factory/run-1".into(),
+        input: "An idea.".into(),
+    };
+    let state = runtime::rebuild([&created]).unwrap();
+    let (_, body) = runtime::pull_request(&state, &[], "");
+    assert!(!body.contains("## Answers"), "{body}");
+    assert!(
+        body.contains("## Checks\n\nNone ran.\n\n## Review\n"),
+        "{body}"
+    );
 }
 
 // ---- what a launcher reports beyond the exit code

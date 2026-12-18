@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use profile::Factory;
 use runtime::{
-    Clock, CommandRequest, CommandResult, Commands, Driver, Error, Ids, Item, ItemKind,
-    LaunchRequest, LaunchResult, Launcher, NewRun, Processes, Progress, Publication,
+    AnswerSource, Clock, CommandRequest, CommandResult, Commands, Driver, Error, Ids, Item,
+    ItemKind, LaunchRequest, LaunchResult, Launcher, NewRun, Processes, Progress, Publication,
     PublishRequest, Publisher, Purpose, Record, Review, RunState, SeamResult, Seams, Store,
     Workspace, WriteRules,
 };
@@ -769,7 +769,8 @@ impl World {
     }
 
     pub fn answer(&self, id: &str, answer: &str, notes: Option<&str>) {
-        runtime::answer(&self.store, id, answer, notes).expect("the answer is accepted");
+        runtime::answer(&self.store, id, answer, notes, &AnswerSource::Terminal)
+            .expect("the answer is accepted");
     }
 
     /// Answers the one open gate.

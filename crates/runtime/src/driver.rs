@@ -358,6 +358,7 @@ impl<'a> Driver<'a> {
                     id,
                     answer: file.answer,
                     notes: file.notes,
+                    source: file.source,
                 })?;
             }
         }

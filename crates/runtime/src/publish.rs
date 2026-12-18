@@ -11,14 +11,18 @@ use crate::git::git;
 use crate::process::unlocated;
 use crate::review;
 use crate::seam::{Publication, PublishRequest, Publisher, SeamResult};
-use crate::state::RunState;
+use crate::state::{AnswerSource, ItemKind, RunState};
 
 /// A title longer than this is cut: GitHub shows titles on one line.
 const TITLE_CHARS: usize = 100;
 
+/// Notes longer than this are cut in the pull request; the events keep them whole.
+const NOTES_CHARS: usize = 200;
+
 /// The pull request's title and body. The title is the ticket key, when there is one, and the
 /// first line of the run's input; the body holds the ticket key, the run id, each stage's last
-/// summary, every check that ran with its result, and a summary of the review.
+/// summary, every check that ran with its result, every answer with where it came from, and a
+/// summary of the review.
 pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (String, String) {
     let first = state
         .input
@@ -79,9 +83,70 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
         body.push_str("None ran.\n");
     }
 
+    body.push_str(&answers(state, records));
+
     body.push_str("\n## Review\n\n");
     body.push_str(&review_summary(review));
     (title, body)
+}
+
+/// DESIGN §4: nothing proves a person answered, so the pull request shows every answer and
+/// where it came from, for the person to spot one they didn't give before they merge.
+fn answers(state: &RunState, records: &[Record]) -> String {
+    let one_line = |text: &str| text.trim().replace('\n', " / ");
+    let mut out = String::new();
+    for record in records {
+        let Event::ItemAnswered {
+            id,
+            answer,
+            notes,
+            source,
+        } = &record.event
+        else {
+            continue;
+        };
+        let Some(item) = state.items.iter().find(|item| &item.id == id) else {
+            continue;
+        };
+        let stage = item.stage.as_deref().unwrap_or("start");
+        let what = match item.kind {
+            ItemKind::Gate => format!(
+                "gate `{}` of `{stage}`, round {}",
+                item.gate.as_deref().unwrap_or("?"),
+                item.round
+            ),
+            ItemKind::Question => format!("question of `{stage}`"),
+            ItemKind::Escalation => format!("escalation of `{stage}`, round {}", item.round),
+        };
+        let notes = match notes.as_deref().map(one_line) {
+            Some(notes) if !notes.is_empty() => {
+                let cut = if notes.chars().count() > NOTES_CHARS {
+                    notes.chars().take(NOTES_CHARS - 1).collect::<String>() + "…"
+                } else {
+                    notes
+                };
+                format!(" — notes: {cut}")
+            }
+            _ => String::new(),
+        };
+        let source = match source {
+            Some(AnswerSource::Terminal) => "from a terminal".to_string(),
+            Some(AnswerSource::ControlRoom { session }) => {
+                format!("from control-room session {session}")
+            }
+            None => "source not recorded".to_string(),
+        };
+        let _ = writeln!(
+            out,
+            "- `{id}`, {what}: {}{notes} — {}, {source}",
+            one_line(answer),
+            record.at
+        );
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!("\n## Answers\n\n{out}")
 }
 
 fn review_summary(text: &str) -> String {

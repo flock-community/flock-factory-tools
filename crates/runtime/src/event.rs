@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::seam::{Denial, Publication};
-use crate::state::{Cause, FactoryRef, Item, Outcome};
+use crate::state::{AnswerSource, Cause, FactoryRef, Item, Outcome};
 
 /// One line of `events.jsonl`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -178,6 +178,9 @@ pub enum Event {
         answer: String,
         /// Notes given with it.
         notes: Option<String>,
+        /// Where it was given; `None` in logs from before answers had a source.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<AnswerSource>,
     },
     /// An escalation answer allows one more round: the stage starts again, or the start
     /// chooses again.
