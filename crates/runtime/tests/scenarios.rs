@@ -1,0 +1,1095 @@
+//! Milestone M3's "Done when": the flock-factory blueprint driven with scripted workers.
+
+mod common;
+
+use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use common::{INPUT, World, done, exit, fixture, output, questions, wait_until};
+use runtime::{
+    Answered, Driver, Error, ItemKind, LaunchResult, NewRun, Phase, Progress, Purpose, Resume,
+    Status,
+};
+use serde_json::{Value, json};
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(ToString::to_string).collect()
+}
+
+// ---- happy paths
+
+#[test]
+fn define_flow_takes_an_idea_to_an_approved_ticket() {
+    let w = World::new("define");
+    w.launcher.choose("ticket");
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    assert_eq!(w.state().status, Status::Waiting);
+
+    // Both start edges are eligible, so the foreman chose, and the code checked the choice.
+    let asked = &w.launcher.choices()[0];
+    assert_eq!(asked.worker, "foreman");
+    assert_eq!(asked.stage, None);
+    assert_eq!(
+        asked.purpose,
+        Purpose::Choice {
+            eligible: strings(&["ticket", "prepare"]),
+            attempt: 1
+        }
+    );
+    assert!(
+        asked
+            .input
+            .contains("The run starts from an idea or a request.")
+    );
+
+    let ticket = &w.launcher.stage("ticket")[0];
+    assert_eq!(ticket.worker, "ticket-writer");
+    assert_eq!(ticket.round, 1);
+    assert_eq!(ticket.worktree, w.store.worktree());
+    assert_eq!(ticket.dir, w.store.dir().join("workers/ticket-1"));
+    assert!(ticket.input.contains(INPUT));
+    assert!(
+        ticket
+            .input
+            .contains("Grill until each behaviour has an example")
+    );
+    assert_eq!(
+        fs::read_to_string(ticket.dir.join("input.md")).unwrap(),
+        ticket.input
+    );
+    let result: Value =
+        serde_json::from_str(&fs::read_to_string(ticket.dir.join("result.json")).unwrap()).unwrap();
+    assert_eq!(result["structured_output"]["summary"], "ticket done");
+
+    let gate = w.only(ItemKind::Gate);
+    assert_eq!(gate.stage.as_deref(), Some("ticket"));
+    assert_eq!(gate.gate.as_deref(), Some("approve"));
+    assert_eq!(gate.answers, ["approved", "revise"]);
+    assert!(gate.prompt.starts_with("Read the tickets"));
+    assert!(gate.evidence.contains("ticket done"));
+
+    // Polling again changes nothing.
+    let before = w.types();
+    assert_eq!(w.drive(), Progress::Waiting);
+    assert_eq!(w.types(), before);
+
+    w.answer(&gate.id, "approved", None);
+    assert_eq!(w.drive(), Progress::Done);
+    assert_eq!(w.state().status, Status::Done);
+    assert_eq!(w.round("ticket"), 1);
+    assert!(w.open().is_empty());
+
+    let published = w.publisher.calls();
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].run, "run-1");
+    assert_eq!(published[0].branch, "factory/run-1");
+    assert_eq!(published[0].head, w.workspace.current());
+
+    assert_eq!(w.drive(), Progress::Done);
+    assert_eq!(w.publisher.calls().len(), 1, "published once");
+}
+
+#[test]
+fn deliver_flow_takes_a_ticket_to_the_merge_gate_and_the_end() {
+    let w = World::new("deliver");
+    w.deliver(0.8);
+
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let mut order = w.launcher.order();
+    order[1..3].sort();
+    assert_eq!(
+        order,
+        [
+            "prepare",
+            "acceptance-tests",
+            "build",
+            "verify-build",
+            "risk",
+            "qa-run",
+            "review-full",
+            "verify-findings",
+            "merge"
+        ]
+    );
+    assert_eq!(
+        w.launcher.choices().len(),
+        1,
+        "only the start needed a choice"
+    );
+
+    // One commit per quiet point, and the review's diff follows the head.
+    assert_eq!(w.workspace.commits().len(), 8);
+    let view = w.review.view();
+    assert_eq!(view["diff"]["base"], "c0");
+    assert_eq!(view["diff"]["head"], "c8");
+    assert_eq!(view["diff"]["run"], "run-1");
+    assert_eq!(view["diff"].get("ticket"), None);
+    let diffs = w
+        .review
+        .events()
+        .iter()
+        .filter(|e| e["type"] == "diff")
+        .count();
+    assert_eq!(diffs, 9, "one at the start and one per commit");
+
+    // Later stages get the summaries of the stages before them.
+    let merge = &w.launcher.stage("merge")[0];
+    for summary in ["prepare done", "build done", "verify-findings done"] {
+        assert!(merge.input.contains(summary), "{}", merge.input);
+    }
+
+    w.answer_gate("merge", "merge", None);
+    assert_eq!(w.drive(), Progress::Done);
+    assert_eq!(w.publisher.calls().len(), 1);
+    assert_eq!(w.publisher.calls()[0].head, "c8");
+    for stage in &w.factory.blueprint.stages {
+        let expected = u64::from(!["ticket", "review-light"].contains(&stage.name.as_str()));
+        assert_eq!(w.round(&stage.name), expected, "{}", stage.name);
+    }
+}
+
+// ---- failures
+
+#[test]
+fn a_failing_check_sends_the_run_to_on_fail_with_the_output() {
+    let w = World::new("check-fails");
+    w.deliver(0.8);
+    let long: String = (1..=250).map(|n| format!("line {n}\n")).collect();
+    w.commands.then("./gradlew check", false, &long);
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+
+    let build = w.launcher.stage("build");
+    assert_eq!(build.len(), 2);
+    assert_eq!(build[1].round, 2);
+    let input = &build[1].input;
+    assert!(input.contains("./gradlew check"), "{input}");
+    assert!(input.contains("verify-build"));
+    assert!(input.contains("line 250\n"));
+    assert!(input.contains("line 51\n"));
+    assert!(!input.contains("line 50\n"), "only the last 200 lines");
+
+    assert_eq!(w.round("build"), 2);
+    assert_eq!(w.round("verify-build"), 2);
+    assert_eq!(w.round("acceptance-tests"), 1);
+
+    let log = fs::read_to_string(w.store.dir().join("checks/verify-build-1.log")).unwrap();
+    assert!(log.contains("./gradlew check") && log.contains("line 1\n"));
+    assert!(w.store.dir().join("checks/verify-build-2.log").exists());
+
+    let calls = w.commands.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].command, "./gradlew check");
+    assert_eq!(calls[0].timeout, Some(1800));
+    assert_eq!(calls[0].worktree, w.store.worktree());
+
+    let failed = w.of("stage-failed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["stage"], "verify-build");
+    assert_eq!(failed[0]["on_fail"], "build");
+    let report = runtime::status(&w.store).unwrap();
+    assert_eq!(report.failed_checks.len(), 1);
+    assert_eq!(
+        report.failed_checks[0].stage.as_deref(),
+        Some("verify-build")
+    );
+}
+
+#[test]
+fn an_open_blocking_thread_sends_the_run_back_with_the_thread() {
+    let w = World::new("blocking");
+    w.deliver(0.8);
+    let review = w.review.clone();
+    w.launcher.then("qa-run", move |_| {
+        review.blocking("bug-1", "qa", "The price is negative for an unknown store.");
+        done("found a bug")
+    });
+    let review = w.review.clone();
+    w.launcher.then("qa-run", move |_| {
+        review.resolve("bug-1", "qa");
+        done("the bug is gone")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+
+    let build = w.launcher.stage("build");
+    assert_eq!(build.len(), 2);
+    assert!(build[1].input.contains("bug-1"), "{}", build[1].input);
+    assert!(
+        build[1]
+            .input
+            .contains("The price is negative for an unknown store.")
+    );
+    assert_eq!(w.round("qa-run"), 2);
+    assert_eq!(runtime::open_threads(w.review.as_ref()).unwrap().len(), 0);
+}
+
+#[test]
+fn every_kind_of_worker_failure_fails_the_stage() {
+    let kinds: Vec<(&str, LaunchResult, &str)> = vec![
+        ("exit-code", exit(1), "exit code 1"),
+        (
+            "is-error",
+            LaunchResult {
+                is_error: true,
+                ..done("looks fine")
+            },
+            "is_error",
+        ),
+        (
+            "no-output",
+            LaunchResult {
+                structured_output: None,
+                ..done("")
+            },
+            "no structured output",
+        ),
+        ("not-an-object", output(json!("done")), "malformed"),
+        (
+            "unknown-status",
+            output(json!({ "status": "finished", "summary": "x" })),
+            "malformed",
+        ),
+        (
+            "no-summary",
+            output(json!({ "status": "done" })),
+            "malformed",
+        ),
+        (
+            "no-questions",
+            output(json!({ "status": "questions", "questions": [] })),
+            "malformed",
+        ),
+        (
+            // Stopped by the runtime for running too long: failed, even with SIGTERM's code.
+            "timed-out",
+            LaunchResult {
+                timed_out: true,
+                ..exit(143)
+            },
+            "timed out",
+        ),
+        (
+            "questions",
+            questions(&["Which store?"]),
+            "without x-questions",
+        ),
+    ];
+    for (name, result, reason) in kinds {
+        let w = World::new(&format!("worker-fails-{name}"));
+        w.deliver(0.8);
+        w.launcher.then("build", move |_| result.clone());
+
+        assert_eq!(w.drive(), Progress::Waiting, "{name}");
+        w.only(ItemKind::Gate);
+
+        let build = w.launcher.stage("build");
+        assert_eq!(build.len(), 2, "{name}");
+        assert_eq!(build[1].round, 2, "{name}");
+        assert!(
+            build[1].input.contains(reason),
+            "{name}: {}",
+            build[1].input
+        );
+        let failed = w.of("stage-failed");
+        assert_eq!(failed.len(), 1, "{name}");
+        assert_eq!(failed[0]["stage"], "build");
+        assert_eq!(failed[0]["on_fail"], "build");
+        // The join waited for the second build.
+        assert_eq!(w.round("verify-build"), 1, "{name}");
+        assert_eq!(w.round("acceptance-tests"), 1, "{name}");
+    }
+}
+
+#[test]
+fn a_failed_worker_goes_to_the_stages_on_fail() {
+    let w = World::new("worker-fails-on-fail");
+    w.deliver(0.8);
+    w.launcher.then("verify-build", |_| exit(2));
+
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let build = w.launcher.stage("build");
+    assert_eq!(build.len(), 2);
+    assert!(build[1].input.contains("verify-build"));
+    assert!(build[1].input.contains("exit code 2"));
+    assert_eq!(w.commands.calls().len(), 1, "no check ran for the failure");
+    assert_eq!(w.round("verify-build"), 2);
+}
+
+// ---- interrupted
+
+#[test]
+fn an_interrupted_worker_is_resumed_in_the_same_round() {
+    let w = World::new("interrupted");
+    w.deliver(0.8);
+    w.launcher.then("build", |_| exit(143));
+
+    assert_eq!(w.drive(), Progress::Interrupted);
+    let state = w.state();
+    assert_eq!(state.status, Status::Running);
+    assert_eq!(state.stages["build"].phase, Phase::Stopped);
+    assert_eq!(state.stages["acceptance-tests"].phase, Phase::Stopped);
+    assert_eq!(
+        w.workspace.commit_calls(),
+        1,
+        "nothing committed after prepare"
+    );
+    assert!(w.of("stage-failed").is_empty());
+    assert_eq!(
+        w.of("interrupted")[0]["stages"],
+        json!(["build", "acceptance-tests"])
+    );
+    assert!(!w.store.dir().join("lock").exists());
+
+    // Only `resume` starts the stages again.
+    assert_eq!(w.drive(), Progress::Interrupted);
+    assert_eq!(w.launcher.order().len(), 3);
+    assert_eq!(w.workspace.restores(), 0);
+
+    assert_eq!(w.resume(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+    assert_eq!(w.workspace.restores(), 1);
+    for stage in ["build", "acceptance-tests"] {
+        let calls = w.launcher.stage(stage);
+        assert_eq!(calls.len(), 2, "{stage}");
+        assert_eq!(calls[0].round, 1);
+        assert_eq!(calls[1].round, 1, "{stage}: the same round");
+        assert_eq!(calls[1].dir, calls[0].dir);
+        assert_eq!(calls[1].input, calls[0].input);
+        assert_ne!(calls[1].session, calls[0].session, "a fresh session");
+        assert_eq!(w.round(stage), 1);
+    }
+    assert_eq!(w.round("verify-build"), 1);
+    let restarts: Vec<_> = w
+        .of("stage-started")
+        .into_iter()
+        .filter(|e| e["mode"] == "restart")
+        .collect();
+    assert_eq!(restarts.len(), 2);
+}
+
+// ---- risk routing
+
+#[test]
+fn low_risk_lets_the_foreman_choose_the_review() {
+    let w = World::new("low-risk");
+    w.deliver(0.29);
+    w.launcher.choose("review-light");
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+
+    let asked = &w.launcher.choices()[1];
+    assert_eq!(asked.stage.as_deref(), Some("qa-run"));
+    assert_eq!(
+        asked.purpose,
+        Purpose::Choice {
+            eligible: strings(&["review-light", "review-full"]),
+            attempt: 1
+        }
+    );
+    assert!(
+        asked
+            .input
+            .contains("Low risk: the light review is enough.")
+    );
+    assert!(asked.input.contains("Otherwise."));
+    assert_eq!(asked.dir, w.store.dir().join("workers/qa-run-1/choice-1"));
+    let order = w.launcher.order();
+    assert!(order.contains(&"review-light".to_string()));
+    assert!(!order.contains(&"review-full".to_string()));
+    assert!(!order.contains(&"verify-findings".to_string()));
+}
+
+#[test]
+fn high_risk_follows_the_full_review_without_asking() {
+    // 0.3 is not below 0.3. An unscripted choice would panic.
+    let w = World::new("high-risk");
+    w.deliver(0.3);
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+
+    assert_eq!(w.launcher.choices().len(), 1, "only the start");
+    let order = w.launcher.order();
+    assert!(order.contains(&"review-full".to_string()));
+    assert!(!order.contains(&"review-light".to_string()));
+    let evaluated: Vec<_> = w
+        .of("checks-evaluated")
+        .into_iter()
+        .filter(|e| e["purpose"] == "edges")
+        .collect();
+    assert_eq!(evaluated.len(), 1);
+    assert_eq!(evaluated[0]["results"][0]["passed"], false);
+}
+
+#[test]
+fn a_refused_choice_is_asked_again() {
+    let w = World::new("refused-choice");
+    w.deliver(0.1);
+    w.launcher.choose("merge");
+    w.launcher.choose("review-full");
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+
+    let choices = w.launcher.choices();
+    assert_eq!(choices.len(), 3);
+    assert_eq!(
+        choices[2].purpose,
+        Purpose::Choice {
+            eligible: strings(&["review-light", "review-full"]),
+            attempt: 2
+        }
+    );
+    assert!(choices[2].input.contains("`merge`"), "{}", choices[2].input);
+    assert_eq!(
+        choices[1].dir,
+        w.store.dir().join("workers/qa-run-1/choice-1")
+    );
+    assert_eq!(
+        choices[2].dir,
+        w.store.dir().join("workers/qa-run-1/choice-2")
+    );
+    assert!(choices[1].dir.join("result.json").exists());
+    let exits = w.of("choice-exited");
+    assert_eq!(exits[1]["accepted"], false);
+    assert_eq!(exits[1]["choice"], "merge");
+    assert_eq!(exits[2]["accepted"], true);
+    assert_eq!(w.round("merge"), 1);
+    assert_eq!(w.round("review-full"), 1);
+    assert_eq!(w.round("qa-run"), 1);
+}
+
+#[test]
+fn three_bad_choices_open_the_escalation_gate() {
+    let w = World::new("bad-choices");
+    w.deliver(0.1);
+    w.launcher.choose("merge");
+    w.launcher.choose_with(|_| exit(1));
+    w.launcher
+        .choose_with(|_| output(json!({ "stage": "review-light" })));
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    assert_eq!(w.state().status, Status::Escalated);
+    assert_eq!(w.launcher.choices().len(), 4, "three attempts, no fourth");
+    let gate = w.only(ItemKind::Escalation);
+    assert_eq!(gate.stage.as_deref(), Some("qa-run"));
+    assert_eq!(gate.answers, ["continue", "rework", "stop"]);
+    assert!(w.launcher.stage("review-light").is_empty());
+    assert!(w.launcher.stage("review-full").is_empty());
+
+    // `continue` gives the stage one more round, and the choice is asked afresh.
+    w.answer(&gate.id, "continue", None);
+    w.launcher.choose("review-light");
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+    assert_eq!(w.round("qa-run"), 2);
+    assert_eq!(w.round("review-light"), 1);
+}
+
+// ---- parallel and join
+
+#[test]
+fn build_and_acceptance_tests_run_together_and_the_join_starts_once() {
+    let w = World::new("parallel");
+    w.deliver(0.8);
+    let peak = w.launcher.peak();
+    let acceptance_ended = Arc::new(AtomicBool::new(false));
+    let (both, ended) = (peak.clone(), acceptance_ended.clone());
+    w.launcher.then("build", move |_| {
+        wait_until("both workers run", || both.load(Ordering::SeqCst) == 2);
+        wait_until("acceptance-tests has ended", || {
+            ended.load(Ordering::SeqCst)
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        done("built")
+    });
+    w.launcher.then("acceptance-tests", move |_| {
+        wait_until("both workers run", || peak.load(Ordering::SeqCst) == 2);
+        acceptance_ended.store(true, Ordering::SeqCst);
+        done("tests written")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+
+    assert_eq!(w.launcher.most(), 2);
+    let (build, tests) = (
+        &w.launcher.stage("build")[0],
+        &w.launcher.stage("acceptance-tests")[0],
+    );
+    assert_eq!(build.worktree, tests.worktree);
+    assert_ne!(build.session, tests.session);
+    assert_eq!(w.launcher.stage("verify-build").len(), 1);
+    assert_eq!(w.round("verify-build"), 1);
+
+    // One commit for both, then each ended stage in the order they ended.
+    let types = w.types();
+    let at = types
+        .iter()
+        .position(|t| t == "worker-exited")
+        .expect("prepare exits")
+        + 1;
+    let quiet = types[at..]
+        .iter()
+        .position(|t| t == "worker-exited")
+        .unwrap()
+        + at;
+    assert_eq!(
+        types[quiet..quiet + 6],
+        [
+            "worker-exited",
+            "worker-exited",
+            "committed",
+            "edges-followed",
+            "edges-followed",
+            "stage-started"
+        ]
+    );
+    let events = w.events();
+    assert_eq!(events[quiet]["stage"], "acceptance-tests");
+    assert_eq!(events[quiet + 1]["stage"], "build");
+    assert_eq!(events[quiet + 3]["stage"], "acceptance-tests");
+    assert_eq!(events[quiet + 4]["stage"], "build");
+    assert_eq!(events[quiet + 5]["stage"], "verify-build");
+    let (message, head) = &w.workspace.commits()[1];
+    assert!(message.contains("build") && message.contains("acceptance-tests"));
+    assert_eq!(head, "c2");
+    assert_eq!(events[quiet + 2]["head"], "c2");
+}
+
+#[test]
+fn the_join_waits_for_a_branch_that_fails_and_runs_again() {
+    let w = World::new("join-rerun");
+    w.deliver(0.8);
+    w.launcher.then("acceptance-tests", |_| exit(1));
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+
+    let mut order = w.launcher.order();
+    order[1..3].sort();
+    assert_eq!(
+        order[..5],
+        [
+            "prepare",
+            "acceptance-tests",
+            "build",
+            "acceptance-tests",
+            "verify-build"
+        ]
+    );
+    assert_eq!(w.round("acceptance-tests"), 2);
+    assert_eq!(w.round("build"), 1);
+    assert_eq!(w.round("verify-build"), 1);
+}
+
+// ---- round limit
+
+/// `./gradlew check` fails three times, so `build` would start a fourth time.
+fn exhausted(name: &str) -> (World, String) {
+    let w = World::new(name);
+    w.deliver(0.8);
+    for n in 1..=3 {
+        w.commands
+            .then("./gradlew check", false, &format!("failure {n}\n"));
+    }
+    assert_eq!(w.drive(), Progress::Waiting);
+    assert_eq!(w.state().status, Status::Escalated);
+    assert_eq!(w.round("build"), 3);
+    assert_eq!(w.round("verify-build"), 3);
+    let gate = w.only(ItemKind::Escalation);
+    assert_eq!(gate.stage.as_deref(), Some("build"));
+    assert_eq!(gate.answers, ["continue", "rework", "stop"]);
+    assert!(gate.evidence.contains("failure 3"), "{}", gate.evidence);
+    (w, gate.id)
+}
+
+#[test]
+fn past_the_round_limit_continue_allows_one_more_start() {
+    let (w, gate) = exhausted("limit-continue");
+    w.answer(&gate, "continue", Some("not passed on"));
+
+    // The fourth build runs; then `verify-build` is past its own limit.
+    assert_eq!(w.drive(), Progress::Waiting);
+    let build = w.launcher.stage("build");
+    assert_eq!(build.len(), 4);
+    assert_eq!(build[3].round, 4);
+    assert!(build[3].input.contains("failure 3"));
+    assert!(!build[3].input.contains("not passed on"));
+    let next = w.only(ItemKind::Escalation);
+    assert_eq!(next.stage.as_deref(), Some("verify-build"));
+    assert_eq!(w.round("verify-build"), 3);
+    assert_eq!(w.state().stages["build"].granted, 1);
+}
+
+#[test]
+fn past_the_round_limit_rework_adds_the_note() {
+    let (w, gate) = exhausted("limit-rework");
+    w.answer(&gate, "rework", Some("Mock the store repository."));
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    let build = w.launcher.stage("build");
+    assert_eq!(build.len(), 4);
+    assert!(build[3].input.contains("Mock the store repository."));
+    assert!(build[3].input.contains("failure 3"));
+}
+
+#[test]
+fn past_the_round_limit_stop_fails_the_run() {
+    let (w, gate) = exhausted("limit-stop");
+    w.answer(&gate, "stop", None);
+
+    assert_eq!(w.drive(), Progress::Failed);
+    assert_eq!(w.state().status, Status::Failed);
+    assert_eq!(w.launcher.stage("build").len(), 3);
+    assert!(w.publisher.calls().is_empty());
+    assert_eq!(w.drive(), Progress::Failed);
+}
+
+// ---- gates
+
+#[test]
+fn revise_sends_the_ticket_back_with_the_notes() {
+    let w = World::new("revise");
+    w.launcher.choose("ticket");
+    assert_eq!(w.drive(), Progress::Waiting);
+    let first = w.only(ItemKind::Gate);
+
+    w.answer(
+        &first.id,
+        "revise",
+        Some("Add an example for an unknown store."),
+    );
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let ticket = w.launcher.stage("ticket");
+    assert_eq!(ticket.len(), 2);
+    assert_eq!(ticket[1].round, 2);
+    assert!(
+        ticket[1]
+            .input
+            .contains("Add an example for an unknown store."),
+        "{}",
+        ticket[1].input
+    );
+    assert!(ticket[1].input.contains("revise"));
+    assert_eq!(ticket[1].dir, w.store.dir().join("workers/ticket-2"));
+    let second = w.only(ItemKind::Gate);
+    assert_ne!(second.id, first.id);
+    assert_eq!(
+        w.launcher.choices().len(),
+        1,
+        "a gate's answer needs no model"
+    );
+
+    w.answer(&second.id, "approved", None);
+    assert_eq!(w.drive(), Progress::Done);
+    assert_eq!(w.round("ticket"), 2);
+}
+
+#[test]
+fn an_answer_must_fit_the_gate_and_is_given_once() {
+    let w = World::new("answers");
+    w.launcher.choose("ticket");
+    assert_eq!(w.drive(), Progress::Waiting);
+    let gate = w.only(ItemKind::Gate);
+
+    let refused = runtime::answer(&w.store, &gate.id, "maybe", None);
+    assert!(
+        matches!(&refused, Err(Error::AnswerNotAllowed { answer, .. }) if answer == "maybe"),
+        "{refused:?}"
+    );
+    let unknown = runtime::answer(&w.store, "run-1.99", "approved", None);
+    assert!(
+        matches!(unknown, Err(Error::UnknownItem { .. })),
+        "{unknown:?}"
+    );
+    assert!(
+        fs::read_dir(w.store.dir().join("answers"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+
+    w.answer(&gate.id, "approved", Some("Looks right."));
+    let file = w
+        .store
+        .dir()
+        .join("answers")
+        .join(format!("{}.json", gate.id));
+    let written: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        written,
+        json!({ "id": gate.id, "answer": "approved", "notes": "Looks right." })
+    );
+    assert!(
+        w.open().is_empty(),
+        "answered, though no driver has seen it"
+    );
+    let again = runtime::answer(&w.store, &gate.id, "revise", None);
+    assert!(
+        matches!(again, Err(Error::AlreadyAnswered { .. })),
+        "{again:?}"
+    );
+
+    assert_eq!(w.drive(), Progress::Done);
+    let again = runtime::answer(&w.store, &gate.id, "revise", None);
+    assert!(
+        matches!(again, Err(Error::AlreadyAnswered { .. })),
+        "{again:?}"
+    );
+    assert_eq!(w.of("item-answered")[0]["notes"], "Looks right.");
+}
+
+// ---- questions
+
+#[test]
+fn questions_pause_the_run_and_the_same_session_goes_on_with_the_answers() {
+    let w = World::new("questions");
+    w.launcher.choose("ticket");
+    w.launcher.then("ticket", |_| {
+        questions(&["Which stores?", "Which currency?"])
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    assert_eq!(w.state().status, Status::Waiting);
+    let open = w.open();
+    assert_eq!(open.len(), 2);
+    assert!(open.iter().all(|i| i.kind == ItemKind::Question));
+    assert!(open.iter().all(|i| i.answers.is_empty()));
+    assert_eq!(open[0].prompt, "Which stores?");
+    assert_eq!(open[1].prompt, "Which currency?");
+
+    // One answer is not enough.
+    w.answer(&open[0].id, "Dutch and Belgian stores.", None);
+    assert_eq!(w.drive(), Progress::Waiting);
+    assert_eq!(w.launcher.stage("ticket").len(), 1);
+
+    w.answer(&open[1].id, "EUR", Some("No other currency yet."));
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let ticket = w.launcher.stage("ticket");
+    assert_eq!(ticket.len(), 2);
+    assert_eq!(ticket[1].round, 1, "not a new round");
+    assert_eq!(ticket[1].session, ticket[0].session);
+    assert_eq!(ticket[1].dir, ticket[0].dir);
+    assert_eq!(
+        ticket[1].resume,
+        Some(Resume {
+            session: ticket[0].session.clone(),
+            answers: vec![
+                Answered {
+                    question: "Which stores?".into(),
+                    answer: "Dutch and Belgian stores.".into(),
+                    notes: None
+                },
+                Answered {
+                    question: "Which currency?".into(),
+                    answer: "EUR".into(),
+                    notes: Some("No other currency yet.".into())
+                },
+            ]
+        })
+    );
+    assert!(ticket[1].input.contains("Dutch and Belgian stores."));
+    assert!(ticket[1].input.contains("No other currency yet."));
+    assert!(ticket[1].dir.join("input-2.md").exists());
+    assert_eq!(w.round("ticket"), 1);
+
+    // Only now the stage's gate is asked.
+    let gate = w.only(ItemKind::Gate);
+    assert_eq!(gate.gate.as_deref(), Some("approve"));
+    let types = w.types();
+    let asked = types.iter().position(|t| t == "item-opened").unwrap();
+    assert_eq!(
+        types[asked..],
+        [
+            "item-opened",
+            "item-opened",
+            "item-answered",
+            "item-answered",
+            "stage-started",
+            "worker-exited",
+            "committed",
+            "item-opened",
+        ],
+        "checks and gates waited for the worker's outputs"
+    );
+    assert_eq!(w.of("stage-started")[1]["mode"], "resume");
+    w.answer(&gate.id, "approved", None);
+    assert_eq!(w.drive(), Progress::Done);
+}
+
+#[test]
+fn questions_from_a_stage_without_x_questions_fail_it() {
+    let w = World::new("questions-not-allowed");
+    w.deliver(0.8);
+    w.launcher
+        .then("prepare", |_| questions(&["Which ticket?"]));
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    let gate = w.only(ItemKind::Gate);
+    assert_eq!(
+        gate.gate.as_deref(),
+        Some("merge"),
+        "no question was opened"
+    );
+    assert_eq!(w.round("prepare"), 2);
+    assert!(
+        w.launcher.stage("prepare")[1]
+            .input
+            .contains("without x-questions")
+    );
+}
+
+// ---- lock
+
+#[test]
+fn a_second_driver_is_refused_while_the_first_drives() {
+    let w = Arc::new(World::new("second-driver"));
+    w.launcher.choose("ticket");
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (inner, results) = (Arc::downgrade(&w), seen.clone());
+    w.launcher.then("ticket", move |_| {
+        // The first driver is in the middle of `drive` and holds the lock.
+        let inner = inner.upgrade().expect("the world is there while it drives");
+        let lock = fs::read_to_string(inner.store.dir().join("lock")).unwrap();
+        let mut results = results.lock().unwrap();
+        results.push(lock);
+        results.push(format!("{:?}", inner.driver().drive()));
+        results.push(format!("{:?}", inner.driver().resume()));
+        done("tickets written")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let seen = seen.lock().unwrap();
+    let lock: Value = serde_json::from_str(&seen[0]).unwrap();
+    assert_eq!(lock, json!({ "pid": common::OWN_PID, "started": "boot" }));
+    assert!(seen[1].contains("Locked"), "{}", seen[1]);
+    assert!(seen[2].contains("Locked"), "{}", seen[2]);
+    assert!(!w.store.dir().join("lock").exists(), "released on return");
+    assert_eq!(w.launcher.stage("ticket").len(), 1);
+}
+
+#[test]
+fn a_stale_lock_is_taken_over_by_resume_only() {
+    let w = World::new("stale-lock");
+    w.launcher.choose("ticket");
+    assert_eq!(w.drive(), Progress::Waiting);
+    let gate = w.only(ItemKind::Gate);
+    w.answer(&gate.id, "approved", None);
+    let lock = w.store.dir().join("lock");
+    fs::write(&lock, r#"{"pid":4242,"started":"then"}"#).unwrap();
+
+    // The process is gone.
+    let refused = w.try_drive();
+    assert!(
+        matches!(refused, Err(Error::StaleLock { pid: 4242 })),
+        "{refused:?}"
+    );
+    assert!(refused.unwrap_err().to_string().contains("resume"));
+
+    // The process id belongs to another process now.
+    w.processes.alive(4242, "later");
+    let refused = w.try_drive();
+    assert!(
+        matches!(refused, Err(Error::StaleLock { pid: 4242 })),
+        "{refused:?}"
+    );
+
+    // The driver is alive: nobody takes its lock.
+    w.processes.alive(4242, "then");
+    let refused = w.try_drive();
+    assert!(
+        matches!(refused, Err(Error::Locked { pid: 4242 })),
+        "{refused:?}"
+    );
+    let refused = w.try_resume();
+    assert!(
+        matches!(refused, Err(Error::Locked { pid: 4242 })),
+        "{refused:?}"
+    );
+    assert!(
+        w.of("item-answered").is_empty(),
+        "a refused driver does nothing"
+    );
+
+    w.processes.alive(4242, "later");
+    assert_eq!(w.resume(), Progress::Done);
+    assert!(!lock.exists());
+    assert_eq!(w.workspace.restores(), 1);
+}
+
+// ---- events and state on disk
+
+#[test]
+fn the_events_tell_the_story_and_the_state_reloads_from_disk() {
+    let w = World::new("story");
+    w.launcher.choose("ticket");
+
+    let mut driver = w.driver();
+    assert_eq!(driver.drive().unwrap(), Progress::Waiting);
+    drop(driver);
+    w.check_snapshot();
+    let at_the_gate = fs::read_to_string(w.store.dir().join("events.jsonl")).unwrap();
+    assert_eq!(
+        w.types(),
+        [
+            "run-created",
+            "run-started",
+            "choice-needed",
+            "choice-started",
+            "choice-exited",
+            "edges-followed",
+            "stage-started",
+            "worker-exited",
+            "committed",
+            "item-opened",
+        ]
+    );
+
+    // A new driver knows only what is on disk.
+    let gate = w.only(ItemKind::Gate);
+    w.answer(&gate.id, "approved", None);
+    let mut driver = Driver::open(&w.factory, w.store.clone(), w.seams()).unwrap();
+    assert_eq!(driver.state().status, Status::Waiting);
+    assert_eq!(driver.drive().unwrap(), Progress::Done);
+    assert_eq!(driver.state().status, Status::Done);
+    w.check_snapshot();
+
+    let story = fs::read_to_string(w.store.dir().join("events.jsonl")).unwrap();
+    assert!(story.starts_with(&at_the_gate), "nothing is overwritten");
+    assert_eq!(
+        w.types()[10..],
+        ["item-answered", "edges-followed", "run-done", "published"]
+    );
+
+    let events = w.events();
+    let times: Vec<&str> = events.iter().map(|e| e["at"].as_str().unwrap()).collect();
+    assert!(times.is_sorted(), "{times:?}");
+    assert_eq!(events[0]["input"], INPUT);
+    assert_eq!(events[0]["factory"]["version"], "2.0.0");
+    assert_eq!(events[5]["to"], json!(["ticket"]));
+    assert_eq!(events[6]["stage"], "ticket");
+    assert_eq!(events[6]["round"], 1);
+    assert_eq!(events[6]["session"], "session-2");
+    assert_eq!(events[7]["exit_code"], 0);
+    assert_eq!(events[7]["cost_usd"], 0.25);
+    assert_eq!(events[7]["turns"], 4);
+    assert_eq!(events[7]["outcome"]["status"], "done");
+    assert_eq!(
+        events[8],
+        json!({ "at": events[8]["at"], "type": "committed", "head": "c1", "moved": true })
+    );
+    assert_eq!(events[9]["kind"], "gate");
+    assert_eq!(events[10]["answer"], "approved");
+    assert_eq!(events[11]["to"], json!(["end"]));
+
+    let run: Value =
+        serde_json::from_str(&fs::read_to_string(w.store.dir().join("run.json")).unwrap()).unwrap();
+    assert_eq!(run["status"], "done");
+    assert_eq!(
+        run["factory"],
+        json!({ "ref": "examples/flock-factory", "name": "flock-factory", "version": "2.0.0" })
+    );
+    assert_eq!(run["branch"], "factory/run-1");
+    assert_eq!(run["stages"]["ticket"]["round"], 1);
+    assert_eq!(run["items"][0]["answer"]["answer"], "approved");
+    assert_eq!(run["current"], json!([]));
+}
+
+#[test]
+fn a_lost_snapshot_is_rebuilt_from_the_events() {
+    let w = World::new("lost-snapshot");
+    w.launcher.choose("ticket");
+    assert_eq!(w.drive(), Progress::Waiting);
+    let before = w.state();
+    fs::write(w.store.dir().join("run.json"), "{ not json").unwrap();
+
+    assert_eq!(w.state(), before);
+    let gate = w.only(ItemKind::Gate);
+    w.answer(&gate.id, "approved", None);
+    assert_eq!(w.drive(), Progress::Done);
+}
+
+#[test]
+fn a_run_of_another_factory_version_does_not_open() {
+    let w = World::new("other-version");
+    let mut other = fixture();
+    other.version = "2.1.0".into();
+    let refused = Driver::open(&other, w.store.clone(), w.seams());
+    assert!(matches!(refused, Err(Error::FactoryMismatch { .. })));
+}
+
+// ---- library functions
+
+#[test]
+fn a_second_run_for_a_ticket_is_refused_while_the_first_is_unfinished() {
+    let w = World::with("ticket-key", fixture(), Some("PRICE-123"));
+    let new = |id: &'static str, ticket: Option<&'static str>| {
+        let run = NewRun {
+            id,
+            factory: &w.factory,
+            factory_ref: "examples/flock-factory",
+            input: INPUT,
+            ticket,
+            branch: "factory/other",
+        };
+        runtime::create(&w.runs, &run, w.clock.as_ref())
+    };
+
+    let busy = new("run-2", Some("PRICE-123"));
+    assert!(
+        matches!(&busy, Err(Error::TicketBusy { ticket, run }) if ticket == "PRICE-123" && run == "run-1"),
+        "{busy:?}"
+    );
+    assert!(!w.runs.join("run-2").exists());
+    assert!(new("run-3", Some("PRICE-124")).is_ok());
+    assert!(new("run-4", None).is_ok());
+    assert!(matches!(new("run-1", None), Err(Error::RunExists { .. })));
+    assert!(matches!(
+        new("../run-9", None),
+        Err(Error::InvalidId { .. })
+    ));
+
+    // The ticket key is only kept for tracing.
+    w.launcher.choose("ticket");
+    assert_eq!(w.drive(), Progress::Waiting);
+    assert_eq!(w.review.view()["diff"]["ticket"], "PRICE-123");
+    assert_eq!(w.state().ticket.as_deref(), Some("PRICE-123"));
+
+    w.answer_gate("approve", "approved", None);
+    assert_eq!(w.drive(), Progress::Done);
+    assert_eq!(w.publisher.calls()[0].ticket.as_deref(), Some("PRICE-123"));
+    assert!(
+        new("run-5", Some("PRICE-123")).is_ok(),
+        "the first run is done"
+    );
+}
+
+#[test]
+fn status_reports_the_state_the_history_and_what_waits() {
+    let w = World::new("status");
+    let report = runtime::status(&w.store).unwrap();
+    assert_eq!(report.run.status, Status::Created);
+    assert_eq!(report.history.len(), 1);
+
+    w.launcher.choose("ticket");
+    assert_eq!(w.drive(), Progress::Waiting);
+    let report = runtime::status(&w.store).unwrap();
+    assert_eq!(report.run.status, Status::Waiting);
+    assert_eq!(report.run.current, ["ticket"]);
+    assert_eq!(report.open.len(), 1);
+    assert_eq!(report.history.len(), w.types().len());
+    assert!(report.failed_checks.is_empty());
+}

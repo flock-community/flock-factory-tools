@@ -1,0 +1,659 @@
+//! The run's state: what `run.json` holds. It only ever changes by applying an [`Event`], so
+//! folding `events.jsonl` from the start gives the same state.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::event::{CheckPurpose, Event, StartMode};
+use crate::seam::Answered;
+
+/// The edge target that ends the run.
+pub const END: &str = "end";
+
+/// `run.json`'s `status`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    /// Created, not driven yet.
+    Created,
+    /// Stages are running or about to.
+    Running,
+    /// A gate or a question waits for a human.
+    Waiting,
+    /// An escalation gate waits for a human.
+    Escalated,
+    /// An edge reached `end` and nothing was left to do.
+    Done,
+    /// Stopped at an escalation, or stuck.
+    Failed,
+}
+
+impl Status {
+    /// Whether the run is over.
+    pub fn finished(self) -> bool {
+        matches!(self, Status::Done | Status::Failed)
+    }
+}
+
+/// Which factory the run was created with.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct FactoryRef {
+    /// Where the factory came from, as given at `run start`.
+    #[serde(rename = "ref")]
+    pub reference: String,
+    /// The factory's `name`.
+    pub name: String,
+    /// The factory's `x-version`.
+    pub version: String,
+}
+
+/// One run.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct RunState {
+    /// The run id: the directory name, `diff.run`, and the prefix of item ids.
+    pub id: String,
+    /// The factory this run belongs to.
+    pub factory: FactoryRef,
+    /// The ticket key, kept for tracing only.
+    pub ticket: Option<String>,
+    /// The run's branch.
+    pub branch: String,
+    /// The run's input text.
+    pub input: String,
+    /// Where the run is.
+    pub status: Status,
+    /// Why the run failed.
+    pub failure: Option<String>,
+    /// The commit the run started from (`diff.base`).
+    pub base: Option<String>,
+    /// The last commit the driver made or saw (`diff.head`).
+    pub head: Option<String>,
+    /// The stages that are running, waiting or about to start.
+    pub current: Vec<String>,
+    /// `blueprint.start`, handled like a stage that has only edges.
+    pub start: StageState,
+    /// Every stage the run has touched.
+    pub stages: BTreeMap<String, StageState>,
+    /// What the current quiet point still has to handle, in the order it ended. `None` is the
+    /// run's start.
+    pub queue: Vec<Option<String>>,
+    /// Workers have ended since the last commit.
+    pub uncommitted: bool,
+    /// An edge has reached `end`.
+    pub reached_end: bool,
+    /// The publisher has been called.
+    pub published: bool,
+    /// Gates, questions and escalations, open and answered.
+    pub items: Vec<Item>,
+    /// The last summary of every stage that ended `done`, oldest first.
+    pub summaries: Vec<Summary>,
+}
+
+/// One stage in one run.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct StageState {
+    /// How often the stage has started.
+    pub round: u64,
+    /// Starts past `x-max-rounds` that escalation answers allowed.
+    pub granted: u64,
+    /// How often the stage was left through its edges.
+    pub finished: u64,
+    /// Worker launches in this round: 1, plus one per resumed question session or restart.
+    pub launches: u64,
+    /// Foreman launches for this round's edge choice.
+    pub choices: u64,
+    /// Where this round is.
+    pub phase: Phase,
+    /// A start is requested, with what sent the run here.
+    pub pending: Option<Vec<Cause>>,
+    /// The open escalation item that holds this stage back.
+    pub escalation: Option<String>,
+    /// What sent the run here for the current round.
+    pub causes: Vec<Cause>,
+    /// The worker session of the last launch.
+    pub session: Option<String>,
+    /// The answers the session was, or is about to be, resumed with.
+    pub answers: Option<Vec<Answered>>,
+}
+
+impl StageState {
+    /// Running, waiting on a human, or about to start: what a join waits for.
+    pub fn active(&self) -> bool {
+        self.phase != Phase::Idle || self.pending.is_some() || self.escalation.is_some()
+    }
+}
+
+static UNTOUCHED: StageState = StageState {
+    round: 0,
+    granted: 0,
+    finished: 0,
+    launches: 0,
+    choices: 0,
+    phase: Phase::Idle,
+    pending: None,
+    escalation: None,
+    causes: Vec::new(),
+    session: None,
+    answers: None,
+};
+
+/// Where a stage's current round is.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Phase {
+    /// Not in a round.
+    #[default]
+    Idle,
+    /// Its worker runs.
+    Running,
+    /// Its worker was interrupted, or ended next to one that was; only `resume` goes on.
+    Stopped,
+    /// Starts again in the same round.
+    Restart,
+    /// Its worker ended; the quiet point handles it.
+    Ended(Outcome),
+    /// Its questions wait for answers.
+    Questions,
+    /// All questions answered: the same session goes on.
+    Resume,
+    /// Its checks passed.
+    Checked,
+    /// Its gates wait for answers.
+    Gates,
+    /// Ready to follow its edges.
+    Passed,
+    /// Several edges are eligible; the foreman chooses.
+    Choosing {
+        /// The targets the choice must be one of.
+        eligible: Vec<String>,
+        /// Refused answers so far.
+        attempts: u32,
+        /// Why each was refused, for the next attempt's input.
+        refused: Vec<String>,
+        /// The foreman was interrupted; only `resume` goes on.
+        stopped: bool,
+    },
+}
+
+/// How a worker ended, read from its result without a model.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "status", rename_all = "kebab-case")]
+pub enum Outcome {
+    /// `{ "status": "done", "summary": … }`.
+    Done {
+        /// The worker's summary.
+        summary: String,
+    },
+    /// `{ "status": "questions", "questions": […] }` in a stage with `x-questions`.
+    Questions {
+        /// The questions.
+        questions: Vec<String>,
+    },
+    /// The worker failed the stage.
+    Failed {
+        /// Why.
+        reason: String,
+    },
+    /// Exit code 143.
+    Interrupted,
+}
+
+/// What a human can answer.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ItemKind {
+    /// A stage's gate.
+    Gate,
+    /// A worker's question.
+    Question,
+    /// The implicit escalation gate.
+    Escalation,
+}
+
+/// A gate, a question or an escalation.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    /// `<run id>.<n>`: unique over all runs, so `run answer <id>` needs no run.
+    pub id: String,
+    /// What it is.
+    pub kind: ItemKind,
+    /// The stage it belongs to; `None` for an escalation at the run's start.
+    pub stage: Option<String>,
+    /// The stage's round when it opened.
+    pub round: u64,
+    /// The stage's launch that led to it.
+    pub launch: u64,
+    /// The gate's name.
+    pub gate: Option<String>,
+    /// What to show the human.
+    pub prompt: String,
+    /// The only answers accepted; empty for a question, which takes free text.
+    pub answers: Vec<String>,
+    /// What the human can judge it by.
+    pub evidence: String,
+    /// The answer, once given.
+    pub answer: Option<Answer>,
+}
+
+/// A human's answer.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    /// One of the item's answers, or free text for a question.
+    pub answer: String,
+    /// Notes given with it.
+    pub notes: Option<String>,
+}
+
+/// A stage's summary, for the stages after it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    /// The stage.
+    pub stage: String,
+    /// Its round.
+    pub round: u64,
+    /// What its worker said it did.
+    pub summary: String,
+}
+
+/// What sent the run to a stage, beyond a plain edge. It becomes part of the worker's input.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Cause {
+    /// A worker failed its stage.
+    WorkerFailed {
+        /// The stage that failed.
+        stage: String,
+        /// Its round.
+        round: u64,
+        /// Why.
+        reason: String,
+    },
+    /// A check of a stage failed.
+    CheckFailed {
+        /// The stage whose check failed.
+        stage: String,
+        /// Its round.
+        round: u64,
+        /// The check, as `run: <command>` or `orf: …`.
+        check: String,
+        /// The last 200 lines of output, or the failing threads or tags.
+        detail: String,
+    },
+    /// A gate was answered.
+    Gate {
+        /// The stage of the gate.
+        stage: String,
+        /// The gate.
+        gate: String,
+        /// The answer.
+        answer: String,
+        /// The notes given with it.
+        notes: Option<String>,
+    },
+    /// A human let the run go on at an escalation.
+    Escalation {
+        /// Why the run escalated.
+        reason: String,
+        /// `continue` or `rework`.
+        answer: String,
+        /// The note given with `rework`.
+        notes: Option<String>,
+    },
+}
+
+impl RunState {
+    /// A stage's state; a stage the run hasn't touched is idle in round 0.
+    pub fn stage(&self, name: &str) -> &StageState {
+        self.stages.get(name).unwrap_or(&UNTOUCHED)
+    }
+
+    /// A stage's state, or the start's for `None`.
+    pub fn node(&self, origin: &Option<String>) -> &StageState {
+        match origin {
+            Some(name) => self.stage(name),
+            None => &self.start,
+        }
+    }
+
+    fn node_mut(&mut self, origin: &Option<String>) -> &mut StageState {
+        match origin {
+            Some(name) => self.stages.entry(name.clone()).or_default(),
+            None => &mut self.start,
+        }
+    }
+
+    /// Items without an answer.
+    pub fn open_items(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(|item| item.answer.is_none())
+    }
+
+    /// The answer a gate of this stage got in the stage's current round.
+    pub fn gate_answer(&self, stage: &str, gate: &str) -> Option<&Answer> {
+        let round = self.stage(stage).round;
+        self.items
+            .iter()
+            .filter(|item| item.kind == ItemKind::Gate && item.round == round)
+            .filter(|item| item.stage.as_deref() == Some(stage))
+            .find(|item| item.gate.as_deref() == Some(gate))
+            .and_then(|item| item.answer.as_ref())
+    }
+
+    /// A worker or the foreman was stopped, or was running when its driver died.
+    pub fn in_flight(&self) -> bool {
+        self.stages
+            .values()
+            .chain([&self.start])
+            .any(|node| match &node.phase {
+                Phase::Running | Phase::Stopped => true,
+                Phase::Choosing { stopped, .. } => *stopped,
+                _ => false,
+            })
+    }
+
+    fn has_open(&self, stage: &str, kind: ItemKind) -> bool {
+        self.open_items()
+            .any(|item| item.kind == kind && item.stage.as_deref() == Some(stage))
+    }
+
+    fn leave_queue(&mut self, origin: &Option<String>) {
+        self.queue.retain(|queued| queued != origin);
+    }
+
+    /// Apply one event. Needs no factory: every fact that came from the factory is in the event.
+    pub fn apply(&mut self, event: &Event) {
+        match event {
+            Event::RunCreated { .. } | Event::Interrupted { .. } | Event::Resumed { .. } => {}
+            Event::ChoiceStarted { stage, .. } => self.node_mut(stage).choices += 1,
+            Event::RunStarted { base, head } => {
+                self.base = Some(base.clone());
+                self.head = Some(head.clone());
+                self.status = Status::Running;
+                self.start.phase = Phase::Passed;
+                self.queue.push(None);
+            }
+            Event::StageStarted {
+                stage,
+                round,
+                launch,
+                session,
+                mode,
+                ..
+            } => {
+                let node = self.stages.entry(stage.clone()).or_default();
+                if *mode == StartMode::Start {
+                    node.causes = node.pending.take().unwrap_or_default();
+                    node.answers = None;
+                    node.choices = 0;
+                }
+                node.round = *round;
+                node.launches = *launch;
+                node.session = Some(session.clone());
+                node.phase = Phase::Running;
+            }
+            Event::WorkerExited {
+                stage,
+                session,
+                outcome,
+                ..
+            } => {
+                let node = self.stages.entry(stage.clone()).or_default();
+                node.session = Some(session.clone());
+                if *outcome == Outcome::Interrupted {
+                    node.phase = Phase::Stopped;
+                } else {
+                    node.phase = Phase::Ended(outcome.clone());
+                    self.queue.push(Some(stage.clone()));
+                    self.uncommitted = true;
+                }
+            }
+            Event::Committed { head, .. } => {
+                self.head = Some(head.clone());
+                self.uncommitted = false;
+                // Only now: a summary of work that was never committed describes nothing.
+                for name in self.queue.clone().into_iter().flatten() {
+                    let node = self.stage(&name);
+                    if let Phase::Ended(Outcome::Done { summary }) = &node.phase {
+                        let summary = Summary {
+                            stage: name.clone(),
+                            round: node.round,
+                            summary: summary.clone(),
+                        };
+                        self.summaries.retain(|earlier| earlier.stage != name);
+                        self.summaries.push(summary);
+                    }
+                }
+            }
+            Event::ChecksEvaluated {
+                stage: Some(stage),
+                purpose: CheckPurpose::Checks,
+                results,
+                ..
+            } if results.iter().all(|result| result.passed) => {
+                self.node_mut(&Some(stage.clone())).phase = Phase::Checked;
+            }
+            Event::ChecksEvaluated { .. } => {}
+            Event::StageFailed {
+                stage,
+                on_fail,
+                causes,
+                ..
+            } => {
+                let origin = Some(stage.clone());
+                self.node_mut(&origin).phase = Phase::Idle;
+                self.leave_queue(&origin);
+                self.request(on_fail, causes);
+            }
+            Event::ItemOpened(item) => {
+                self.items.push(item.clone());
+                let node = self.node_mut(&item.stage);
+                match item.kind {
+                    ItemKind::Gate => node.phase = Phase::Gates,
+                    ItemKind::Question => node.phase = Phase::Questions,
+                    ItemKind::Escalation => {
+                        node.phase = Phase::Idle;
+                        node.escalation = Some(item.id.clone());
+                    }
+                }
+                self.leave_queue(&item.stage);
+            }
+            Event::ItemAnswered { id, answer, notes } => self.answered(id, answer, notes),
+            Event::StartAllowed {
+                stage: Some(stage),
+                granted,
+                causes,
+            } => {
+                self.request(stage, causes);
+                self.node_mut(&Some(stage.clone())).granted = *granted;
+            }
+            Event::StartAllowed {
+                stage: None,
+                causes,
+                ..
+            } => {
+                self.start.causes.extend(causes.iter().cloned());
+                self.start.phase = Phase::Passed;
+                self.queue.push(None);
+            }
+            Event::ChoiceNeeded { stage, eligible } => {
+                self.node_mut(stage).phase = Phase::Choosing {
+                    eligible: eligible.clone(),
+                    attempts: 0,
+                    refused: Vec::new(),
+                    stopped: false,
+                };
+            }
+            Event::ChoiceExited {
+                stage,
+                accepted,
+                interrupted,
+                reason,
+                ..
+            } => {
+                if let Phase::Choosing {
+                    attempts,
+                    refused,
+                    stopped,
+                    ..
+                } = &mut self.node_mut(stage).phase
+                {
+                    if *interrupted {
+                        *stopped = true;
+                    } else if !accepted {
+                        *attempts += 1;
+                        refused.extend(reason.clone());
+                    }
+                }
+            }
+            Event::EdgesFollowed {
+                stage, to, causes, ..
+            } => {
+                let node = self.node_mut(stage);
+                node.phase = Phase::Idle;
+                node.finished += 1;
+                self.leave_queue(stage);
+                for target in to {
+                    if target == END {
+                        self.reached_end = true;
+                    } else {
+                        self.request(target, causes);
+                    }
+                }
+            }
+            Event::RunDone => self.status = Status::Done,
+            Event::Published => self.published = true,
+            Event::RunFailed { reason } => {
+                self.status = Status::Failed;
+                self.failure = Some(reason.clone());
+            }
+        }
+        if let Event::Interrupted { stages } | Event::Resumed { stages } = event {
+            let phase = match event {
+                Event::Interrupted { .. } => Phase::Stopped,
+                _ => Phase::Restart,
+            };
+            for stage in stages {
+                self.node_mut(&Some(stage.clone())).phase = phase.clone();
+            }
+            self.queue
+                .retain(|queued| !queued.as_ref().is_some_and(|name| stages.contains(name)));
+            self.uncommitted = false;
+        }
+        if let Event::Resumed { .. } = event {
+            for node in self.stages.values_mut().chain([&mut self.start]) {
+                if let Phase::Choosing { stopped, .. } = &mut node.phase {
+                    *stopped = false;
+                }
+            }
+        }
+        self.refresh();
+    }
+
+    /// Several requests for one stage before it starts give one start with every cause.
+    fn request(&mut self, stage: &str, causes: &[Cause]) {
+        self.node_mut(&Some(stage.to_string()))
+            .pending
+            .get_or_insert_default()
+            .extend(causes.iter().cloned());
+    }
+
+    fn answered(&mut self, id: &str, answer: &str, notes: &Option<String>) {
+        let Some(item) = self.items.iter_mut().find(|item| item.id == id) else {
+            return;
+        };
+        item.answer = Some(Answer {
+            answer: answer.to_string(),
+            notes: notes.clone(),
+        });
+        let item = item.clone();
+        match (item.kind, &item.stage) {
+            (ItemKind::Escalation, origin) => self.node_mut(origin).escalation = None,
+            (ItemKind::Gate, Some(stage)) if !self.has_open(stage, ItemKind::Gate) => {
+                self.node_mut(&item.stage).phase = Phase::Passed;
+                self.queue.push(item.stage.clone());
+            }
+            (ItemKind::Question, Some(stage)) if !self.has_open(stage, ItemKind::Question) => {
+                // Only the questions of the launch that just asked: a session may ask twice.
+                let answers = self
+                    .items
+                    .iter()
+                    .filter(|other| other.kind == ItemKind::Question && other.stage == item.stage)
+                    .filter(|other| other.round == item.round && other.launch == item.launch)
+                    .filter_map(|other| {
+                        let answer = other.answer.as_ref()?;
+                        Some(Answered {
+                            question: other.prompt.clone(),
+                            answer: answer.answer.clone(),
+                            notes: answer.notes.clone(),
+                        })
+                    })
+                    .collect();
+                let node = self.node_mut(&item.stage);
+                node.answers = Some(answers);
+                node.phase = Phase::Resume;
+            }
+            _ => {}
+        }
+    }
+
+    fn refresh(&mut self) {
+        self.current = self
+            .stages
+            .iter()
+            .filter(|(_, node)| node.active())
+            .map(|(name, _)| name.clone())
+            .collect();
+        if matches!(self.status, Status::Created) || self.status.finished() {
+            return;
+        }
+        let escalated = self
+            .open_items()
+            .any(|item| item.kind == ItemKind::Escalation);
+        self.status = if escalated {
+            Status::Escalated
+        } else if self.open_items().next().is_some() {
+            Status::Waiting
+        } else {
+            Status::Running
+        };
+    }
+}
+
+/// The state a list of events leaves behind. `None` unless the first one is `run-created`.
+pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunState> {
+    let mut events = events.into_iter();
+    let Event::RunCreated {
+        id,
+        factory,
+        ticket,
+        branch,
+        input,
+    } = events.next()?
+    else {
+        return None;
+    };
+    let mut state = RunState {
+        id: id.clone(),
+        factory: factory.clone(),
+        ticket: ticket.clone(),
+        branch: branch.clone(),
+        input: input.clone(),
+        status: Status::Created,
+        failure: None,
+        base: None,
+        head: None,
+        current: Vec::new(),
+        start: StageState::default(),
+        stages: BTreeMap::new(),
+        queue: Vec::new(),
+        uncommitted: false,
+        reached_end: false,
+        published: false,
+        items: Vec::new(),
+        summaries: Vec::new(),
+    };
+    for event in events {
+        state.apply(event);
+    }
+    Some(state)
+}

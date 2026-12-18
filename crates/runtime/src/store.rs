@@ -1,0 +1,274 @@
+//! The run directory of DESIGN §3, as files. The driver is the only writer of everything in it
+//! except `answers/`.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::Error;
+use crate::event::Record;
+use crate::seam::{CommandResult, Processes};
+use crate::state::{RunState, rebuild};
+
+/// One run's directory, `.factory/runs/<run-id>/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Store {
+    dir: PathBuf,
+}
+
+/// `answers/<id>.json`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AnswerFile {
+    pub id: String,
+    pub answer: String,
+    pub notes: Option<String>,
+}
+
+/// `lock`.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+struct LockFile {
+    pid: u32,
+    started: String,
+}
+
+/// The run's lock, held by this process until dropped.
+pub(crate) struct Lock {
+    dir: PathBuf,
+    content: String,
+}
+
+fn io_error(path: &Path) -> impl FnOnce(io::Error) -> Error {
+    let path = path.to_path_buf();
+    move |source| Error::Io { path, source }
+}
+
+/// Serialises the short moments in which a directory's lock file or run list is read and
+/// changed. Not the run's lock: that one is `lock`, with a process id, as DESIGN §3 has it.
+pub(crate) fn exclusive(dir: &Path) -> Result<File, Error> {
+    let guard = File::open(dir).map_err(io_error(dir))?;
+    guard.lock().map_err(io_error(dir))?;
+    Ok(guard)
+}
+
+impl Store {
+    /// The store of the run in this directory. Nothing is read yet.
+    pub fn open(dir: impl Into<PathBuf>) -> Store {
+        Store { dir: dir.into() }
+    }
+
+    /// The run directory.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// `worktree/`: the run's git worktree.
+    pub fn worktree(&self) -> PathBuf {
+        self.dir.join("worktree")
+    }
+
+    /// `workers/<stage>-<n>/`.
+    pub fn worker_dir(&self, stage: &str, round: u64) -> PathBuf {
+        self.dir.join("workers").join(format!("{stage}-{round}"))
+    }
+
+    fn events_file(&self) -> PathBuf {
+        self.dir.join("events.jsonl")
+    }
+
+    fn state_file(&self) -> PathBuf {
+        self.dir.join("run.json")
+    }
+
+    fn answer_file(&self, id: &str) -> PathBuf {
+        self.dir.join("answers").join(format!("{id}.json"))
+    }
+
+    /// Every line of `events.jsonl`.
+    pub fn events(&self) -> Result<Vec<Record>, Error> {
+        let path = self.events_file();
+        let text = fs::read_to_string(&path).map_err(io_error(&path))?;
+        text.lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty())
+            .map(|(index, line)| {
+                serde_json::from_str(line).map_err(|error| Error::Corrupt {
+                    path: path.clone(),
+                    message: format!("line {}: {error}", index + 1),
+                })
+            })
+            .collect()
+    }
+
+    /// The run's state. The events are the truth; `run.json` is their snapshot, and one that
+    /// is missing or behind (a driver died between the two writes) is not used.
+    pub fn state(&self) -> Result<RunState, Error> {
+        let events = self.events()?;
+        rebuild(events.iter().map(|record| &record.event)).ok_or_else(|| Error::Corrupt {
+            path: self.events_file(),
+            message: "the first event is not run-created".into(),
+        })
+    }
+
+    /// What `run.json` holds, if it can be read.
+    pub(crate) fn snapshot(&self) -> Option<RunState> {
+        serde_json::from_str(&fs::read_to_string(self.state_file()).ok()?).ok()
+    }
+
+    /// Replaces `run.json` in one step, so a reader never sees half of it.
+    pub(crate) fn write_state(&self, state: &RunState) -> Result<(), Error> {
+        let (path, temp) = (self.state_file(), self.dir.join("run.json.tmp"));
+        let text = serde_json::to_string_pretty(state).map_err(io::Error::from);
+        let text = text.map_err(io_error(&path))?;
+        fs::write(&temp, text + "\n").map_err(io_error(&temp))?;
+        fs::rename(&temp, &path).map_err(io_error(&path))
+    }
+
+    /// Appends the events of one step in one write, so a step is in the file whole or not.
+    pub(crate) fn append(&self, records: &[Record]) -> Result<(), Error> {
+        let path = self.events_file();
+        let mut lines = String::new();
+        for record in records {
+            let line = serde_json::to_string(record).map_err(io::Error::from);
+            lines.push_str(&line.map_err(io_error(&path))?);
+            lines.push('\n');
+        }
+        let write = || -> io::Result<()> {
+            let mut file = OpenOptions::new().append(true).create(true).open(&path)?;
+            file.write_all(lines.as_bytes())?;
+            file.sync_data()
+        };
+        write().map_err(io_error(&path))
+    }
+
+    /// Writes a file, with its directory.
+    pub(crate) fn write(&self, path: &Path, text: &str) -> Result<(), Error> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(io_error(parent))?;
+        }
+        fs::write(path, text).map_err(io_error(path))
+    }
+
+    /// Adds one `run` check's output to `checks/<stage>-<n>.log`.
+    pub(crate) fn log_check(
+        &self,
+        stage: &Option<String>,
+        round: u64,
+        command: &str,
+        result: &CommandResult,
+    ) -> Result<(), Error> {
+        let name = match stage {
+            Some(stage) => format!("{stage}-{round}.log"),
+            None => "start.log".to_string(),
+        };
+        let path = self.dir.join("checks").join(name);
+        let mut text = fs::read_to_string(&path).unwrap_or_default();
+        text.push_str(&format!("$ {command}\n{}", result.output));
+        if !result.output.is_empty() && !result.output.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(if result.passed {
+            "-- passed\n"
+        } else {
+            "-- failed\n"
+        });
+        self.write(&path, &text)
+    }
+
+    pub(crate) fn has_answer(&self, id: &str) -> bool {
+        self.answer_file(id).exists()
+    }
+
+    pub(crate) fn read_answer(&self, id: &str) -> Result<Option<AnswerFile>, Error> {
+        let path = self.answer_file(id);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error(&path)(error)),
+        };
+        match serde_json::from_str::<AnswerFile>(&text) {
+            Ok(answer) if answer.id == id => Ok(Some(answer)),
+            Ok(_) => Err(Error::Corrupt {
+                path,
+                message: "the answer is for another id".into(),
+            }),
+            Err(error) => Err(Error::Corrupt {
+                path,
+                message: error.to_string(),
+            }),
+        }
+    }
+
+    /// Writes `answers/<id>.json` once. The file appears whole or not at all: a driver that
+    /// polls must never read half an answer.
+    pub(crate) fn write_answer(&self, answer: &AnswerFile) -> Result<(), Error> {
+        let path = self.answer_file(&answer.id);
+        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let text = serde_json::to_string(answer).map_err(io::Error::from);
+        self.write(&temp, &(text.map_err(io_error(&path))? + "\n"))?;
+        // Like `create_new`, a hard link fails when the name exists.
+        let linked = fs::hard_link(&temp, &path);
+        let _ = fs::remove_file(&temp);
+        match linked {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                Err(Error::AlreadyAnswered {
+                    id: answer.id.clone(),
+                })
+            }
+            Err(error) => Err(io_error(&path)(error)),
+        }
+    }
+
+    /// Takes `lock` for this process. Refused while the process in it is alive with the start
+    /// time in it. A lock whose process is gone, or whose process id belongs to a process with
+    /// another start time, is stale: taken over with `takeover`, refused without.
+    pub(crate) fn lock(&self, processes: &dyn Processes, takeover: bool) -> Result<Lock, Error> {
+        let seam = |source| Error::Seam {
+            seam: "process table",
+            source,
+        };
+        let _guard = exclusive(&self.dir)?;
+        let path = self.dir.join("lock");
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                // A lock nobody can read names no process: stale.
+                let held: Option<LockFile> = serde_json::from_str(&text).ok();
+                let pid = held.as_ref().map_or(0, |held| held.pid);
+                if let Some(held) = held
+                    && processes.start_time(held.pid).map_err(seam)? == Some(held.started)
+                {
+                    return Err(Error::Locked { pid });
+                }
+                if !takeover {
+                    return Err(Error::StaleLock { pid });
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(&path)(error)),
+        }
+        let pid = processes.own_pid();
+        let started = processes.start_time(pid).map_err(seam)?.ok_or_else(|| {
+            seam(format!("process {pid}, this one, is not in the process table").into())
+        })?;
+        let content = serde_json::to_string(&LockFile { pid, started }).map_err(io::Error::from);
+        let content = content.map_err(io_error(&path))?;
+        fs::write(&path, &content).map_err(io_error(&path))?;
+        Ok(Lock {
+            dir: self.dir.clone(),
+            content,
+        })
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _guard = exclusive(&self.dir);
+        let path = self.dir.join("lock");
+        // Only our own: after a takeover the file is someone else's.
+        if fs::read_to_string(&path).is_ok_and(|text| text == self.content) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}

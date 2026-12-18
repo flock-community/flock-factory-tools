@@ -1,0 +1,240 @@
+//! The lines of `events.jsonl`: every step of a run, with the facts it rests on.
+
+use serde::{Deserialize, Serialize};
+
+use crate::state::{Cause, FactoryRef, Item, Outcome};
+
+/// One line of `events.jsonl`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Record {
+    /// When the driver wrote it, RFC 3339.
+    pub at: String,
+    /// What happened.
+    #[serde(flatten)]
+    pub event: Event,
+}
+
+/// How a stage's worker is launched.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum StartMode {
+    /// A new round.
+    Start,
+    /// The same session goes on with the answers to its questions; the same round.
+    Resume,
+    /// Again after an interruption; the same round.
+    Restart,
+}
+
+/// What a list of checks was evaluated for.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckPurpose {
+    /// A stage's `x-check`.
+    Checks,
+    /// The `x-when` checks of a stage's edges, in edge order.
+    Edges,
+}
+
+/// One evaluated check.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct CheckResult {
+    /// `run: <command>`, `orf: no-open-blocking` or `orf: tag-below <id> <value>`.
+    pub check: String,
+    /// Whether it passed.
+    pub passed: bool,
+    /// For a failure: the last 200 lines of output, the open blocking threads, or the tags.
+    pub detail: String,
+}
+
+/// What happened. `stage: null` is the run's start (`blueprint.start`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Event {
+    /// The run exists.
+    RunCreated {
+        /// The run id.
+        id: String,
+        /// The factory.
+        factory: FactoryRef,
+        /// The ticket key.
+        ticket: Option<String>,
+        /// The run's branch.
+        branch: String,
+        /// The run's input.
+        input: String,
+    },
+    /// The first drive: the review got its first `diff` event.
+    RunStarted {
+        /// `diff.base`.
+        base: String,
+        /// `diff.head`.
+        head: String,
+    },
+    /// A stage's worker starts.
+    StageStarted {
+        /// The stage.
+        stage: String,
+        /// Its worker.
+        worker: String,
+        /// The round; one more than before only for `mode: start`.
+        round: u64,
+        /// The launch within the round.
+        launch: u64,
+        /// The session the worker runs under.
+        session: String,
+        /// Why it starts.
+        mode: StartMode,
+    },
+    /// A stage's worker has exited.
+    WorkerExited {
+        /// The stage.
+        stage: String,
+        /// Its round.
+        round: u64,
+        /// The launch within the round.
+        launch: u64,
+        /// The session, as the worker reported it.
+        session: String,
+        /// The process's exit code.
+        exit_code: i32,
+        /// The result's `is_error`.
+        is_error: bool,
+        /// The launcher stopped it for running too long.
+        timed_out: bool,
+        /// The result's cost.
+        cost_usd: Option<f64>,
+        /// The result's turns.
+        turns: Option<u64>,
+        /// The command line, when the launcher reports it.
+        command_line: Option<String>,
+        /// What the runtime read from the result.
+        outcome: Outcome,
+    },
+    /// A worker was interrupted: these stages wait for `resume`, and nothing was committed.
+    Interrupted {
+        /// The stages that were running together.
+        stages: Vec<String>,
+    },
+    /// `resume` took the run over; these stages start again in the same round.
+    Resumed {
+        /// The stages whose work was thrown away.
+        stages: Vec<String>,
+    },
+    /// The quiet point's commit.
+    Committed {
+        /// The head after it.
+        head: String,
+        /// Whether the head moved, and so the review got a new `diff` event.
+        moved: bool,
+    },
+    /// Checks were evaluated.
+    ChecksEvaluated {
+        /// The stage whose checks or edges they belong to.
+        stage: Option<String>,
+        /// Its round.
+        round: u64,
+        /// A stage's checks, or its edges' conditions.
+        purpose: CheckPurpose,
+        /// One result per check, in order.
+        results: Vec<CheckResult>,
+    },
+    /// A stage failed; `on_fail` will start with the causes as input.
+    StageFailed {
+        /// The stage.
+        stage: String,
+        /// Its round.
+        round: u64,
+        /// The stage that handles the failure.
+        on_fail: String,
+        /// The worker's failure, or every failed check.
+        causes: Vec<Cause>,
+    },
+    /// A gate, question or escalation opened.
+    ItemOpened(Item),
+    /// A human answered.
+    ItemAnswered {
+        /// The item.
+        id: String,
+        /// The answer.
+        answer: String,
+        /// Notes given with it.
+        notes: Option<String>,
+    },
+    /// An escalation answer lets a stage start once more, or the start choose again.
+    StartAllowed {
+        /// The stage.
+        stage: Option<String>,
+        /// The stage's starts past `x-max-rounds` allowed so far.
+        granted: u64,
+        /// The answer, as input.
+        causes: Vec<Cause>,
+    },
+    /// Several edges are eligible.
+    ChoiceNeeded {
+        /// The stage whose edges they are.
+        stage: Option<String>,
+        /// Their targets.
+        eligible: Vec<String>,
+    },
+    /// The foreman starts, to choose an edge.
+    ChoiceStarted {
+        /// The stage whose edges it chooses among.
+        stage: Option<String>,
+        /// The attempt, 1 to 3.
+        attempt: u32,
+        /// The session it runs under.
+        session: String,
+        /// The blueprint's worker.
+        worker: String,
+    },
+    /// The foreman has exited.
+    ChoiceExited {
+        /// The stage whose edges it chose among.
+        stage: Option<String>,
+        /// The attempt.
+        attempt: u32,
+        /// The session.
+        session: String,
+        /// The process's exit code.
+        exit_code: i32,
+        /// The result's `is_error`.
+        is_error: bool,
+        /// The launcher stopped it for running too long.
+        timed_out: bool,
+        /// The result's cost.
+        cost_usd: Option<f64>,
+        /// The result's turns.
+        turns: Option<u64>,
+        /// The command line, when the launcher reports it.
+        command_line: Option<String>,
+        /// What it chose, if it answered.
+        choice: Option<String>,
+        /// Whether the choice is an eligible target.
+        accepted: bool,
+        /// Exit code 143: not an attempt.
+        interrupted: bool,
+        /// Why the answer was refused.
+        reason: Option<String>,
+    },
+    /// A stage was left through its edges.
+    EdgesFollowed {
+        /// The stage.
+        stage: Option<String>,
+        /// Its round.
+        round: u64,
+        /// The targets: stages, or `end`.
+        to: Vec<String>,
+        /// Gate answers and notes, as input for the targets.
+        causes: Vec<Cause>,
+    },
+    /// An edge reached `end` and nothing was left.
+    RunDone,
+    /// The publisher was called.
+    Published,
+    /// The run ended without reaching `end`.
+    RunFailed {
+        /// Why.
+        reason: String,
+    },
+}

@@ -1,0 +1,1096 @@
+//! The state machine of DESIGN §3, without any I/O: the run's state and the factory in, the
+//! next thing to do out. Every rule of the run lives here; the driver only executes.
+//!
+//! [`decide`] says which effect the run needs next. The driver performs it and reports back
+//! with a [`Fact`]; [`handle`] turns the fact into events and goes on as far as it can without
+//! another effect.
+
+use profile::{Check, Edges, Factory, Stage, Target, When};
+
+use crate::event::{CheckPurpose, CheckResult, Event, StartMode};
+use crate::input::{answers_input, choice_input, render_causes, stage_input};
+use crate::seam::{LaunchResult, Resume};
+use crate::state::{Cause, END, Item, ItemKind, Outcome, Phase, RunState, Status};
+
+/// DESIGN §3 rule 5: the foreman is asked three times at most.
+pub const CHOICE_ATTEMPTS: u32 = 3;
+
+/// The answers of the implicit escalation gate (Open Factory Profile §3).
+pub const ESCALATION_ANSWERS: [&str; 3] = ["continue", "rework", "stop"];
+
+/// SIGTERM: interrupted, not failed.
+const INTERRUPTED: i32 = 143;
+
+/// The effect the run needs next.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Decision {
+    /// First drive: read the head, write the review's first `diff` event. Then [`Fact::Began`].
+    Begin,
+    /// Start these workers together and wait for all of them: [`Fact::Launched`] before,
+    /// [`Fact::Ended`] after.
+    Launch(Vec<Launch>),
+    /// No worker runs: commit once, write a `diff` event if the head moved. Then
+    /// [`Fact::Committed`].
+    Commit {
+        /// The commit message.
+        message: String,
+    },
+    /// Evaluate these checks, in order. Then [`Fact::Evaluated`].
+    Evaluate {
+        /// The stage; `None` for the edges of the run's start.
+        stage: Option<String>,
+        /// Its round.
+        round: u64,
+        /// The stage's own checks, or its edges' conditions.
+        purpose: CheckPurpose,
+        /// What to evaluate.
+        checks: Vec<Check>,
+    },
+    /// Ask the foreman: [`Fact::ChoiceStarted`] before, [`Fact::Chosen`] after.
+    Choose(Choice),
+    /// Gates or questions are open and nothing else can be done.
+    Wait,
+    /// Workers were stopped; only [`Fact::Resumed`] goes on.
+    Interrupted,
+    /// The run is done: call the publisher. Then [`Fact::Published`].
+    Publish,
+    /// The run is over, `done` or `failed`.
+    Finished(Status),
+    /// The machine can go on by itself: [`Fact::Settled`].
+    Settle,
+}
+
+/// One worker to start.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Launch {
+    /// The stage.
+    pub stage: String,
+    /// Its worker.
+    pub worker: String,
+    /// The round this launch runs in.
+    pub round: u64,
+    /// The launch within the round, from 1.
+    pub launch: u64,
+    /// A new round, a resumed question session, or a restart.
+    pub mode: StartMode,
+    /// The session to go on with, and the answers.
+    pub resume: Option<Resume>,
+    /// The worker's input.
+    pub input: String,
+}
+
+/// One question to the foreman.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    /// The stage whose edges it chooses among; `None` at the run's start.
+    pub stage: Option<String>,
+    /// That stage's round.
+    pub round: u64,
+    /// The blueprint's worker.
+    pub worker: String,
+    /// The only targets accepted.
+    pub eligible: Vec<String>,
+    /// 1 to 3.
+    pub attempt: u32,
+    /// The foreman's launch for this round's choice, from 1: names its directory.
+    pub number: u64,
+    /// The foreman's input.
+    pub input: String,
+}
+
+/// What the driver did or learned.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fact {
+    /// The branch head at the first drive.
+    Began {
+        /// The head.
+        head: String,
+    },
+    /// The batch of [`Decision::Launch`] is about to start, each under this session.
+    Launched(Vec<Started>),
+    /// Every worker of the batch has exited, in the order they ended.
+    Ended(Vec<Exit>),
+    /// The quiet point's commit.
+    Committed {
+        /// The head after it.
+        head: String,
+    },
+    /// One result per check of [`Decision::Evaluate`], in order.
+    Evaluated(Vec<CheckResult>),
+    /// The foreman is about to start.
+    ChoiceStarted {
+        /// Its session.
+        session: String,
+    },
+    /// The foreman has exited.
+    Chosen {
+        /// Its session.
+        session: String,
+        /// Its result.
+        result: LaunchResult,
+    },
+    /// An answer was found in `answers/`.
+    Answered {
+        /// The item.
+        id: String,
+        /// The answer.
+        answer: String,
+        /// The notes.
+        notes: Option<String>,
+    },
+    /// The publisher was called.
+    Published,
+    /// `resume`: the worktree is back at the last commit.
+    Resumed,
+    /// Answer to [`Decision::Settle`].
+    Settled,
+}
+
+/// A worker about to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Started {
+    /// The stage.
+    pub stage: String,
+    /// The session it runs under.
+    pub session: String,
+}
+
+/// A worker that exited.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Exit {
+    /// The stage.
+    pub stage: String,
+    /// The launcher's result.
+    pub result: LaunchResult,
+}
+
+/// Why the machine refuses a fact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// No gate or question has this id.
+    UnknownItem {
+        /// The id.
+        id: String,
+    },
+    /// The item has its answer.
+    AlreadyAnswered {
+        /// The id.
+        id: String,
+    },
+    /// The answer is not one the item accepts.
+    AnswerNotAllowed {
+        /// The id.
+        id: String,
+        /// The answer given.
+        answer: String,
+        /// The answers accepted.
+        allowed: Vec<String>,
+    },
+    /// The fact doesn't fit where the run is.
+    Unexpected(String),
+}
+
+/// The name an edge target has in events and choices.
+pub fn target_name(target: &Target) -> String {
+    match target {
+        Target::Stage(name) => name.clone(),
+        Target::End => END.to_string(),
+    }
+}
+
+/// Whether this answer may be given to this item now.
+pub fn check_answer<'a>(state: &'a RunState, id: &str, answer: &str) -> Result<&'a Item, Refusal> {
+    let id = id.to_string();
+    let Some(item) = state.items.iter().find(|item| item.id == id) else {
+        return Err(Refusal::UnknownItem { id });
+    };
+    if item.answer.is_some() {
+        return Err(Refusal::AlreadyAnswered { id });
+    }
+    // A question has no list: it takes free text.
+    if !item.answers.is_empty() && !item.answers.iter().any(|allowed| allowed == answer) {
+        return Err(Refusal::AnswerNotAllowed {
+            id,
+            answer: answer.to_string(),
+            allowed: item.answers.clone(),
+        });
+    }
+    Ok(item)
+}
+
+/// The effect the run needs next.
+pub fn decide(factory: &Factory, state: &RunState) -> Decision {
+    match next(factory, state) {
+        Next::Begin => Decision::Begin,
+        Next::Publish => Decision::Publish,
+        Next::Finished(status) => Decision::Finished(status),
+        Next::Interrupted => Decision::Interrupted,
+        Next::Commit => Decision::Commit {
+            message: commit_message(state),
+        },
+        Next::Checks(stage, checks) => Decision::Evaluate {
+            round: state.stage(&stage).round,
+            stage: Some(stage),
+            purpose: CheckPurpose::Checks,
+            checks,
+        },
+        Next::EdgeChecks(origin, checks) => Decision::Evaluate {
+            round: state.node(&origin).round,
+            stage: origin,
+            purpose: CheckPurpose::Edges,
+            checks,
+        },
+        Next::Choose(origin) => match choice(factory, state, &origin) {
+            Some(choice) => Decision::Choose(choice),
+            None => Decision::Settle,
+        },
+        Next::Launch(batch) => Decision::Launch(batch),
+        Next::Wait => Decision::Wait,
+        Next::Fail(..)
+        | Next::Ask(..)
+        | Next::Gates(_)
+        | Next::Route(_)
+        | Next::Escalate(_)
+        | Next::Conclude(_) => Decision::Settle,
+    }
+}
+
+/// The events a fact leads to, up to the next effect. The state is not changed: apply the
+/// events to it.
+pub fn handle(factory: &Factory, state: &RunState, fact: Fact) -> Result<Vec<Event>, Refusal> {
+    let mut turn = Turn {
+        factory,
+        state: state.clone(),
+        events: Vec::new(),
+    };
+    turn.take(fact)?;
+    turn.settle();
+    Ok(turn.events)
+}
+
+/// Where the run is: an effect the driver must perform, or a step the machine takes alone.
+enum Next {
+    Begin,
+    Publish,
+    Finished(Status),
+    Interrupted,
+    Commit,
+    Checks(String, Vec<Check>),
+    EdgeChecks(Option<String>, Vec<Check>),
+    Choose(Option<String>),
+    Launch(Vec<Launch>),
+    Wait,
+    /// The worker failed its stage.
+    Fail(String, String),
+    /// The worker ended with questions.
+    Ask(String, Vec<String>),
+    /// The checks passed and the stage has gates.
+    Gates(String),
+    /// The edges need no check to be evaluated.
+    Route(Option<String>),
+    /// These stages would start past their round limit.
+    Escalate(Vec<String>),
+    /// Nothing runs, waits or can start: done, or stuck for this reason.
+    Conclude(Result<(), String>),
+}
+
+fn next(factory: &Factory, state: &RunState) -> Next {
+    match state.status {
+        Status::Created => return Next::Begin,
+        Status::Done if state.published => return Next::Finished(Status::Done),
+        Status::Done => return Next::Publish,
+        Status::Failed => return Next::Finished(Status::Failed),
+        Status::Running | Status::Waiting | Status::Escalated => {}
+    }
+    if state.in_flight() {
+        return Next::Interrupted;
+    }
+    if state.uncommitted {
+        return Next::Commit;
+    }
+    if let Some(origin) = state.queue.first() {
+        return next_for(factory, state, origin);
+    }
+    let (batch, over) = plan(factory, state);
+    if !over.is_empty() {
+        return Next::Escalate(over);
+    }
+    if !batch.is_empty() {
+        return Next::Launch(batch);
+    }
+    if state.open_items().next().is_some() {
+        return Next::Wait;
+    }
+    Next::Conclude(conclusion(state))
+}
+
+/// The next step for the stage at the head of the quiet point's queue.
+fn next_for(factory: &Factory, state: &RunState, origin: &Option<String>) -> Next {
+    let stage = origin
+        .as_deref()
+        .and_then(|name| factory.blueprint.stage(name));
+    let broken = || {
+        let name = origin.as_deref().unwrap_or("the start");
+        Next::Conclude(Err(format!(
+            "{name} can't be handled: it is not a stage of this factory at a point the runtime knows"
+        )))
+    };
+    match (&state.node(origin).phase, stage) {
+        (Phase::Ended(Outcome::Failed { reason }), Some(stage)) => {
+            Next::Fail(stage.name.clone(), reason.clone())
+        }
+        (Phase::Ended(Outcome::Questions { questions }), Some(stage)) => {
+            Next::Ask(stage.name.clone(), questions.clone())
+        }
+        (Phase::Ended(Outcome::Done { .. }), Some(stage)) => match &stage.check {
+            Some(check) if !check.checks.is_empty() => {
+                Next::Checks(stage.name.clone(), check.checks.clone())
+            }
+            _ => after_checks(factory, origin, stage),
+        },
+        (Phase::Checked, Some(stage)) => after_checks(factory, origin, stage),
+        (Phase::Passed, _) if edges_of(factory, origin).is_some() => edges(factory, origin),
+        (Phase::Choosing { .. }, _) if edges_of(factory, origin).is_some() => {
+            Next::Choose(origin.clone())
+        }
+        _ => broken(),
+    }
+}
+
+fn after_checks(factory: &Factory, origin: &Option<String>, stage: &Stage) -> Next {
+    if stage.gates.is_empty() {
+        edges(factory, origin)
+    } else {
+        Next::Gates(stage.name.clone())
+    }
+}
+
+fn edges(factory: &Factory, origin: &Option<String>) -> Next {
+    let checks = edge_checks(factory, origin);
+    if checks.is_empty() {
+        Next::Route(origin.clone())
+    } else {
+        Next::EdgeChecks(origin.clone(), checks)
+    }
+}
+
+fn edges_of<'a>(factory: &'a Factory, origin: &Option<String>) -> Option<&'a Edges> {
+    match origin {
+        Some(name) => factory.blueprint.stage(name).map(|stage| &stage.to),
+        None => Some(&factory.blueprint.start),
+    }
+}
+
+/// The checks among the edges' `x-when`, in edge order.
+fn edge_checks(factory: &Factory, origin: &Option<String>) -> Vec<Check> {
+    match edges_of(factory, origin) {
+        Some(Edges::When(list)) => list
+            .iter()
+            .filter_map(|edge| match &edge.x_when {
+                Some(When::Check(check)) => Some(check.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// What can start at this quiet point, and which stages would start past their round limit.
+fn plan(factory: &Factory, state: &RunState) -> (Vec<Launch>, Vec<String>) {
+    let (mut batch, mut over) = (Vec::new(), Vec::new());
+    for stage in &factory.blueprint.stages {
+        let node = state.stage(&stage.name);
+        let again = |mode| {
+            // A session that was resumed with answers is resumed with them again.
+            let resume = node.answers.clone().map(|answers| Resume {
+                session: node.session.clone().unwrap_or_default(),
+                answers,
+            });
+            Launch {
+                stage: stage.name.clone(),
+                worker: stage.worker.clone(),
+                round: node.round,
+                launch: node.launches + 1,
+                mode,
+                input: match &resume {
+                    Some(resume) => answers_input(&resume.answers),
+                    None => stage_input(state, stage, node.round, &node.causes),
+                },
+                resume,
+            }
+        };
+        match (&node.phase, &node.pending) {
+            (Phase::Resume, _) => batch.push(again(StartMode::Resume)),
+            (Phase::Restart, _) => batch.push(again(StartMode::Restart)),
+            (Phase::Idle, Some(causes))
+                if node.escalation.is_none() && join_ready(state, stage) =>
+            {
+                if node.round + 1 > stage.max_rounds + node.granted {
+                    over.push(stage.name.clone());
+                } else {
+                    batch.push(Launch {
+                        stage: stage.name.clone(),
+                        worker: stage.worker.clone(),
+                        round: node.round + 1,
+                        launch: 1,
+                        mode: StartMode::Start,
+                        resume: None,
+                        input: stage_input(state, stage, node.round + 1, causes),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    (batch, over)
+}
+
+/// `x-join`: every listed stage has finished at least once, and none is running, waiting on a
+/// human or about to start.
+fn join_ready(state: &RunState, stage: &Stage) -> bool {
+    stage.join.iter().all(|listed| {
+        let node = state.stage(listed);
+        node.finished >= 1 && !node.active()
+    })
+}
+
+fn conclusion(state: &RunState) -> Result<(), String> {
+    let waiting: Vec<&str> = state
+        .stages
+        .iter()
+        .filter(|(_, node)| node.active())
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if !waiting.is_empty() {
+        // DESIGN is silent on a join whose listed stages never all finish. Ending the run as
+        // done would skip the work that was asked for, so it fails.
+        return Err(format!(
+            "stuck: {} can never start, the stages it joins will not all finish",
+            waiting.join(", ")
+        ));
+    }
+    if state.reached_end {
+        Ok(())
+    } else {
+        Err("stuck: nothing is running or waiting, and no edge has reached the end".into())
+    }
+}
+
+fn commit_message(state: &RunState) -> String {
+    let stages: Vec<String> = state
+        .queue
+        .iter()
+        .flatten()
+        .map(|name| format!("{name} {}", state.stage(name).round))
+        .collect();
+    format!("factory {}: {}", state.id, stages.join(", "))
+}
+
+fn choice(factory: &Factory, state: &RunState, origin: &Option<String>) -> Option<Choice> {
+    let node = state.node(origin);
+    let Phase::Choosing {
+        eligible,
+        attempts,
+        refused,
+        ..
+    } = &node.phase
+    else {
+        return None;
+    };
+    Some(Choice {
+        stage: origin.clone(),
+        round: node.round,
+        worker: factory.blueprint.worker.clone(),
+        eligible: eligible.clone(),
+        attempt: attempts + 1,
+        number: node.choices + 1,
+        input: choice_input(factory, state, origin, eligible, refused),
+    })
+}
+
+/// How a stage's worker ended. DESIGN §4: the exit code, then `is_error`, then the output.
+fn classify(stage: &Stage, result: &LaunchResult) -> Outcome {
+    let failed = |reason: &str| Outcome::Failed {
+        reason: reason.to_string(),
+    };
+    // Before the exit code: a worker the launcher stopped for its time limit also dies of
+    // SIGTERM, and that is a failure, not an interruption.
+    if result.timed_out {
+        return failed("the worker timed out: it ran past its time limit and was stopped");
+    }
+    if result.exit_code == INTERRUPTED {
+        return Outcome::Interrupted;
+    }
+    if result.exit_code != 0 {
+        return failed(&format!(
+            "the worker ended with exit code {}",
+            result.exit_code
+        ));
+    }
+    if result.is_error {
+        return failed("the worker's result says is_error");
+    }
+    let Some(output) = &result.structured_output else {
+        return failed("the worker ended with no structured output");
+    };
+    let malformed = |what: &str| failed(&format!("malformed structured output: {what}"));
+    match output.get("status").and_then(|status| status.as_str()) {
+        Some("done") => match output.get("summary").and_then(|summary| summary.as_str()) {
+            Some(summary) => Outcome::Done {
+                summary: summary.to_string(),
+            },
+            None => malformed("`done` without a `summary` text"),
+        },
+        Some("questions") => {
+            let questions: Option<Vec<String>> = output
+                .get("questions")
+                .and_then(|questions| questions.as_array())
+                .and_then(|list| {
+                    list.iter()
+                        .map(|question| question.as_str().map(str::to_string))
+                        .collect()
+                });
+            match questions {
+                Some(questions) if !questions.is_empty() => {
+                    if stage.questions {
+                        Outcome::Questions { questions }
+                    } else {
+                        failed("the worker ended with questions, in a stage without x-questions")
+                    }
+                }
+                _ => malformed("`questions` without a list of question texts"),
+            }
+        }
+        _ => malformed("`status` is neither `done` nor `questions`"),
+    }
+}
+
+/// The foreman's answer: an eligible target, or why not, with what it said.
+fn verdict(eligible: &[String], result: &LaunchResult) -> Result<String, (Option<String>, String)> {
+    let refuse = |reason: String| Err((None, reason));
+    if result.timed_out {
+        return refuse("the foreman timed out".into());
+    }
+    if result.exit_code != 0 {
+        return refuse(format!(
+            "the foreman ended with exit code {}",
+            result.exit_code
+        ));
+    }
+    if result.is_error {
+        return refuse("the foreman's result says is_error".into());
+    }
+    let choice = result
+        .structured_output
+        .as_ref()
+        .and_then(|output| output.get("choice"))
+        .and_then(|choice| choice.as_str());
+    match choice {
+        Some(choice) if eligible.iter().any(|target| target == choice) => Ok(choice.to_string()),
+        Some(choice) => Err((
+            Some(choice.to_string()),
+            format!("`{choice}` is not one of the eligible targets"),
+        )),
+        None => refuse("the foreman's result has no `choice`".into()),
+    }
+}
+
+enum Why {
+    Rounds,
+    NoEdge,
+    NoChoice,
+}
+
+struct Turn<'a> {
+    factory: &'a Factory,
+    state: RunState,
+    events: Vec<Event>,
+}
+
+impl Turn<'_> {
+    fn emit(&mut self, event: Event) {
+        self.state.apply(&event);
+        self.events.push(event);
+    }
+
+    fn next(&self) -> Next {
+        next(self.factory, &self.state)
+    }
+
+    fn take(&mut self, fact: Fact) -> Result<(), Refusal> {
+        let unexpected = |what: &str| Err(Refusal::Unexpected(format!("{what} at this point")));
+        match (fact, self.next()) {
+            (Fact::Settled, _) => {}
+            (Fact::Began { head }, Next::Begin) => self.emit(Event::RunStarted {
+                base: head.clone(),
+                head,
+            }),
+            (Fact::Launched(started), Next::Launch(batch)) => {
+                let planned: Vec<&str> = batch.iter().map(|launch| launch.stage.as_str()).collect();
+                let given: Vec<&str> = started.iter().map(|start| start.stage.as_str()).collect();
+                if planned != given {
+                    return unexpected("a launch of other stages than planned");
+                }
+                for (launch, start) in batch.into_iter().zip(started) {
+                    self.emit(Event::StageStarted {
+                        stage: launch.stage,
+                        worker: launch.worker,
+                        round: launch.round,
+                        launch: launch.launch,
+                        session: start.session,
+                        mode: launch.mode,
+                    });
+                }
+            }
+            (Fact::Ended(exits), _) => self.ended(exits)?,
+            (Fact::Committed { head }, Next::Commit) => self.emit(Event::Committed {
+                moved: self.state.head.as_ref() != Some(&head),
+                head,
+            }),
+            (Fact::Evaluated(results), Next::Checks(stage, checks))
+                if results.len() == checks.len() =>
+            {
+                self.checked(&stage, results);
+            }
+            (Fact::Evaluated(results), Next::EdgeChecks(origin, checks))
+                if results.len() == checks.len() =>
+            {
+                self.emit(Event::ChecksEvaluated {
+                    round: self.state.node(&origin).round,
+                    stage: origin.clone(),
+                    purpose: CheckPurpose::Edges,
+                    results: results.clone(),
+                });
+                self.route(&origin, &results);
+            }
+            (Fact::ChoiceStarted { session }, Next::Choose(origin)) => {
+                if let Some(choice) = choice(self.factory, &self.state, &origin) {
+                    self.emit(Event::ChoiceStarted {
+                        stage: origin,
+                        attempt: choice.attempt,
+                        session,
+                        worker: choice.worker,
+                    });
+                }
+            }
+            (Fact::Chosen { session, result }, Next::Choose(origin)) => {
+                self.chosen(&origin, session, &result);
+            }
+            (Fact::Answered { id, answer, notes }, _) if !self.state.status.finished() => {
+                self.answered(id, answer, notes)?;
+            }
+            (Fact::Published, Next::Publish) => self.emit(Event::Published),
+            (Fact::Resumed, _) if self.state.status.finished() => {}
+            (Fact::Resumed, _) => {
+                // Without a commit their work is gone from the worktree, also when the worker
+                // had already ended.
+                let stages = self.stage_names(|state, name| {
+                    let lost = state.uncommitted && state.queue.contains(&Some(name.to_string()));
+                    lost || matches!(state.stage(name).phase, Phase::Running | Phase::Stopped)
+                });
+                self.emit(Event::Resumed { stages });
+            }
+            (Fact::Began { .. }, _) => return unexpected("the run's start"),
+            (Fact::Launched(_), _) => return unexpected("a launch"),
+            (Fact::Committed { .. }, _) => return unexpected("a commit"),
+            (Fact::Evaluated(_), _) => return unexpected("these check results"),
+            (Fact::ChoiceStarted { .. } | Fact::Chosen { .. }, _) => {
+                return unexpected("a choice of the foreman");
+            }
+            (Fact::Answered { .. }, _) => return unexpected("an answer, the run being over,"),
+            (Fact::Published, _) => return unexpected("publishing"),
+        }
+        Ok(())
+    }
+
+    /// The names of the factory's stages that this holds for, in blueprint order.
+    fn stage_names(&self, holds: impl Fn(&RunState, &str) -> bool) -> Vec<String> {
+        self.factory
+            .blueprint
+            .stages
+            .iter()
+            .filter(|stage| holds(&self.state, &stage.name))
+            .map(|stage| stage.name.clone())
+            .collect()
+    }
+
+    fn settle(&mut self) {
+        loop {
+            match self.next() {
+                Next::Fail(stage, reason) => {
+                    let round = self.state.stage(&stage).round;
+                    let cause = Cause::WorkerFailed {
+                        stage: stage.clone(),
+                        round,
+                        reason,
+                    };
+                    self.fail(&stage, vec![cause]);
+                }
+                Next::Ask(stage, questions) => {
+                    for question in questions {
+                        self.open(&Some(stage.clone()), ItemKind::Question, None, question);
+                    }
+                }
+                Next::Gates(stage) => self.open_gates(&stage),
+                Next::Route(origin) => self.route(&origin, &[]),
+                Next::Escalate(stages) => {
+                    for stage in stages {
+                        self.escalate(&Some(stage), Why::Rounds);
+                    }
+                }
+                Next::Conclude(Ok(())) => self.emit(Event::RunDone),
+                Next::Conclude(Err(reason)) => self.emit(Event::RunFailed { reason }),
+                _ => return,
+            }
+        }
+    }
+
+    fn ended(&mut self, exits: Vec<Exit>) -> Result<(), Refusal> {
+        let running = self.stage_names(|state, name| state.stage(name).phase == Phase::Running);
+        let mut ended: Vec<&str> = exits.iter().map(|exit| exit.stage.as_str()).collect();
+        ended.sort_unstable();
+        let mut expected: Vec<&str> = running.iter().map(String::as_str).collect();
+        expected.sort_unstable();
+        if ended != expected || exits.is_empty() {
+            return Err(Refusal::Unexpected(format!(
+                "workers ended for {ended:?} while {expected:?} were running"
+            )));
+        }
+        let mut interrupted = false;
+        for exit in exits {
+            let Some(stage) = self.factory.blueprint.stage(&exit.stage) else {
+                continue;
+            };
+            let outcome = classify(stage, &exit.result);
+            interrupted |= outcome == Outcome::Interrupted;
+            let node = self.state.stage(&exit.stage);
+            let (round, launch) = (node.round, node.launches);
+            let session = exit
+                .result
+                .session_id
+                .or_else(|| node.session.clone())
+                .unwrap_or_default();
+            self.emit(Event::WorkerExited {
+                stage: exit.stage,
+                round,
+                launch,
+                session,
+                exit_code: exit.result.exit_code,
+                is_error: exit.result.is_error,
+                timed_out: exit.result.timed_out,
+                cost_usd: exit.result.cost_usd,
+                turns: exit.result.turns,
+                command_line: exit.result.command_line,
+                outcome,
+            });
+        }
+        if interrupted {
+            // DESIGN §3 rule 4: nothing is committed, so the stages that ended well next to
+            // the interrupted one start again too.
+            self.emit(Event::Interrupted { stages: running });
+        }
+        Ok(())
+    }
+
+    fn checked(&mut self, stage: &str, results: Vec<CheckResult>) {
+        let round = self.state.stage(stage).round;
+        let causes: Vec<Cause> = results
+            .iter()
+            .filter(|result| !result.passed)
+            .map(|result| Cause::CheckFailed {
+                stage: stage.to_string(),
+                round,
+                check: result.check.clone(),
+                detail: result.detail.clone(),
+            })
+            .collect();
+        self.emit(Event::ChecksEvaluated {
+            stage: Some(stage.to_string()),
+            round,
+            purpose: CheckPurpose::Checks,
+            results,
+        });
+        if !causes.is_empty() {
+            self.fail(stage, causes);
+        }
+    }
+
+    fn fail(&mut self, stage: &str, causes: Vec<Cause>) {
+        let on_fail = self
+            .factory
+            .blueprint
+            .stage(stage)
+            .and_then(|stage| stage.check.as_ref())
+            .map_or(stage, |check| check.on_fail.as_str())
+            .to_string();
+        self.emit(Event::StageFailed {
+            stage: stage.to_string(),
+            round: self.state.stage(stage).round,
+            on_fail,
+            causes,
+        });
+    }
+
+    fn open(
+        &mut self,
+        origin: &Option<String>,
+        kind: ItemKind,
+        gate: Option<&str>,
+        prompt: String,
+    ) {
+        self.open_with(origin, kind, gate, prompt, Vec::new(), String::new());
+    }
+
+    fn open_with(
+        &mut self,
+        origin: &Option<String>,
+        kind: ItemKind,
+        gate: Option<&str>,
+        prompt: String,
+        answers: Vec<String>,
+        evidence: String,
+    ) {
+        let node = self.state.node(origin);
+        self.emit(Event::ItemOpened(Item {
+            id: format!("{}.{}", self.state.id, self.state.items.len() + 1),
+            kind,
+            stage: origin.clone(),
+            round: node.round,
+            launch: node.launches,
+            gate: gate.map(str::to_string),
+            prompt,
+            answers,
+            evidence,
+            answer: None,
+        }));
+    }
+
+    fn open_gates(&mut self, stage: &str) {
+        let Some(gates) = self.factory.blueprint.stage(stage).map(|s| s.gates.clone()) else {
+            return;
+        };
+        let summary = self
+            .state
+            .summaries
+            .iter()
+            .find(|summary| summary.stage == stage)
+            .map_or(String::new(), |summary| summary.summary.clone());
+        let evidence = format!(
+            "`{stage}`, round {}, at commit {}: {summary}",
+            self.state.stage(stage).round,
+            self.state.head.as_deref().unwrap_or("?"),
+        );
+        for gate in gates {
+            self.open_with(
+                &Some(stage.to_string()),
+                ItemKind::Gate,
+                Some(&gate.name),
+                gate.prompt,
+                gate.answers,
+                evidence.clone(),
+            );
+        }
+    }
+
+    /// The targets of the edges that hold. `results` are those of the edges' checks, in order.
+    fn eligible(&self, origin: &Option<String>, results: &[CheckResult]) -> Vec<String> {
+        let mut targets = Vec::new();
+        match edges_of(self.factory, origin) {
+            Some(Edges::To(target)) => targets.push(target_name(target)),
+            Some(Edges::When(list)) => {
+                let mut results = results.iter();
+                for edge in list {
+                    let holds = match &edge.x_when {
+                        None => true,
+                        Some(When::Check(_)) => results.next().is_some_and(|result| result.passed),
+                        Some(When::Gate { gate, answer }) => {
+                            origin.as_deref().is_some_and(|stage| {
+                                self.state
+                                    .gate_answer(stage, gate)
+                                    .is_some_and(|given| &given.answer == answer)
+                            })
+                        }
+                    };
+                    let target = target_name(&edge.target);
+                    if holds && !targets.contains(&target) {
+                        targets.push(target);
+                    }
+                }
+            }
+            None => {}
+        }
+        targets
+    }
+
+    fn route(&mut self, origin: &Option<String>, results: &[CheckResult]) {
+        let eligible = self.eligible(origin, results);
+        let parallel = origin
+            .as_deref()
+            .and_then(|name| self.factory.blueprint.stage(name))
+            .is_some_and(|stage| stage.parallel);
+        if eligible.is_empty() {
+            self.escalate(origin, Why::NoEdge);
+        } else if parallel || eligible.len() == 1 {
+            self.follow(origin, eligible);
+        } else {
+            self.emit(Event::ChoiceNeeded {
+                stage: origin.clone(),
+                eligible,
+            });
+        }
+    }
+
+    fn follow(&mut self, origin: &Option<String>, to: Vec<String>) {
+        let round = self.state.node(origin).round;
+        // A gate's answer and notes go as input to the stage the run continues with.
+        let causes = self
+            .state
+            .items
+            .iter()
+            .filter(|item| item.kind == ItemKind::Gate && item.round == round)
+            .filter(|item| origin.is_some() && item.stage == *origin)
+            .filter_map(|item| {
+                let answer = item.answer.as_ref()?;
+                Some(Cause::Gate {
+                    stage: item.stage.clone()?,
+                    gate: item.gate.clone()?,
+                    answer: answer.answer.clone(),
+                    notes: answer.notes.clone(),
+                })
+            })
+            .collect();
+        self.emit(Event::EdgesFollowed {
+            stage: origin.clone(),
+            round,
+            to,
+            causes,
+        });
+    }
+
+    fn chosen(&mut self, origin: &Option<String>, session: String, result: &LaunchResult) {
+        let Some(asked) = choice(self.factory, &self.state, origin) else {
+            return;
+        };
+        let interrupted = !result.timed_out && result.exit_code == INTERRUPTED;
+        let verdict = verdict(&asked.eligible, result);
+        let (choice, reason) = match &verdict {
+            Ok(choice) => (Some(choice.clone()), None),
+            Err(_) if interrupted => (None, None),
+            Err((choice, reason)) => (choice.clone(), Some(reason.clone())),
+        };
+        self.emit(Event::ChoiceExited {
+            stage: origin.clone(),
+            attempt: asked.attempt,
+            session: result.session_id.clone().unwrap_or(session),
+            exit_code: result.exit_code,
+            is_error: result.is_error,
+            timed_out: result.timed_out,
+            cost_usd: result.cost_usd,
+            turns: result.turns,
+            command_line: result.command_line.clone(),
+            choice,
+            accepted: verdict.is_ok() && !interrupted,
+            interrupted,
+            reason,
+        });
+        match verdict {
+            _ if interrupted => {}
+            Ok(choice) => self.follow(origin, vec![choice]),
+            Err(_) if asked.attempt >= CHOICE_ATTEMPTS => self.escalate(origin, Why::NoChoice),
+            Err(_) => {}
+        }
+    }
+
+    fn escalate(&mut self, origin: &Option<String>, why: Why) {
+        let node = self.state.node(origin);
+        let name = origin.as_deref().unwrap_or("the start of the run");
+        let (reason, evidence) = match why {
+            Why::Rounds => (
+                format!(
+                    "`{name}` failed {} times; last failure attached.",
+                    node.round
+                ),
+                render_causes(node.pending.as_deref().unwrap_or_default()),
+            ),
+            Why::NoEdge => (
+                format!("`{name}` ended with no eligible edge."),
+                String::new(),
+            ),
+            Why::NoChoice => {
+                let refused = match &node.phase {
+                    Phase::Choosing { refused, .. } => refused.join("\n"),
+                    _ => String::new(),
+                };
+                (
+                    format!(
+                        "The foreman gave no valid choice among the edges of `{name}` in {CHOICE_ATTEMPTS} attempts."
+                    ),
+                    refused,
+                )
+            }
+        };
+        let prompt = format!(
+            "{reason} Answer `continue` (one more round), `rework` (back to the stage that \
+             failed with your note) or `stop` (end the run as failed)."
+        );
+        let answers = ESCALATION_ANSWERS.map(str::to_string).to_vec();
+        self.open_with(
+            origin,
+            ItemKind::Escalation,
+            None,
+            prompt,
+            answers,
+            evidence,
+        );
+    }
+
+    fn answered(
+        &mut self,
+        id: String,
+        answer: String,
+        notes: Option<String>,
+    ) -> Result<(), Refusal> {
+        let item = check_answer(&self.state, &id, &answer)?.clone();
+        self.emit(Event::ItemAnswered {
+            id: id.clone(),
+            answer: answer.clone(),
+            notes: notes.clone(),
+        });
+        if item.kind != ItemKind::Escalation {
+            return Ok(());
+        }
+        if answer == "stop" {
+            self.emit(Event::RunFailed {
+                reason: format!("stopped by a human at escalation {id}"),
+            });
+            return Ok(());
+        }
+        let node = self.state.node(&item.stage);
+        let reason = if node.pending.is_some() {
+            "the round limit was reached"
+        } else {
+            "no edge could be followed"
+        };
+        let cause = Cause::Escalation {
+            reason: reason.to_string(),
+            // DESIGN §3 rule 7: only `rework` carries the note.
+            notes: notes.filter(|_| answer == "rework"),
+            answer,
+        };
+        // One more start, whether the limit was the reason or not.
+        let granted = item
+            .stage
+            .as_deref()
+            .and_then(|name| self.factory.blueprint.stage(name))
+            .map_or(0, |stage| {
+                node.granted
+                    .max((node.round + 1).saturating_sub(stage.max_rounds))
+            });
+        self.emit(Event::StartAllowed {
+            stage: item.stage,
+            granted,
+            causes: vec![cause],
+        });
+        Ok(())
+    }
+}
