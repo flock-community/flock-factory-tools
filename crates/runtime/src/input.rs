@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use profile::{Edges, Factory, Stage};
+use serde_json::Value;
 
 use crate::machine::target_name;
 use crate::seam::Answered;
@@ -154,4 +155,137 @@ fn context(text: &mut String, state: &RunState) {
 
 fn section(text: &mut String, title: &str, body: &str) {
     let _ = write!(text, "\n## {title}\n\n{}\n", body.trim_end());
+}
+
+/// Open threads shown in a worker's input; the rest are counted. Blocking ones come first.
+pub const REVIEW_THREADS: usize = 50;
+/// Characters of one comment's body shown in a worker's input.
+pub const REVIEW_BODY_CHARS: usize = 2000;
+
+/// The review so far, for every worker's input: no worker can read the log itself. The tags on
+/// the diff, and every open thread with its replies; closed threads are left out.
+pub fn review_input(log: &str) -> String {
+    let mut text = String::new();
+    let body = match crate::review::view(log) {
+        _ if log.trim().is_empty() => "Nothing in the review yet.\n".to_string(),
+        Err(error) => format!("The review can't be read: {}\n", error.replace('\n', " ")),
+        Ok(view) => review_body(&view),
+    };
+    section(&mut text, "Review so far", &body);
+    text
+}
+
+fn review_body(view: &Value) -> String {
+    let list = |key: &str| view[key].as_array().cloned().unwrap_or_default();
+    let tags = list("tags");
+    let comments = list("comments");
+    let is_open =
+        |c: &Value| c["reply_to"].is_null() && matches!(c["status"].as_str(), None | Some("open"));
+    let mut open: Vec<&Value> = comments.iter().filter(|c| is_open(c)).collect();
+    if tags.is_empty() && open.is_empty() {
+        return "Nothing in the review yet: no tags on the diff and no open threads.\n".into();
+    }
+    let mut text = String::new();
+    text.push_str("Tags on the diff:\n");
+    if tags.is_empty() {
+        text.push_str("- none\n");
+    }
+    for tag in &tags {
+        let _ = write!(
+            text,
+            "- `{}` by {}",
+            tag["id"].as_str().unwrap_or("?"),
+            tag["by"].as_str().unwrap_or("?")
+        );
+        if let Some(value) = tag["value"].as_f64() {
+            let _ = write!(text, ": {value}");
+        }
+        text.push('\n');
+    }
+    // Stable: blocking threads first, each group in the order of the log.
+    open.sort_by_key(|c| c["blocking"] != true);
+    let _ = writeln!(text, "\nOpen threads: {}", open.len());
+    for root in open.iter().take(REVIEW_THREADS) {
+        let blocking = match root["blocking"].as_bool() {
+            Some(true) => "blocking",
+            Some(false) => "not blocking",
+            None => "blocking not stated",
+        };
+        let _ = write!(
+            text,
+            "\n- `{}`, {blocking}",
+            root["id"].as_str().unwrap_or("?")
+        );
+        if let Some(kind) = root["kind"].as_str() {
+            let _ = write!(text, ", {kind}");
+        }
+        match (root["path"].as_str(), root["line"].as_u64()) {
+            (Some(path), Some(line)) => {
+                let _ = write!(text, ", at {path}:{line}");
+            }
+            (Some(path), None) => {
+                let _ = write!(text, ", at {path}");
+            }
+            _ => text.push_str(", on the whole diff"),
+        }
+        let _ = writeln!(text, ", by {}:", author(root));
+        indent(&mut text, "  ", root["body"].as_str().unwrap_or_default());
+        for reply in replies(&comments, root["id"].as_str().unwrap_or_default()) {
+            let _ = writeln!(
+                text,
+                "  - reply `{}` by {}:",
+                reply["id"].as_str().unwrap_or("?"),
+                author(reply)
+            );
+            indent(
+                &mut text,
+                "    ",
+                reply["body"].as_str().unwrap_or_default(),
+            );
+        }
+    }
+    if open.len() > REVIEW_THREADS {
+        let _ = writeln!(
+            text,
+            "\n… and {} more open threads, not shown here.",
+            open.len() - REVIEW_THREADS
+        );
+    }
+    text
+}
+
+/// Every comment in the thread under `root`, also replies to replies, in log order.
+fn replies<'a>(comments: &'a [Value], root: &str) -> Vec<&'a Value> {
+    let mut ids = vec![root.to_string()];
+    let mut found = Vec::new();
+    for comment in comments {
+        let parent = comment["reply_to"].as_str().unwrap_or_default();
+        if !parent.is_empty() && ids.iter().any(|id| id == parent) {
+            ids.push(comment["id"].as_str().unwrap_or_default().to_string());
+            found.push(comment);
+        }
+    }
+    found
+}
+
+fn author(comment: &Value) -> String {
+    let author = &comment["author"];
+    let name = author["name"].as_str().unwrap_or("?");
+    match author["version"].as_str() {
+        Some(version) => format!("{name}@{version}"),
+        None => name.to_string(),
+    }
+}
+
+fn indent(text: &mut String, prefix: &str, body: &str) {
+    let mut body: String = body.trim().chars().take(REVIEW_BODY_CHARS).collect();
+    if body.chars().count() == REVIEW_BODY_CHARS {
+        body.push('…');
+    }
+    if body.is_empty() {
+        body = "(no text)".into();
+    }
+    for line in body.lines() {
+        let _ = writeln!(text, "{prefix}{line}");
+    }
 }

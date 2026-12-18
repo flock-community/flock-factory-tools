@@ -515,13 +515,14 @@ impl RunState {
                 }
             }
             Event::RunDone => self.status = Status::Done,
-            Event::Published => self.published = true,
+            Event::Published { .. } => self.published = true,
+            Event::WorkRejected { .. } => self.uncommitted = false,
             Event::RunFailed { reason } => {
                 self.status = Status::Failed;
                 self.failure = Some(reason.clone());
             }
         }
-        if let Event::Interrupted { stages } | Event::Resumed { stages } = event {
+        if let Event::Interrupted { stages, .. } | Event::Resumed { stages } = event {
             let phase = match event {
                 Event::Interrupted { .. } => Phase::Stopped,
                 _ => Phase::Restart,

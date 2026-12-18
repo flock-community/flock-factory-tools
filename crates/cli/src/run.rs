@@ -4,20 +4,24 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use profile::Factory;
 use runtime::{
-    CheckPurpose, Driver, Error, Event, GitWorkspace, Item, ItemKind, LocalPublisher, NewRun,
-    Outcome, ProgramLauncher, Progress, PsProcesses, RandomIds, Record, RefReview, Seams,
+    AnyPath, CheckPurpose, Driver, Error, Event, GitPublisher, GitWorkspace, Item, ItemKind,
+    NewRun, Outcome, ProgramLauncher, Progress, PsProcesses, RandomIds, Record, RefReview, Seams,
     ShellCommands, StartMode, Store, SystemClock,
 };
 use time::OffsetDateTime;
 
 /// How often a driver that waits at a gate looks for answers.
 const POLL: Duration = Duration::from_secs(1);
+/// How often it looks whether it was asked to stop meanwhile.
+const STOP_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Subcommand, Debug)]
 pub enum RunCommand {
@@ -38,7 +42,8 @@ pub enum RunCommand {
         #[arg(long, value_name = "KEY")]
         ticket: Option<String>,
     },
-    /// Drive a run until it is done or failed, waiting at gates. Prints every event.
+    /// Drive a run until it is done or failed, waiting at gates. Prints every event. Ctrl-C
+    /// ends its workers and leaves the run for `resume`.
     ///
     /// Exit codes: 0 done; 1 failed; 3 interrupted, needs `resume`; 2 anything else.
     Drive(DriveArgs),
@@ -117,12 +122,13 @@ pub fn run(command: RunCommand) -> ExitCode {
             input,
             ticket,
         } => ("start", start(&factory, idea, input, ticket.as_deref())),
-        RunCommand::Drive(args) => ("drive", drive(args, false)),
-        RunCommand::Resume(args) => ("resume", drive(args, true)),
+        RunCommand::Drive(args) => ("drive", human().and_then(|()| drive(args, false))),
+        RunCommand::Resume(args) => ("resume", human().and_then(|()| drive(args, true))),
         RunCommand::Questions { run, json } => ("questions", questions(run, json)),
-        RunCommand::Answer { id, answer, notes } => {
-            ("answer", answer_item(&id, &answer, notes.as_deref()))
-        }
+        RunCommand::Answer { id, answer, notes } => (
+            "answer",
+            human().and_then(|()| answer_item(&id, &answer, notes.as_deref())),
+        ),
         RunCommand::Status { run } => ("status", status(run)),
     };
     match result {
@@ -132,6 +138,24 @@ pub fn run(command: RunCommand) -> ExitCode {
             ExitCode::from(code)
         }
     }
+}
+
+/// DESIGN §4: only a human answers and drives, whatever a worker's deny rules say.
+fn human() -> Result<(), Fail> {
+    if std::env::var_os("CLAUDECODE").is_some() {
+        return Err(Fail::usage(
+            "refused: CLAUDECODE is set, so this is a Claude Code tool call; answer and drive from your own terminal",
+        ));
+    }
+    if crate::review::calling_worker()
+        .map_err(Fail::usage)?
+        .is_some()
+    {
+        return Err(Fail::usage(
+            "refused: this runs inside a worker's process tree; only a human answers and drives",
+        ));
+    }
+    Ok(())
 }
 
 /// The product repository's main checkout, from wherever this was called.
@@ -288,22 +312,33 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
     let state = store.state()?;
     let factory = load(Path::new(&state.factory.reference), 2)?;
     let review = RefReview::new(&repo, &state.id).map_err(|e| Fail::usage(e.to_string()))?;
-    let workspace = GitWorkspace::open(store.worktree());
+    let workspace = GitWorkspace::open(store.worktree(), &state.branch);
     let launcher = ProgramLauncher::new(program, Duration::from_secs_f64(args.worker_timeout));
+    let publisher = GitPublisher::new(&repo);
     let seams = Seams {
         launcher: &launcher,
         workspace: &workspace,
         review: &review,
         commands: &ShellCommands,
-        publisher: &LocalPublisher,
+        publisher: &publisher,
         clock: &SystemClock,
         ids: &RandomIds,
         processes: &PsProcesses,
+        // A plain program has no write rules; Claude Code workers will bring theirs.
+        write_rules: &AnyPath,
     };
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
+        .map_err(|e| Fail::usage(format!("cannot handle Ctrl-C: {e}")))?;
     let mut driver = Driver::open(&factory, store, seams)?;
     driver.observe(|record| println!("{}", describe(record)));
+    driver.stop_when(&stop);
     let mut wait = |_: &runtime::RunState| {
-        sleep(POLL);
+        let since = Instant::now();
+        while since.elapsed() < POLL && !stop.load(Ordering::SeqCst) {
+            sleep(STOP_POLL);
+        }
         true
     };
     let progress = if resume {
@@ -315,8 +350,13 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
         Progress::Done => 0,
         Progress::Failed => 1,
         Progress::Interrupted => {
+            let how = if stop.load(Ordering::SeqCst) {
+                "stopped"
+            } else {
+                "interrupted"
+            };
             eprintln!(
-                "factory run: interrupted; go on with `factory run resume {}`",
+                "factory run: {how}; go on with `factory run resume {}`",
                 driver.state().id
             );
             3
@@ -513,7 +553,21 @@ fn describe(record: &Record) -> String {
             let limit = if *timed_out { ", timed out" } else { "" };
             format!("worker-exited {stage} round {round}: {outcome} (exit {exit_code}{limit})")
         }
-        Event::Interrupted { stages } => format!("interrupted {}", stages.join(", ")),
+        Event::Interrupted { stages, requested } => {
+            let how = if *requested { " (stop requested)" } else { "" };
+            format!("interrupted {}{how}", stages.join(", "))
+        }
+        Event::WorkRejected {
+            stages,
+            moved,
+            paths,
+        } => {
+            let why = match moved {
+                Some(found) => format!("the head moved to {}", short(found)),
+                None => format!("not theirs to write: {}", paths.join(", ")),
+            };
+            format!("work-rejected {}: {why}", stages.join(", "))
+        }
         Event::Resumed { stages } => format!("resumed {}", stages.join(", ")),
         Event::Committed { head, moved } => {
             let how = if *moved { "" } else { " (nothing changed)" };
@@ -585,7 +639,7 @@ fn describe(record: &Record) -> String {
             to.join(", ")
         ),
         Event::RunDone => "run-done".to_string(),
-        Event::Published => "published (M3: nothing is pushed)".to_string(),
+        Event::Published { publication } => format!("published: {}", publication.note),
         Event::RunFailed { reason } => format!("run-failed: {reason}"),
     };
     // One line per event, whatever a reason or summary holds.

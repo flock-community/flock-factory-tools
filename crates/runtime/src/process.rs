@@ -41,22 +41,22 @@ pub(crate) fn exit_code(status: ExitStatus) -> i32 {
         .unwrap_or(-1)
 }
 
-/// Waits for the child until `limit` has passed, then ends its group. A child that exits in
-/// time has its group ended too: what it left running would outlive the stage, and hold its
-/// output pipe open. Returns the status and whether the limit was reached.
-pub(crate) fn finish(child: &mut Child, limit: Duration) -> io::Result<(ExitStatus, bool)> {
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break Some(status);
-        }
-        let left = limit.saturating_sub(started.elapsed());
-        if left.is_zero() {
-            break None;
-        }
-        sleep(POLL.min(left));
-    };
+/// Waits for the child until `limit` has passed, then ends its group. With `interrupt`, the
+/// child first gets SIGINT and that long to exit by itself: Claude Code then still prints its
+/// result. A child that exits in time has its group ended too: what it left running would
+/// outlive the stage, and hold its output pipe open. Returns the status and whether the limit
+/// was reached.
+pub(crate) fn finish(
+    child: &mut Child,
+    limit: Duration,
+    interrupt: Option<Duration>,
+) -> io::Result<(ExitStatus, bool)> {
+    let mut status = wait(child, limit)?;
     let timed_out = status.is_none();
+    if let Some(grace) = interrupt.filter(|_| timed_out) {
+        signal(child.id(), "INT", false)?;
+        status = wait(child, grace)?;
+    }
     end_group(child.id(), Some(child))?;
     let status = match status {
         Some(status) => status,
@@ -65,10 +65,24 @@ pub(crate) fn finish(child: &mut Child, limit: Duration) -> io::Result<(ExitStat
     Ok((status, timed_out))
 }
 
+fn wait(child: &mut Child, limit: Duration) -> io::Result<Option<ExitStatus>> {
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        let left = limit.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        sleep(POLL.min(left));
+    }
+}
+
 /// Ends a process group: TERM, and KILL for what is still alive after a grace period. The
 /// group's leader, when it is our child, is reaped meanwhile.
 pub(crate) fn end_group(group: u32, mut leader: Option<&mut Child>) -> io::Result<()> {
-    if !signal(group, "TERM")? {
+    if !signal(group, "TERM", true)? {
         return Ok(());
     }
     let deadline = Instant::now() + GRACE;
@@ -84,18 +98,23 @@ pub(crate) fn end_group(group: u32, mut leader: Option<&mut Child>) -> io::Resul
         }
         sleep(POLL);
     }
-    signal(group, "KILL")?;
+    signal(group, "KILL", true)?;
     if let Some(child) = leader {
         child.wait()?;
     }
     Ok(())
 }
 
-/// Signals a whole group with the `kill` program: std signals only its own children, and only
-/// with KILL. False when no process is in the group.
-fn signal(group: u32, signal: &str) -> io::Result<bool> {
+/// Signals a whole group, or one process, with the `kill` program: std signals only its own
+/// children, and only with KILL. False when no such process is there.
+fn signal(pid: u32, signal: &str, group: bool) -> io::Result<bool> {
+    let target = if group {
+        format!("-{pid}")
+    } else {
+        pid.to_string()
+    };
     let status = Command::new("kill")
-        .args(["-s", signal, "--", &format!("-{group}")])
+        .args(["-s", signal, "--", &target])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

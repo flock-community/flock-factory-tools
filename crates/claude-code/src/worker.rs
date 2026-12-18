@@ -1,0 +1,173 @@
+//! The files under `.factory/workers/<name>/`: what a launcher passes to one headless worker.
+
+use serde_json::{Map, Value, json};
+
+use profile::{Factory, Worker};
+
+use crate::pattern::write_pattern;
+
+/// Denied for every worker, whatever its hook folders say. A worker must not drive the run, answer
+/// for a human, change git history (the runtime commits at quiet points and checks the branch head)
+/// or touch the runtime's and the control room's files.
+pub const RUNTIME_DENY: &[&str] = &[
+    "Bash(factory run:*)",
+    "Bash(factory hook:*)",
+    "Bash(factory orf:*)",
+    "Bash(factory sync:*)",
+    "Bash(orf:*)",
+    "Bash(git commit:*)",
+    "Bash(git push:*)",
+    "Bash(git pull:*)",
+    "Bash(git fetch:*)",
+    "Bash(git add:*)",
+    "Bash(git rm:*)",
+    "Bash(git mv:*)",
+    "Bash(git reset:*)",
+    "Bash(git restore:*)",
+    "Bash(git checkout:*)",
+    "Bash(git switch:*)",
+    "Bash(git merge:*)",
+    "Bash(git rebase:*)",
+    "Bash(git cherry-pick:*)",
+    "Bash(git revert:*)",
+    "Bash(git stash:*)",
+    "Bash(git clean:*)",
+    "Bash(git branch:*)",
+    "Bash(git tag:*)",
+    "Bash(git worktree:*)",
+    "Bash(git update-ref:*)",
+    "Bash(git config:*)",
+    "Bash(git remote:*)",
+    "Read(.factory/**)",
+    "Edit(.factory/**)",
+    "Edit(.claude/**)",
+];
+
+/// How every worker ends; the runtime reads the result, never the prose.
+const ENDING: &str = "## How you end\n\nEnd with the runtime's result: `status: done` and a short `summary` of what you did, or, when you can't go on without a person, `status: questions` with your questions. Never commit, push or open a pull request: the runtime commits your work after you stop.\n";
+
+/// The tools every worker gets, whatever its allow rules say: reading never changes anything.
+const READ_TOOLS: [&str; 4] = ["Glob", "Grep", "Read", "Skill"];
+
+/// `settings.json`: the worker's hook sources merged in OFS order, plus [`RUNTIME_DENY`].
+pub(crate) fn settings(factory: &Factory, worker: &Worker) -> Value {
+    let mut allow = Vec::new();
+    let mut deny = Vec::new();
+    let mut hooks: Map<String, Value> = Map::new();
+    for dir in factory.hooks_for(worker) {
+        let permissions = &dir.settings["permissions"];
+        push_unique(&mut allow, rules(&permissions["allow"]));
+        push_unique(&mut deny, rules(&permissions["deny"]));
+        if let Some(events) = dir.settings["hooks"].as_object() {
+            for (event, entries) in events {
+                let list = hooks
+                    .entry(event.clone())
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                if let (Value::Array(list), Some(entries)) = (list, entries.as_array()) {
+                    list.extend(entries.iter().cloned());
+                }
+            }
+        }
+    }
+    push_unique(&mut deny, RUNTIME_DENY.iter().map(|r| r.to_string()));
+    json!({ "hooks": hooks, "permissions": { "allow": allow, "deny": deny } })
+}
+
+/// `worker.json`: what a launcher needs without re-deriving it from `settings.json`.
+pub(crate) fn launch(worker: &Worker, settings: &Value) -> Value {
+    let allow = rules(&settings["permissions"]["allow"]);
+    let deny = rules(&settings["permissions"]["deny"]);
+    let mut tools: Vec<String> = READ_TOOLS.iter().map(|t| t.to_string()).collect();
+    for rule in &allow {
+        let tool = tool_name(rule);
+        // MCP tools come with `--mcp-config`; `--tools` lists built-in tools only.
+        if tool.starts_with("mcp__") {
+            continue;
+        }
+        // Claude Code's `Edit(path)` rules also cover the Write tool, so one implies the other.
+        let named: &[&str] = match tool {
+            "Edit" | "Write" => &["Edit", "Write"],
+            other => &[other][..],
+        };
+        tools.extend(named.iter().map(|t| t.to_string()));
+    }
+    tools.sort();
+    tools.dedup();
+    let disallowed: Vec<String> = deny.iter().filter(|r| !r.contains('(')).cloned().collect();
+    let mut write = Vec::new();
+    push_unique(
+        &mut write,
+        allow
+            .iter()
+            .filter_map(|r| write_pattern(r))
+            .map(str::to_string),
+    );
+    json!({
+        "name": worker.name,
+        "version": worker.version,
+        "model": worker.harness.model,
+        "tools": tools,
+        "disallowedTools": disallowed,
+        "write": write,
+    })
+}
+
+/// One skill as listed in a worker's prompt.
+pub(crate) struct Listed {
+    pub name: String,
+    pub description: String,
+}
+
+/// `prompt.md`: the worker's prompt, its own skills, and how it ends.
+pub(crate) fn prompt(worker: &Worker, skills: &[Listed]) -> String {
+    let mut text = worker.prompt.trim().to_string();
+    text.push_str("\n\n");
+    if !skills.is_empty() {
+        text.push_str("## Your skills\n\n");
+        for skill in skills {
+            if skill.description.is_empty() {
+                text.push_str(&format!("- `{}`\n", skill.name));
+            } else {
+                text.push_str(&format!("- `{}`: {}\n", skill.name, skill.description));
+            }
+        }
+        text.push('\n');
+    }
+    text.push_str(ENDING);
+    text
+}
+
+/// `mcp.json`: the factory's servers, then the worker's, which win on a name clash.
+pub(crate) fn mcp(factory: &Factory, worker: &Worker) -> Value {
+    let mut servers = Map::new();
+    for source in [&factory.mcp_servers, &worker.mcp_servers] {
+        if let Some(Value::Object(map)) = source {
+            for (name, server) in map {
+                servers.insert(name.clone(), server.clone());
+            }
+        }
+    }
+    json!({ "mcpServers": servers })
+}
+
+fn tool_name(rule: &str) -> &str {
+    rule.split('(').next().unwrap_or(rule)
+}
+
+fn rules(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+fn push_unique(list: &mut Vec<String>, items: impl IntoIterator<Item = String>) {
+    for item in items {
+        if !list.contains(&item) {
+            list.push(item);
+        }
+    }
+}

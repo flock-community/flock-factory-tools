@@ -105,20 +105,20 @@ There is no daemon. `drive` writes its process ID to `lock`, keeps it while it w
 
 Every worker ends with one JSON result, the same shape for every stage, so the runtime reads it without a model: `{ "status": "done", "summary": "…" }`, or `{ "status": "questions", "questions": ["…"] }`. Asked to choose an edge, the foreman answers `{ "choice": "<stage>" }`. A stage's `outputs` in the factory stays prose for the worker's prompt.
 
-The runtime writes each worker's input: the stage prompt, the run's input, the summaries of the stages that led here, and what sent the run back (failed check output, open blocking threads, a gate's notes, your answers).
+The runtime writes each worker's input: the stage prompt, the run's input, the summaries of the stages that led here, the review so far (the diff's tags and every open thread, with ids), and what sent the run back (failed check output, a gate's notes, your answers). Workers can't read the review log themselves.
 
 ### Stepping rules
 
 1. A stage starts by starting its worker through a launcher. M3 has a launcher that runs a given program (`run drive --launcher <program>`, request JSON on stdin, result JSON on stdout), which the tests script; M4 adds Claude Code and makes it the default.
 2. A stage ends when its worker exits. **Workers never commit.** The runtime commits at the next **quiet point**, when no worker is running in the worktree, and appends an ORF `diff` event with the new head. It then handles each ended stage in the order they ended: checks, gates, edges. So every check result and review is evidence about one commit, and the runtime needs no list of paths per stage.
 3. A stage **fails** when the worker's exit code is not 0, its result says `is_error`, its `structured_output` is missing, or an `x-check` check fails. All checks of a stage run, so the next round sees every failure. A failed check sends the run to `onFail` (default: the stage itself) with the failure output and the failing ORF threads as input. A failed worker starts its own stage again, since `onFail` is about the work, not about a crash. Both count as a round.
-4. Exit code 143 (SIGTERM) is **interrupted**, not failed: the driver waits for the other workers, stops without committing, and `resume` starts the current stages again; that start doesn't count as a round. A worker the runtime stops itself for running past its time limit is failed.
+4. Exit code 143 (SIGTERM) is **interrupted**, not failed: the driver waits for the other workers, stops without committing, and `resume` starts the current stages again; that start doesn't count as a round. A worker the runtime stops itself for running past its time limit is failed. Ctrl-C on `drive` ends its workers the same way and exits 3; a `run` check that is under way finishes first.
 5. An edge is **eligible** when its `x-when` passes (or it has none). One eligible edge, or an unconditional `to`: follow it. Several: the foreman is started headless and chooses; any answer that isn't an eligible target is refused and the foreman is asked again, three times at most. None eligible, or no valid choice: the escalation gate opens.
 6. `x-parallel`: start every edge's target at once, in the same worktree. Their write paths are kept apart by deny rules; their work is committed together at the quiet point after the last of them ends. `x-join`: a stage starts when each listed stage has finished at least once and none is running.
 7. Each stage start increments its round. Past `x-max-rounds`: status `escalated`, open the escalation gate. `continue` and `rework` allow one more round: every stage's limit goes up by one, so one answer buys one whole attempt. `rework` passes your note as input; `stop` ends the run as `failed`.
 8. A stage's gates are asked after its checks pass and hold that stage (status `waiting`; parallel stages go on) until `run answer`, which accepts only the gate's `x-answers`. The edge whose `x-when` names the answer is followed; no model is asked. Notes given with the answer go as input to the next stage.
 9. A stage with `x-questions: true` (refinement, with skills such as grill-with-docs) may end with `questions` in its structured output instead of its outputs; in any other stage that is a failure. The run pauses on a **question gate**. After `run answer` the runtime resumes the same worker session with the answers as input; that is not a new round.
-10. A run is `done` when an edge has reached `end` and no stage is running, waiting or about to start. A run ends at a pull request: at `end` the runtime pushes the branch and the ORF ref and opens it. The factory never merges. You do, in GitHub or in Claude Desktop.
+10. A run is `done` when an edge has reached `end` and no stage is running, waiting or about to start. A run ends at a pull request: at `end` the runtime pushes the branch and the ORF ref and opens it. Without `gh`, or when it fails, the branch is still pushed and the event says to open the pull request by hand. The factory never merges. You do, in GitHub or in Claude Desktop.
 11. Every step appends to `events.jsonl`; nothing is overwritten.
 
 **Done when:** the flock-factory blueprint runs as a state-machine test with fake workers: happy path, failing check to `onFail`, failing worker, interrupted worker resumed, low and high risk routing, parallel build and acceptance tests in one worktree with join, round limit to escalation, gate revise loop, question gate with the same session resumed, second driver refused, stale lock taken over by `resume`.
@@ -158,7 +158,7 @@ Fixed before the run, by `factory sync <factory> <product-repo>`:
 | `hooks` with `format: claude-code`, factory-wide and per worker | `.factory/workers/<name>/settings.json`: hooks, `permissions.allow` and `permissions.deny`. A deny from any source stays |
 | `workers/<name>/worker.md` | `.factory/workers/<name>/prompt.md` and the model |
 | `mcpServers` of the factory and the worker | `.factory/workers/<name>/mcp.json` |
-| `skills/`, `workers/<name>/skills/`, `x-skill-sources` | `.claude/skills/<name>/` (sources fetched at their commit into a cache). Worker-scoped skills: listed in that worker's prompt |
+| `skills/`, `workers/<name>/skills/`, `x-skill-sources` | `.claude/skills/<name>/` (sources fetched at their commit into a cache). Every worker can load every skill; a worker's prompt lists its own |
 | Control room | `.claude/commands/` (`/factory`, `/gate`) and two hooks in `.claude/settings.json`: `UserPromptSubmit` → `factory hook user-prompt`, `PreToolUse` → `factory hook pre-tool` |
 
 `sync` records the factory version, skill commits and file hashes in `.factory/sync.lock`. The runtime refuses to start a worker whose files don't match it.
@@ -167,7 +167,7 @@ Fixed before the run, by `factory sync <factory> <product-repo>`:
 - **Settings are validated by `sync`.** A hook folder's `settings.json` may hold `hooks` and `permissions` only, in the shapes Claude Code expects. Claude Code silently ignores a settings file it finds invalid, and every deny rule with it.
 - **Added for every worker:** deny every `factory run`, `factory hook` and `factory orf` command and `orf` itself, deny git commands that change anything, deny reading and writing `.factory/**` and writing `.claude/**`. Workers may read git, not change it.
 - **Checked again at the quiet point:** the branch head must be where the runtime left it, and every changed path must be covered by a write rule of a stage that just ended. If not, those stages have failed and the worktree goes back to the last commit. Deny rules are best effort inside a shell; this check isn't.
-- **ORF.** `factory review append <event.json>` is a worker's only way to the review log. It walks up its parent processes to one the runtime started (the worker's `pid` file), takes the run, the worker name and its `x-version` from there, sets `actor` (type `agent`), and hands the event to the ORF module. There is no token, so there is nothing to read or pass on; outside a worker's process tree the command refuses. A worker can't close a thread as someone else, and the ORF module needs to know nothing about runs.
+- **ORF.** `factory review append <event>` is a worker's only way to the review log. The event is a file, `-` for standard input, or the JSON itself. A review worker may write no file and Claude Code denies a here-document, so it passes the JSON itself, in single quotes. It walks up its parent processes to one the runtime started (the worker's `pid` file), takes the run, the worker name and its `x-version` from there, sets `actor` (type `agent`), and hands the event to the ORF module. There is no token, so there is nothing to read or pass on; outside a worker's process tree the command refuses. A worker can't close a thread as someone else, and the ORF module needs to know nothing about runs.
 - **Answers.** `run answer`, `drive` and `resume` refuse to run inside a worker's process tree or from a Claude Code tool call (`CLAUDECODE` is set there), whatever the deny rules say.
 - **Synced files are committed.** `.claude/skills/`, `.claude/commands/` and the two hooks in `.claude/settings.json` are written in the product repo and you commit them, so every run's worktree has them. `sync` only touches its own entries. `run start` refuses when they don't match `sync.lock`.
 - **`Stop` hooks.** One that exits 2 keeps a worker going until `--max-turns`. A hook should let the worker stop when its input says `stop_hook_active`.
@@ -238,7 +238,7 @@ Open:
 - Where the skill cache lives (`~/.cache/flock-factory` or in the repo).
 - Stage limits (turns, budget, time): runtime defaults until the profile has keys for them.
 
-Confirmed by running Claude Code 2.1.352 headless on 2026-12-18 (32 runs):
+Confirmed by running Claude Code 2.1.352 headless on 2026-12-18 (34 runs):
 
 - Every flag in the table works and they combine. `--max-turns` and `--append-system-prompt-file` aren't in `--help` but work.
 - `--setting-sources project,local` keeps user settings out and the project's deny rules, hooks and skills in.
@@ -247,12 +247,13 @@ Confirmed by running Claude Code 2.1.352 headless on 2026-12-18 (32 runs):
 - Project skills load under `-p`, also in a git worktree.
 - `--resume` with all flags continues a session, also from another directory.
 - SIGTERM: exit 143, no output, no child left. SIGINT: exit 0 with an error result.
+- An allow rule `Bash(factory review append:*)` covers the command with inline JSON, also over several lines, and behind a pipe. A here-document is denied whatever the rule, and so is a chain (`&&`) with a command that isn't allowed. `--tools` accepts `Skill`.
 - `UserPromptSubmit` fires for the prompt, and its output reaches the model. A turn Claude Code starts by itself (after a `Stop` hook) doesn't reach it. Its input has no field for who typed.
 
 Still to confirm, in the interactive app: the two control-room hooks and `/gate`.
 
 Also for M4:
 
-- `drive` ends its workers when it gets Ctrl-C. Today they run on in their own process groups until `resume` ends them.
 - The launcher reports the session id Claude Code really used; the runtime resumes with that one.
-- Push and pull request at the end of a run. M3 ends at the branch.
+- `resume` puts the worktree back at the recorded head, not at wherever a dead worker left it.
+- Whether Claude Code sets `CLAUDECODE` for hook processes too. If so, `/gate` needs another way to tell a typed line from a tool call.

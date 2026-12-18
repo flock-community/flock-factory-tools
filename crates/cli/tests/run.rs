@@ -1,6 +1,7 @@
 //! `factory run …` end to end: the real binary in a fresh git repository, with the scripted
 //! worker program `factory-test-worker` as the launcher.
 
+use std::cell::Cell;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -27,6 +28,11 @@ struct Env {
     factory: PathBuf,
     script: PathBuf,
     calls: PathBuf,
+    /// The fake `gh` and nothing else, ahead of the `PATH`.
+    bin: PathBuf,
+    /// Only the programs a run needs, without any `gh`.
+    tools: PathBuf,
+    without_gh: Cell<bool>,
 }
 
 impl Drop for Env {
@@ -96,8 +102,25 @@ impl Env {
             factory: root.join("factory"),
             script: root.join("script.json"),
             calls: root.join("calls.jsonl"),
+            bin: root.join("bin"),
+            tools: root.join("tools"),
+            without_gh: Cell::new(false),
             root,
         };
+        fs::create_dir_all(&env.bin).unwrap();
+        std::os::unix::fs::symlink(
+            env!("CARGO_BIN_EXE_factory-test-worker"),
+            env.bin.join("gh"),
+        )
+        .unwrap();
+        fs::create_dir_all(&env.tools).unwrap();
+        for tool in ["git", "ps", "kill", "sh", "sleep", "grep", "cat"] {
+            let found = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|dir| dir.join(tool))
+                .find(|path| path.is_file())
+                .unwrap_or_else(|| panic!("{tool} is not on the PATH"));
+            std::os::unix::fs::symlink(found, env.tools.join(tool)).unwrap();
+        }
         copy_tree(
             &Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../profile/spec/open-factory-profile/examples/flock-factory"),
@@ -124,17 +147,56 @@ impl Env {
         env
     }
 
-    /// Nothing here may depend on this machine's git settings, which sign every commit.
+    /// Nothing here may depend on this machine's git settings, which sign every commit, nor
+    /// on its `gh`. The tests' own Claude Code session must not show through either.
     fn command(&self, program: &str, dir: &Path) -> Command {
         let mut command = Command::new(program);
+        let path = if self.without_gh.get() {
+            self.tools.clone().into_os_string()
+        } else {
+            let mut dirs = vec![self.bin.clone()];
+            dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+            std::env::join_paths(dirs).unwrap()
+        };
         command
             .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CEILING_DIRECTORIES", &self.root)
             .env("FACTORY_TEST_WORKER_SCRIPT", &self.script)
+            .env("FACTORY_TEST_GH_LOG", self.root.join("gh.jsonl"))
+            .env("PATH", path)
+            .env_remove("CLAUDECODE")
             .stdin(Stdio::null());
         command
+    }
+
+    /// A bare repository beside the product, as its `origin`.
+    fn origin(&self) -> PathBuf {
+        let origin = self.root.join("origin.git");
+        self.git_in(
+            &self.root,
+            &["init", "-q", "--bare", origin.to_str().unwrap()],
+        );
+        self.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+        origin
+    }
+
+    /// What the fake `gh` was called with.
+    fn gh_calls(&self) -> Vec<Value> {
+        fs::read_to_string(self.root.join("gh.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// The run's review log as its lines.
+    fn review(&self, run: &str) -> Vec<Value> {
+        self.git(&["show", &format!("refs/orf/{run}:review.jsonl")])
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 
     fn git_in(&self, dir: &Path, args: &[&str]) -> String {
@@ -597,6 +659,16 @@ fn deliver_runs_to_the_merge_gate_and_ends_with_one_commit_per_quiet_point() {
         "{status}"
     );
     assert!(status.contains("stage-started build round 2"), "{status}");
+
+    // Without an `origin`, the run ends at its branch.
+    let published = &env.of(&run, "published")[0];
+    assert_eq!(published["pushed"], false);
+    let note = published["note"].as_str().unwrap();
+    assert!(
+        note.contains("no `origin` remote") && note.contains(&branch),
+        "{note}"
+    );
+    assert!(env.gh_calls().is_empty());
 }
 
 #[test]
@@ -945,4 +1017,458 @@ fn a_run_is_named_unless_exactly_one_is_unfinished() {
     let without = env.run(&["run", "drive", &first]);
     assert_eq!(without.code, 2);
     assert!(without.stderr.contains("M4"), "{}", without.stderr);
+}
+
+// ---- M4: the quiet point, the review, who answers, stopping, publishing
+
+/// A deliver run through the merge gate, answered `merge`.
+fn deliver_to_the_end(env: &Env, run: &str) -> Output {
+    let driver = env.spawn("drive", run, &[]);
+    let gate = env.wait_item(run, "gate", "merge");
+    env.answer(gate["id"].as_str().unwrap(), "merge", None);
+    driver.wait()
+}
+
+fn deliver_plays() -> Value {
+    json!({
+        "choice:start": choice("prepare"),
+        "build": [{ "write": { "src/Price.kt": "fun price() = 1\n", "status.txt": "ok\n" } }],
+        "risk": risk(0.8),
+    })
+}
+
+#[test]
+fn a_worker_that_commits_fails_its_stage_and_the_branch_goes_back() {
+    let env = Env::new("worker-commits");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [
+            { "write": { "notes.md": "mine\n" }, "shell": "git add -A && git commit -qm 'my own commit'" },
+            done("tickets written")
+        ],
+    }));
+    let run = env.start(&[]);
+    let base = env.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let driver = env.spawn("drive", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+
+    let committed = &env.calls("shell:ticket")[0];
+    assert_eq!(committed["code"], 0, "{committed}");
+    let rejected = env.of(&run, "work-rejected");
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0]["stages"], json!(["ticket"]));
+    assert_ne!(rejected[0]["moved"], Value::Null);
+    let branch = format!("factory/{run}");
+    assert_eq!(env.git(&["rev-parse", &branch]).trim(), base);
+    let worktree = env.run_dir(&run).join("worktree");
+    assert!(!worktree.join("notes.md").exists());
+    assert_eq!(env.git_in(&worktree, &["status", "--porcelain"]), "");
+    let ticket = env.calls("ticket");
+    assert_eq!(ticket[1]["round"], 2);
+    assert!(
+        ticket[1]["input"]
+            .as_str()
+            .unwrap()
+            .contains("Workers never commit"),
+        "{}",
+        ticket[1]["input"]
+    );
+
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    let drove = driver.wait();
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+    assert!(
+        drove
+            .stdout
+            .contains("work-rejected ticket: the head moved"),
+        "{}",
+        drove.stdout
+    );
+}
+
+#[test]
+fn review_append_writes_as_the_worker_in_every_form() {
+    let env = Env::new("review-as-worker");
+    let forged = |n: u32| {
+        json!({ "type": "comment", "at": "2000-01-01T00:00:00Z",
+                "actor": { "name": "sjors", "type": "human" },
+                "comment": { "id": format!("c-{n}"), "kind": "note", "body": format!("Note {n}."),
+                             "tags": [{ "id": "noise", "by": "sjors", "value": 0.1 }] } })
+    };
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [{ "orf": [
+            forged(1),
+            forged(2),
+            forged(3),
+            { "eid": "my-own-eid", "type": "tag", "target": "diff", "actor": { "name": "x", "type": "agent" },
+              "tag": { "id": "risk", "by": "someone@9.9.9", "value": 0.4 } },
+        ] }],
+    }));
+    let run = env.start(&[]);
+    let driver = env.spawn("drive", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    assert_eq!(driver.wait().code, 0);
+
+    let appended = env.calls("orf:ticket");
+    let forms: Vec<&str> = appended
+        .iter()
+        .map(|a| a["form"].as_str().unwrap())
+        .collect();
+    assert_eq!(forms, ["file", "stdin", "inline", "file"]);
+    for result in &appended {
+        assert_eq!(result["code"], 0, "{result}");
+    }
+    let log = env.review(&run);
+    let written: Vec<&Value> = log.iter().filter(|e| e["type"] != "diff").collect();
+    assert_eq!(written.len(), 4);
+    for event in &written {
+        assert_eq!(
+            event["actor"],
+            json!({ "name": "ticket-writer", "type": "agent", "version": "1.0.0" })
+        );
+        assert_ne!(event["at"], "2000-01-01T00:00:00Z");
+    }
+    assert_eq!(
+        written[0]["comment"]["tags"][0]["by"],
+        "ticket-writer@1.0.0"
+    );
+    assert_eq!(written[3]["tag"]["by"], "ticket-writer@1.0.0");
+    assert_eq!(
+        written[3]["eid"], "my-own-eid",
+        "an eid the worker chose stays"
+    );
+    assert!(
+        written[0]["eid"]
+            .as_str()
+            .unwrap()
+            .starts_with("ticket-writer:ticket-1:")
+    );
+    assert_eq!(
+        appended[0]["stdout"].as_str().unwrap().trim(),
+        written[0]["eid"].as_str().unwrap()
+    );
+    let view: Value =
+        serde_json::from_str(&env.ok(&["orf", "view", "--ref", &format!("refs/orf/{run}")]))
+            .unwrap();
+    assert_eq!(view["comments"][0]["author"]["name"], "ticket-writer");
+    assert_eq!(view["comments"][0]["author"]["version"], "1.0.0");
+}
+
+#[test]
+fn a_worker_closes_only_its_own_blocking_threads_and_parallel_workers_are_themselves() {
+    let env = Env::new("review-close");
+    let blocking = json!({ "type": "comment", "comment": { "id": "c-qa", "kind": "issue", "blocking": true, "body": "No test for a negative price." } });
+    let resolve = json!({ "type": "status", "comment": "c-qa", "status": "resolved" });
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [
+            { "write": { "status.txt": "fail\n" },
+              "orf": [{ "type": "comment", "comment": { "id": "c-build", "kind": "note", "body": "Built." } }],
+              "sleep_ms": 300 },
+            { "write": { "status.txt": "ok\n" }, "orf": [resolve.clone()] }
+        ],
+        "acceptance-tests": [{ "orf": [
+            { "type": "comment", "comment": { "id": "c-tests", "kind": "note", "body": "Tests." } },
+            blocking
+        ], "sleep_ms": 300 }],
+        "risk": risk(0.8),
+        "qa-run": [{ "orf": [resolve] }],
+    }));
+    let run = env.start(&[]);
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    // Two workers ran at once, each as itself.
+    let log = env.review(&run);
+    let by = |id: &str| {
+        log.iter()
+            .find(|e| e["comment"]["id"] == id)
+            .map(|e| e["actor"]["name"].as_str().unwrap().to_string())
+            .unwrap()
+    };
+    assert_eq!(by("c-build"), "builder");
+    assert_eq!(by("c-tests"), "qa");
+
+    // The builder may not close the qa worker's blocking thread; qa may.
+    let build = env.calls("orf:build");
+    assert_eq!(build[1]["code"], 1, "{}", build[1]);
+    assert!(
+        build[1]["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("may not set resolved on blocking thread c-qa"),
+        "{}",
+        build[1]
+    );
+    let qa = env.calls("orf:qa-run");
+    assert_eq!(qa[0]["code"], 0, "{}", qa[0]);
+    let closed: Vec<&Value> = log.iter().filter(|e| e["type"] == "status").collect();
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0]["actor"]["name"], "qa");
+}
+
+#[test]
+fn review_append_refuses_outside_a_worker() {
+    let env = Env::new("review-outside");
+    let run = env.start(&[]);
+    let _ = run;
+    for dir in [env.repo.clone(), env.root.clone()] {
+        let refused = env.run_in(
+            &dir,
+            &[
+                "review",
+                "append",
+                r#"{"type":"comment","comment":{"id":"c","body":"x"}}"#,
+            ],
+        );
+        assert_eq!(refused.code, 2, "{}", refused.stderr);
+        assert!(
+            refused.stderr.contains("for workers") && refused.stderr.contains("orf append --ref"),
+            "{}",
+            refused.stderr
+        );
+        assert_eq!(refused.stderr.lines().count(), 1);
+    }
+}
+
+#[test]
+fn answer_drive_and_resume_refuse_a_claude_code_tool_call_and_a_worker() {
+    let env = Env::new("who-answers");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [{ "factory": [
+            ["run", "answer", "x.1", "approved"],
+            ["run", "drive"],
+            ["run", "resume"],
+            ["run", "status"]
+        ] }],
+    }));
+    let run = env.start(&[]);
+    let driver = env.spawn("drive", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    let id = gate["id"].as_str().unwrap();
+
+    let inside = env.calls("factory:ticket");
+    for result in &inside[..3] {
+        assert_eq!(result["code"], 2, "{result}");
+        assert!(
+            result["stderr"]
+                .as_str()
+                .unwrap()
+                .contains("inside a worker's process tree"),
+            "{result}"
+        );
+    }
+    assert_eq!(inside[3]["code"], 0, "status stays allowed: {}", inside[3]);
+
+    let args = Env::launcher_args("drive", &run, &[]);
+    let drive: Vec<&str> = args.iter().map(String::as_str).collect();
+    for args in [
+        &["run", "answer", id, "approved"][..],
+        &drive[..],
+        &["run", "resume", &run][..],
+    ] {
+        let refused = env
+            .factory_command(&env.repo, args)
+            .env("CLAUDECODE", "1")
+            .output()
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("CLAUDECODE is set"), "{stderr}");
+    }
+    let status = env
+        .factory_command(&env.repo, &["run", "status", &run])
+        .env("CLAUDECODE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(status.status.code(), Some(0));
+    assert_eq!(env.questions(&run).len(), 1, "nothing was answered");
+
+    env.answer(id, "approved", None);
+    assert_eq!(driver.wait().code, 0);
+}
+
+#[test]
+fn ctrl_c_ends_the_workers_and_resume_finishes_the_run() {
+    let env = Env::new("ctrl-c");
+    let grandchild = env.root.join("grandchild.pid");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [
+            { "write": { "half.txt": "half\n" }, "child": grandchild, "sleep_ms": 60000 },
+            done("tickets written")
+        ],
+    }));
+    let run = env.start(&[]);
+    let driver = env.spawn("drive", &run, &[]);
+    let pid_file = env.run_dir(&run).join("workers/ticket-1/pid");
+    let worker = wait_for("the worker's pid file", || {
+        let held: Value = serde_json::from_str(&fs::read_to_string(&pid_file).ok()?).ok()?;
+        held["pid"].as_u64()
+    }) as u32;
+    let child = wait_for("the worker's own child", || read_pid(&grandchild));
+    let signalled = Command::new("kill")
+        .args(["-s", "INT", &driver.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(signalled.success());
+    let started = Instant::now();
+    let drove = driver.wait();
+    assert_eq!(drove.code, 3, "{}\n{}", drove.stdout, drove.stderr);
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(
+        drove.stderr.contains(&format!("factory run resume {run}")),
+        "{}",
+        drove.stderr
+    );
+    assert!(
+        !alive(worker) && !alive(child),
+        "the worker's group was ended"
+    );
+    assert!(!env.run_dir(&run).join("lock").exists());
+    let interrupted = env.of(&run, "interrupted");
+    assert_eq!(interrupted[0]["requested"], true);
+    assert_eq!(interrupted[0]["stages"], json!(["ticket"]));
+
+    let resumed = env.spawn("resume", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    assert!(!env.run_dir(&run).join("worktree/half.txt").exists());
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    let resumed = resumed.wait();
+    assert_eq!(resumed.code, 0, "{}\n{}", resumed.stdout, resumed.stderr);
+    let modes: Vec<(u64, String)> = env
+        .of(&run, "stage-started")
+        .iter()
+        .map(|s| {
+            (
+                s["round"].as_u64().unwrap(),
+                s["mode"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        modes,
+        [(1, "start".to_string()), (1, "restart".to_string())]
+    );
+}
+
+#[test]
+fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() {
+    let env = Env::new("publish");
+    let origin = env.origin();
+    env.plays(deliver_plays());
+    let run = env.start(&["--ticket", "PRICE-7"]);
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    let branch = format!("factory/{run}");
+    let head = env.git(&["rev-parse", &branch]).trim().to_string();
+    assert_eq!(env.git_in(&origin, &["rev-parse", &branch]).trim(), head);
+    let review = format!("refs/orf/{run}");
+    assert_eq!(
+        env.git_in(&origin, &["rev-parse", &review]).trim(),
+        env.git(&["rev-parse", &review]).trim()
+    );
+    let refs = env.git_in(&origin, &["for-each-ref", "--format=%(refname)"]);
+    assert_eq!(refs.lines().count(), 2, "nothing else is pushed: {refs}");
+
+    let gh = env.gh_calls();
+    assert_eq!(gh.len(), 1);
+    let args: Vec<&str> = gh[0]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    let body_file = env.run_dir(&run).join("pull-request.md");
+    assert_eq!(
+        args,
+        [
+            "pr",
+            "create",
+            "--head",
+            &branch,
+            "--title",
+            "PRICE-7: Add a price endpoint.",
+            "--body-file",
+            body_file.to_str().unwrap()
+        ]
+    );
+    let body = gh[0]["body"].as_str().unwrap();
+    for part in [
+        "Ticket: PRICE-7\n",
+        &format!("Run: {run}\n"),
+        "- `build`, round 1: build done\n",
+        "- `merge`, round 1: merge done\n",
+        "- `verify-build`, round 1: `run: grep -qx ok status.txt",
+        "` passed\n",
+        "- `verify-findings`, round 1: `orf: no-open-blocking` passed\n",
+        "- Verdicts: none\n- Open threads: 1, blocking: 0\n",
+    ] {
+        assert!(body.contains(part), "{part}\n---\n{body}");
+    }
+    let published = &env.of(&run, "published")[0];
+    assert_eq!(published["pushed"], true);
+    assert_eq!(
+        published["pull_request"],
+        "https://github.example/flock/price-service/pull/7"
+    );
+    assert!(
+        drove.stdout.contains("published: pushed"),
+        "{}",
+        drove.stdout
+    );
+}
+
+#[test]
+fn without_gh_the_branch_is_pushed_and_the_pull_request_left_to_you() {
+    let env = Env::new("publish-no-gh");
+    let origin = env.origin();
+    env.without_gh.set(true);
+    env.plays(deliver_plays());
+    let run = env.start(&[]);
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    let branch = format!("factory/{run}");
+    assert_eq!(
+        env.git_in(&origin, &["rev-parse", &branch]),
+        env.git(&["rev-parse", &branch])
+    );
+    let published = &env.of(&run, "published")[0];
+    assert_eq!(published["pushed"], true);
+    assert_eq!(published["pull_request"], Value::Null);
+    let note = published["note"].as_str().unwrap();
+    assert!(
+        note.contains("open the pull request by hand") && note.contains("`gh` is not on the PATH"),
+        "{note}"
+    );
+    assert_eq!(env.state(&run)["status"], "done");
+}
+
+#[test]
+fn a_run_that_only_wrote_tickets_pushes_nothing() {
+    let env = Env::new("publish-tickets");
+    let origin = env.origin();
+    env.plays(json!({ "choice:start": choice("ticket") }));
+    let run = env.start(&[]);
+    let driver = env.spawn("drive", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    assert_eq!(driver.wait().code, 0);
+
+    let published = &env.of(&run, "published")[0];
+    assert_eq!(published["pushed"], false);
+    assert!(
+        published["note"]
+            .as_str()
+            .unwrap()
+            .contains("no commit beyond the run's base"),
+        "{published}"
+    );
+    assert_eq!(env.git_in(&origin, &["for-each-ref"]), "");
+    assert!(env.gh_calls().is_empty());
 }

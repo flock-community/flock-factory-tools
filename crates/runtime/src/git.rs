@@ -11,7 +11,7 @@ use crate::seam::{Review, SeamResult, Workspace};
 /// What `.git/info/exclude` gets, so the run directory never shows up as a change.
 const EXCLUDE: &str = ".factory/";
 
-fn git(dir: &Path, args: &[&str]) -> SeamResult<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> SeamResult<String> {
     let output = unlocated(Command::new("git").arg("-C").arg(dir).args(args))
         .stdin(Stdio::null())
         .output()
@@ -91,13 +91,15 @@ pub fn check_identity(dir: &Path) -> SeamResult<()> {
 /// The run's worktree, on the run's branch.
 pub struct GitWorkspace {
     worktree: PathBuf,
+    branch: String,
 }
 
 impl GitWorkspace {
-    /// The workspace of an existing worktree.
-    pub fn open(worktree: impl Into<PathBuf>) -> GitWorkspace {
+    /// The workspace of an existing worktree of the run's `branch`.
+    pub fn open(worktree: impl Into<PathBuf>, branch: &str) -> GitWorkspace {
         GitWorkspace {
             worktree: worktree.into(),
+            branch: branch.to_string(),
         }
     }
 
@@ -118,7 +120,7 @@ impl GitWorkspace {
                 head.trim(),
             ],
         )?;
-        Ok(GitWorkspace::open(worktree))
+        Ok(GitWorkspace::open(worktree, branch))
     }
 
     fn git(&self, args: &[&str]) -> SeamResult<String> {
@@ -127,11 +129,28 @@ impl GitWorkspace {
 }
 
 impl Workspace for GitWorkspace {
+    /// The commit the worktree is at. When the run's branch isn't what is checked out there, the
+    /// answer says so, and never equals a commit the runtime recorded: the next commit would
+    /// not land on the run's branch.
     fn head(&self) -> SeamResult<String> {
-        Ok(self
+        let commit = self
             .git(&["rev-parse", "--verify", "HEAD"])?
             .trim()
-            .to_string())
+            .to_string();
+        let checked_out = unlocated(Command::new("git").arg("-C").arg(&self.worktree))
+            .args(["symbolic-ref", "--quiet", "HEAD"])
+            .stdin(Stdio::null())
+            .output()?;
+        let checked_out = String::from_utf8_lossy(&checked_out.stdout)
+            .trim()
+            .to_string();
+        if checked_out == format!("refs/heads/{}", self.branch) {
+            Ok(commit)
+        } else if checked_out.is_empty() {
+            Ok(format!("{commit} (a detached HEAD, not {})", self.branch))
+        } else {
+            Ok(format!("{commit} (on {checked_out}, not {})", self.branch))
+        }
     }
 
     fn commit(&self, message: &str) -> SeamResult<String> {
@@ -156,6 +175,32 @@ impl Workspace for GitWorkspace {
         // Ignored files stay: build caches are no one's work, and `commit` never takes them.
         self.git(&["clean", "--quiet", "--force", "-d"])?;
         Ok(())
+    }
+
+    fn changes(&self) -> SeamResult<Vec<String>> {
+        // `-z`: names as they are, unquoted. Without renames, a rename is its two paths.
+        let status = self.git(&[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+        ])?;
+        let mut paths: Vec<String> = status
+            .split('\0')
+            .filter_map(|entry| entry.get(3..))
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect();
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+
+    fn reset(&self, head: &str) -> SeamResult<()> {
+        // `-B` moves the branch back and checks it out, from wherever the worker left HEAD.
+        self.git(&["checkout", "--quiet", "--force", "-B", &self.branch, head])?;
+        self.restore()
     }
 }
 

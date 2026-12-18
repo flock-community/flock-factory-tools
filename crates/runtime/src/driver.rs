@@ -1,23 +1,32 @@
 //! The driver: performs what the machine decides, through the seams, and writes every step to
 //! the run directory before the next one.
 
-use std::path::PathBuf;
-use std::sync::mpsc;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
+use std::time::Duration;
 
 use profile::{Check, Factory};
 use serde_json::{Value, json};
 
 use crate::error::Error;
 use crate::event::{CheckResult, Record};
+use crate::input::review_input;
 use crate::machine::{self, Choice, Decision, Exit, Fact, Launch, Started};
+use crate::publish::pull_request;
 use crate::review;
 use crate::seam::{
     Clock, CommandRequest, Commands, Ids, LaunchRequest, LaunchResult, Launcher, Processes,
-    PublishRequest, Publisher, Purpose, Review, SeamError, Workspace,
+    PublishRequest, Publisher, Purpose, Review, SeamError, Workspace, WriteRules,
 };
 use crate::state::{RunState, Status};
-use crate::store::Store;
+use crate::store::{LockFile, Store};
+
+/// How often the driver looks at its stop flag while workers run.
+const STOP_POLL: Duration = Duration::from_millis(50);
 
 /// What a failed `run` check passes on (Open Factory Profile §2).
 const TAIL_LINES: usize = 200;
@@ -41,6 +50,8 @@ pub struct Seams<'a> {
     pub ids: &'a dyn Ids,
     /// The process table, for the lock.
     pub processes: &'a dyn Processes,
+    /// Which paths each worker may change, checked at every quiet point.
+    pub write_rules: &'a dyn WriteRules,
 }
 
 /// Why the driver returned.
@@ -52,7 +63,8 @@ pub enum Progress {
     Failed,
     /// Gates or questions are open and no answer is there yet. Call again later.
     Waiting,
-    /// A worker was interrupted. Nothing was committed; `resume` starts its stage again.
+    /// A worker was interrupted, or the driver was asked to stop. Nothing of the interrupted
+    /// batch was committed; `resume` starts its stages again.
     Interrupted,
 }
 
@@ -66,6 +78,7 @@ pub struct Driver<'a> {
     seams: Seams<'a>,
     state: RunState,
     observer: Option<Observer<'a>>,
+    stop: Option<&'a AtomicBool>,
 }
 
 fn seam(seam: &'static str) -> impl FnOnce(SeamError) -> Error {
@@ -90,12 +103,24 @@ impl<'a> Driver<'a> {
             seams,
             state,
             observer: None,
+            stop: None,
         })
     }
 
     /// Calls `observer` with every event once it is in `events.jsonl`.
     pub fn observe(&mut self, observer: impl FnMut(&Record) + 'a) {
         self.observer = Some(Box::new(observer));
+    }
+
+    /// Once `flag` is set, the driver ends its running workers' process groups, records their
+    /// batch as interrupted and returns [`Progress::Interrupted`] at the next step. A signal
+    /// handler sets it; tests set it themselves.
+    pub fn stop_when(&mut self, flag: &'a AtomicBool) {
+        self.stop = Some(flag);
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.is_some_and(|flag| flag.load(Ordering::SeqCst))
     }
 
     /// The run's state as this driver last wrote or read it.
@@ -152,6 +177,7 @@ impl<'a> Driver<'a> {
         }
         loop {
             match self.advance()? {
+                Progress::Waiting if self.stopped() => return Ok(Progress::Interrupted),
                 Progress::Waiting if again(&self.state) => {}
                 progress => return Ok(progress),
             }
@@ -181,6 +207,9 @@ impl<'a> Driver<'a> {
     fn advance(&mut self) -> Result<Progress, Error> {
         let seams = self.seams;
         loop {
+            if self.stopped() {
+                return Ok(Progress::Interrupted);
+            }
             self.ingest()?;
             match machine::decide(self.factory, &self.state) {
                 Decision::Begin => {
@@ -197,15 +226,7 @@ impl<'a> Driver<'a> {
                     }
                 }
                 Decision::Launch(batch) => self.launch(&batch)?,
-                Decision::Commit { message } => {
-                    let head = seams.workspace.commit(&message);
-                    let head = head.map_err(seam("workspace"))?;
-                    if self.state.head.as_ref() != Some(&head) {
-                        let base = self.state.base.clone().unwrap_or_else(|| head.clone());
-                        self.diff(&base, &head)?;
-                    }
-                    self.fact(Fact::Committed { head })?;
-                }
+                Decision::Commit { message } => self.quiet_point(&message)?,
                 Decision::Evaluate {
                     stage,
                     round,
@@ -219,22 +240,78 @@ impl<'a> Driver<'a> {
                 Decision::Wait => return Ok(Progress::Waiting),
                 Decision::Interrupted => return Ok(Progress::Interrupted),
                 Decision::Publish => {
-                    let request = PublishRequest {
-                        run: self.state.id.clone(),
-                        branch: self.state.branch.clone(),
-                        head: self.state.head.clone().unwrap_or_default(),
-                        ticket: self.state.ticket.clone(),
-                    };
-                    seams
+                    let request = self.publish_request()?;
+                    let publication = seams
                         .publisher
                         .publish(&request)
                         .map_err(seam("publisher"))?;
-                    self.fact(Fact::Published)?;
+                    self.fact(Fact::Published(publication))?;
                 }
                 Decision::Finished(Status::Done) => return Ok(Progress::Done),
                 Decision::Finished(_) => return Ok(Progress::Failed),
             }
         }
+    }
+
+    /// DESIGN §4: before the commit, the head must be where the runtime left it and every
+    /// changed path covered by a write rule of a stage that ended here. Deny rules inside a
+    /// shell are best effort; this check is not.
+    fn quiet_point(&mut self, message: &str) -> Result<(), Error> {
+        let workspace = self.seams.workspace;
+        let recorded = self.state.head.clone().unwrap_or_default();
+        let found = workspace.head().map_err(seam("workspace"))?;
+        if found != recorded {
+            workspace.reset(&recorded).map_err(seam("workspace"))?;
+            self.fact(Fact::Rejected {
+                moved: Some(found),
+                paths: Vec::new(),
+            })?;
+            return Ok(());
+        }
+        let workers = machine::ended_workers(self.factory, &self.state);
+        let rules = self.seams.write_rules;
+        let uncovered: Vec<String> = workspace
+            .changes()
+            .map_err(seam("workspace"))?
+            .into_iter()
+            .filter(|path| !workers.iter().any(|(_, w)| rules.covers(w, path)))
+            .collect();
+        if !uncovered.is_empty() {
+            workspace.restore().map_err(seam("workspace"))?;
+            self.fact(Fact::Rejected {
+                moved: None,
+                paths: uncovered,
+            })?;
+            return Ok(());
+        }
+        let head = workspace.commit(message).map_err(seam("workspace"))?;
+        if self.state.head.as_ref() != Some(&head) {
+            let base = self.state.base.clone().unwrap_or_else(|| head.clone());
+            self.diff(&base, &head)?;
+        }
+        self.fact(Fact::Committed { head })?;
+        Ok(())
+    }
+
+    /// The pull request's text, from the run's events and its review; written to the run
+    /// directory before the publisher sees it.
+    fn publish_request(&self) -> Result<PublishRequest, Error> {
+        let records = self.store.events()?;
+        let review = self.seams.review.read().map_err(seam("review"))?;
+        let (title, body) = pull_request(&self.state, &records, &review);
+        let body_file = self.store.dir().join("pull-request.md");
+        self.store.write(&body_file, &body)?;
+        let head = self.state.head.clone().unwrap_or_default();
+        Ok(PublishRequest {
+            run: self.state.id.clone(),
+            branch: self.state.branch.clone(),
+            base: self.state.base.clone().unwrap_or_else(|| head.clone()),
+            head,
+            ticket: self.state.ticket.clone(),
+            title,
+            body,
+            body_file,
+        })
     }
 
     /// Hands a fact to the machine and writes what follows from it: first the events, then
@@ -316,7 +393,14 @@ impl<'a> Driver<'a> {
         self.seams.review.append(&event).map_err(seam("review"))
     }
 
+    /// What every worker's input ends with: the review as it stands.
+    fn review_input(&self) -> Result<String, Error> {
+        let log = self.seams.review.read().map_err(seam("review"))?;
+        Ok(review_input(&log))
+    }
+
     fn launch(&mut self, batch: &[Launch]) -> Result<(), Error> {
+        let review = self.review_input()?;
         let requests: Vec<LaunchRequest> = batch
             .iter()
             .map(|launch| LaunchRequest {
@@ -324,7 +408,7 @@ impl<'a> Driver<'a> {
                 stage: Some(launch.stage.clone()),
                 worker: launch.worker.clone(),
                 round: launch.round,
-                input: launch.input.clone(),
+                input: format!("{}{review}", launch.input),
                 dir: self.store.worker_dir(&launch.stage, launch.round),
                 worktree: self.store.worktree(),
                 session: match &launch.resume {
@@ -348,7 +432,8 @@ impl<'a> Driver<'a> {
         self.fact(Fact::Launched(started.collect()))?;
 
         let mut exits = Vec::new();
-        for (index, result) in run_all(self.seams.launcher, &requests) {
+        let (results, stopped) = self.run_all(&requests);
+        for (index, result) in results {
             let file = requests[index]
                 .dir
                 .join(numbered("result", batch[index].launch, "json"));
@@ -358,7 +443,11 @@ impl<'a> Driver<'a> {
                 result,
             });
         }
-        self.fact(Fact::Ended(exits))?;
+        self.fact(if stopped {
+            Fact::Stopped(exits)
+        } else {
+            Fact::Ended(exits)
+        })?;
         Ok(())
     }
 
@@ -375,7 +464,7 @@ impl<'a> Driver<'a> {
             stage: choice.stage,
             worker: choice.worker,
             round: choice.round,
-            input: choice.input,
+            input: format!("{}{}", choice.input, self.review_input()?),
             dir: dir.join(format!("choice-{}", choice.number)),
             worktree: self.store.worktree(),
             session: self.seams.ids.session_id(),
@@ -386,12 +475,19 @@ impl<'a> Driver<'a> {
         self.fact(Fact::ChoiceStarted {
             session: request.session.clone(),
         })?;
-        let result = self.seams.launcher.launch(&request);
+        let (mut results, stopped) = self.run_all(std::slice::from_ref(&request));
+        let Some((_, result)) = results.pop() else {
+            return Err(Error::Refused(
+                "the foreman's launch returned nothing".into(),
+            ));
+        };
         self.store
             .write(&request.dir.join("result.json"), &pretty(&result))?;
-        self.fact(Fact::Chosen {
-            session: request.session,
-            result,
+        let session = request.session;
+        self.fact(if stopped {
+            Fact::ChoiceStopped { session, result }
+        } else {
+            Fact::Chosen { session, result }
         })?;
         Ok(())
     }
@@ -468,22 +564,66 @@ fn tail(output: &str) -> String {
         .collect()
 }
 
-/// Runs the batch's workers at the same time and returns their results in the order they
-/// ended.
-fn run_all(launcher: &dyn Launcher, requests: &[LaunchRequest]) -> Vec<(usize, LaunchResult)> {
-    if let [only] = requests {
-        return vec![(0, launcher.launch(only))];
-    }
-    let (sender, receiver) = mpsc::channel();
-    thread::scope(|scope| {
-        for (index, request) in requests.iter().enumerate() {
-            let sender = sender.clone();
-            scope.spawn(move || {
-                let result = launcher.launch(request);
-                let _ = sender.send((index, result));
-            });
+impl Driver<'_> {
+    /// Runs the batch's workers at the same time and returns their results in the order they
+    /// ended, and whether the driver was asked to stop meanwhile. Once it is, every worker
+    /// still running has its process group ended.
+    fn run_all(&self, requests: &[LaunchRequest]) -> (Vec<(usize, LaunchResult)>, bool) {
+        let launcher = self.seams.launcher;
+        if self.stop.is_none()
+            && let [only] = requests
+        {
+            return (vec![(0, launcher.launch(only))], false);
         }
-    });
-    drop(sender);
-    receiver.into_iter().collect()
+        let (sender, receiver) = mpsc::channel();
+        let results = thread::scope(|scope| {
+            for (index, request) in requests.iter().enumerate() {
+                let sender = sender.clone();
+                scope.spawn(move || {
+                    let result = launcher.launch(request);
+                    let _ = sender.send((index, result));
+                });
+            }
+            drop(sender);
+            let mut results = Vec::new();
+            let mut ended = BTreeSet::new();
+            while results.len() < requests.len() {
+                match receiver.recv_timeout(STOP_POLL) {
+                    Ok(result) => results.push(result),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+                if self.stopped() {
+                    for (index, request) in requests.iter().enumerate() {
+                        if !results.iter().any(|(done, _)| *done == index) {
+                            self.end_worker(&request.pid_file(), &mut ended);
+                        }
+                    }
+                }
+            }
+            results
+        });
+        (results, self.stopped())
+    }
+
+    /// Ends the process group of the worker its launcher recorded in `pid_file`, once. A
+    /// worker whose launcher hasn't written the file yet is ended at a later look.
+    fn end_worker(&self, pid_file: &Path, ended: &mut BTreeSet<u32>) {
+        let processes = self.seams.processes;
+        let Some(held) = fs::read_to_string(pid_file)
+            .ok()
+            .and_then(|text| serde_json::from_str::<LockFile>(&text).ok())
+        else {
+            return;
+        };
+        if ended.contains(&held.pid) {
+            return;
+        }
+        if processes.start_time(held.pid).ok().flatten() == Some(held.started) {
+            // A group that can't be ended now is tried again at the next look.
+            if processes.end_group(held.pid).is_ok() {
+                ended.insert(held.pid);
+            }
+        }
+    }
 }

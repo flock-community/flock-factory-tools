@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use orf_cli::OrfCommand;
 
+mod review;
 mod run;
 
 #[derive(Parser, Debug)]
@@ -35,6 +36,11 @@ enum Command {
         #[command(subcommand)]
         command: run::RunCommand,
     },
+    /// For workers: write to the run's review as yourself.
+    Review {
+        #[command(subcommand)]
+        command: review::ReviewCommand,
+    },
 }
 
 fn main() -> ExitCode {
@@ -42,6 +48,7 @@ fn main() -> ExitCode {
         Command::Orf { command } => orf_cli::run(command),
         Command::Validate { dir } => validate(&dir),
         Command::Run { command } => run::run(command),
+        Command::Review { command } => review::run(command),
     }
 }
 

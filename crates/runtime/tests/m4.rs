@@ -1,0 +1,470 @@
+//! Milestone M4 in the runtime: the quiet point's check, stopping on request, who a worker
+//! is, the review in every input, and the pull request's text.
+
+mod common;
+
+use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::{FakeProcesses, OWN_PID, World, done, exit};
+use runtime::{ItemKind, Phase, Progress, Status, find_worker, review_input, sign};
+use serde_json::{Value, json};
+
+// ---- the quiet point
+
+#[test]
+fn a_stage_that_writes_outside_its_rules_fails_and_starts_again_with_the_paths() {
+    let w = World::new("outside");
+    w.launcher.choose("ticket");
+    w.write_rules.allow("ticket-writer", "docs/tickets/");
+    let ws = w.workspace.clone();
+    w.launcher.then("ticket", move |_| {
+        ws.write("docs/tickets/T-1.md");
+        ws.write("src/Main.kt");
+        done("wrote code too")
+    });
+    let ws = w.workspace.clone();
+    w.launcher.then("ticket", move |_| {
+        ws.write("docs/tickets/T-1.md");
+        done("tickets written")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let rejected = w.of("work-rejected");
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0]["stages"], json!(["ticket"]));
+    assert_eq!(rejected[0]["paths"], json!(["src/Main.kt"]));
+    assert_eq!(rejected[0]["moved"], Value::Null);
+    assert_eq!(w.workspace.restores(), 1, "back at the last commit");
+    let failed = w.of("stage-failed");
+    assert_eq!(failed[0]["stage"], "ticket");
+    assert_eq!(failed[0]["to"], "ticket");
+
+    let ticket = w.launcher.stage("ticket");
+    assert_eq!(ticket.len(), 2);
+    assert_eq!(ticket[1].round, 2, "it counts as a round");
+    assert!(
+        ticket[1].input.contains("- src/Main.kt"),
+        "{}",
+        ticket[1].input
+    );
+    assert!(
+        ticket[1].input.contains("no write rule"),
+        "{}",
+        ticket[1].input
+    );
+
+    // Only the second round's work was committed.
+    let commits = w.workspace.commits();
+    assert_eq!(commits.len(), 1);
+    assert!(commits[0].0.ends_with("ticket 2"), "{commits:?}");
+    w.only(ItemKind::Gate);
+}
+
+#[test]
+fn a_path_only_the_other_parallel_stage_may_write_is_covered() {
+    let w = World::new("parallel-covered");
+    w.deliver(0.8);
+    w.write_rules.allow("builder", "src/main/");
+    w.write_rules.allow("qa", "src/acceptanceTest/");
+    let ws = w.workspace.clone();
+    w.launcher.then("build", move |_| {
+        ws.write("src/main/Price.kt");
+        ws.write("src/acceptanceTest/PriceTest.kt");
+        done("built, and wrote a test")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    assert!(w.of("work-rejected").is_empty());
+    assert_eq!(w.round("build"), 1);
+    let (message, _) = &w.workspace.commits()[1];
+    assert!(message.contains("build") && message.contains("acceptance-tests"));
+}
+
+#[test]
+fn a_path_neither_parallel_stage_may_write_fails_both() {
+    let w = World::new("parallel-uncovered");
+    w.deliver(0.8);
+    w.write_rules.allow("builder", "src/main/");
+    w.write_rules.allow("qa", "src/acceptanceTest/");
+    let ws = w.workspace.clone();
+    w.launcher.then("acceptance-tests", move |_| {
+        ws.write("src/acceptanceTest/PriceTest.kt");
+        ws.write("build.gradle.kts");
+        done("tests, and the build file")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let rejected = w.of("work-rejected");
+    assert_eq!(rejected.len(), 1);
+    let mut stages: Vec<&str> = rejected[0]["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap())
+        .collect();
+    stages.sort();
+    assert_eq!(stages, ["acceptance-tests", "build"]);
+    assert_eq!(rejected[0]["paths"], json!(["build.gradle.kts"]));
+    for stage in ["build", "acceptance-tests"] {
+        let calls = w.launcher.stage(stage);
+        assert_eq!(calls.len(), 2, "{stage}");
+        assert_eq!(calls[1].round, 2, "{stage}");
+        assert!(calls[1].input.contains("build.gradle.kts"), "{stage}");
+    }
+    assert_eq!(
+        w.launcher.stage("verify-build").len(),
+        1,
+        "the join ran once"
+    );
+    w.only(ItemKind::Gate);
+}
+
+#[test]
+fn a_worker_that_moves_the_head_fails_and_the_branch_goes_back() {
+    let w = World::new("head-moved");
+    w.launcher.choose("ticket");
+    let ws = w.workspace.clone();
+    w.launcher.then("ticket", move |_| {
+        ws.commit_behind();
+        done("committed it myself")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let rejected = w.of("work-rejected");
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0]["moved"], "c1000");
+    assert_eq!(rejected[0]["paths"], json!([]));
+    assert_eq!(w.workspace.resets(), ["c0"]);
+    let ticket = w.launcher.stage("ticket");
+    assert_eq!(ticket[1].round, 2);
+    assert!(
+        ticket[1].input.contains("Workers never commit"),
+        "{}",
+        ticket[1].input
+    );
+    assert_eq!(w.state().head.as_deref(), Some("c1"));
+    w.only(ItemKind::Gate);
+}
+
+// ---- stopping
+
+#[test]
+fn a_stop_request_ends_the_batch_and_resume_goes_on_in_the_same_rounds() {
+    let w = World::new("stop");
+    w.deliver(0.8);
+    let flag = Arc::new(AtomicBool::new(false));
+    w.processes.alive(4242, "then");
+    let set = flag.clone();
+    w.launcher.then("build", move |request| {
+        fs::write(request.pid_file(), r#"{"pid":4242,"started":"then"}"#).unwrap();
+        set.store(true, Ordering::SeqCst);
+        // Long enough for the driver to see the flag and end this worker's group.
+        std::thread::sleep(Duration::from_millis(500));
+        exit(143)
+    });
+    // Ended well, but in a batch that was stopped.
+    w.launcher
+        .then("acceptance-tests", |_| done("tests written"));
+
+    let mut driver = w.driver();
+    driver.stop_when(&flag);
+    assert_eq!(driver.drive().unwrap(), Progress::Interrupted);
+    drop(driver);
+    w.check_snapshot();
+
+    assert_eq!(w.processes.ended(), [4242]);
+    let interrupted = w.of("interrupted");
+    assert_eq!(interrupted[0]["requested"], true);
+    let exits = w.of("worker-exited");
+    let tests = exits
+        .iter()
+        .find(|e| e["stage"] == "acceptance-tests")
+        .unwrap();
+    assert_eq!(tests["exit_code"], 0, "what it returned is kept");
+    assert_eq!(tests["outcome"]["status"], "interrupted");
+    assert!(!w.store.dir().join("lock").exists());
+    assert_eq!(w.state().stages["build"].phase, Phase::Stopped);
+
+    assert_eq!(w.resume(), Progress::Waiting);
+    for stage in ["build", "acceptance-tests"] {
+        let calls = w.launcher.stage(stage);
+        assert_eq!(calls.len(), 2, "{stage}");
+        assert_eq!(calls[1].round, 1, "{stage}: the same round");
+    }
+    w.only(ItemKind::Gate);
+}
+
+#[test]
+fn a_stop_request_while_the_foreman_chooses_asks_it_again_after_resume() {
+    let w = World::new("stop-choice");
+    let flag = Arc::new(AtomicBool::new(false));
+    let set = flag.clone();
+    w.launcher.choose_with(move |_| {
+        set.store(true, Ordering::SeqCst);
+        common::choice("ticket")
+    });
+    w.launcher.choose("ticket");
+
+    let mut driver = w.driver();
+    driver.stop_when(&flag);
+    assert_eq!(driver.drive().unwrap(), Progress::Interrupted);
+    drop(driver);
+    let exited = w.of("choice-exited");
+    assert_eq!(exited[0]["interrupted"], true);
+    assert_eq!(exited[0]["accepted"], false);
+    assert!(w.launcher.stage("ticket").is_empty());
+
+    assert_eq!(w.resume(), Progress::Waiting);
+    assert_eq!(w.launcher.choices().len(), 2);
+    w.only(ItemKind::Gate);
+}
+
+#[test]
+fn a_stop_request_at_a_gate_releases_the_lock() {
+    let w = World::new("stop-gate");
+    w.launcher.choose("ticket");
+    let flag = AtomicBool::new(false);
+    let mut driver = w.driver();
+    driver.stop_when(&flag);
+    let mut waited = 0;
+    let progress = driver
+        .drive_while(&mut |_| {
+            waited += 1;
+            flag.store(true, Ordering::SeqCst);
+            true
+        })
+        .unwrap();
+    assert_eq!(progress, Progress::Interrupted);
+    drop(driver);
+    assert_eq!(waited, 1);
+    assert!(!w.store.dir().join("lock").exists());
+    assert_eq!(w.state().status, Status::Waiting);
+    assert!(w.of("interrupted").is_empty(), "no worker was running");
+}
+
+// ---- who a worker is
+
+#[test]
+fn a_worker_is_found_up_the_process_tree_and_nothing_else_is() {
+    let (w, repo) = World::in_repo("identity");
+    w.launcher.choose_with(|request| {
+        fs::write(request.pid_file(), r#"{"pid":30,"started":"foreman"}"#).unwrap();
+        common::choice("ticket")
+    });
+    let found = Arc::new(Mutex::new(Vec::new()));
+    let seen = found.clone();
+    w.launcher.then("ticket", move |request| {
+        fs::write(request.pid_file(), r#"{"pid":40,"started":"worker"}"#).unwrap();
+        let mut seen = seen.lock().unwrap();
+        // A shell under the worker, under it this command.
+        let inside = FakeProcesses::new();
+        inside.child(40, "worker", 2);
+        inside.child(50, "shell", 40);
+        inside.child(OWN_PID, "boot", 50);
+        seen.push(find_worker(&repo, &inside).unwrap());
+        // The pid was reused by another process.
+        let reused = FakeProcesses::new();
+        reused.child(40, "later", 2);
+        reused.child(OWN_PID, "boot", 40);
+        seen.push(find_worker(&repo, &reused).unwrap());
+        // A process outside every worker's tree.
+        let outside = FakeProcesses::new();
+        outside.child(OWN_PID, "boot", 7);
+        outside.child(7, "terminal", 1);
+        seen.push(find_worker(&repo, &outside).unwrap());
+        // Under the foreman, which is no stage's worker.
+        let foreman = FakeProcesses::new();
+        foreman.child(30, "foreman", 2);
+        foreman.child(OWN_PID, "boot", 30);
+        seen.push(find_worker(&repo, &foreman).unwrap());
+        done("tickets written")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    let found = found.lock().unwrap();
+    let worker = found[0].as_ref().expect("the worker is found");
+    assert_eq!(worker.run, "run-1");
+    assert_eq!(worker.stage, "ticket");
+    assert_eq!(worker.round, 1);
+    assert_eq!(worker.pid, 40);
+    assert_eq!(found[1], None);
+    assert_eq!(found[2], None);
+    assert_eq!(found[3], None);
+}
+
+#[test]
+fn sign_replaces_whatever_the_worker_said_about_itself() {
+    let mut comment = json!({
+        "eid": "mine", "type": "comment", "at": "2000-01-01T00:00:00Z",
+        "actor": { "name": "sjors", "type": "human", "role": "owner" },
+        "comment": { "id": "c-1", "body": "Fine.", "author": { "name": "sjors", "type": "human" },
+                     "timestamp": "2000-01-01T00:00:00Z",
+                     "tags": [{ "id": "noise", "by": "sjors", "value": 0.1 }] }
+    });
+    sign(&mut comment, "reviewer", "1.2.0", "2026-12-18T10:00:00Z").unwrap();
+    assert_eq!(
+        comment,
+        json!({
+            "eid": "mine", "type": "comment", "at": "2026-12-18T10:00:00Z",
+            "actor": { "name": "reviewer", "type": "agent", "version": "1.2.0" },
+            "comment": { "id": "c-1", "body": "Fine.",
+                         "tags": [{ "id": "noise", "by": "reviewer@1.2.0", "value": 0.1 }] }
+        })
+    );
+    let mut tag = json!({ "type": "tag", "target": "diff", "tag": { "id": "risk", "by": "x@9", "value": 0.2 } });
+    sign(&mut tag, "risk", "1.0.0", "2026-12-18T10:00:00Z").unwrap();
+    assert_eq!(tag["tag"]["by"], "risk@1.0.0");
+    let mut review = json!({ "type": "review",
+        "review": { "id": "r", "head": "h", "verdict": "APPROVE", "author": { "name": "x" }, "submitted_at": "2000-01-01T00:00:00Z" } });
+    sign(&mut review, "reviewer", "1.0.0", "2026-12-18T10:00:00Z").unwrap();
+    assert_eq!(
+        review["review"],
+        json!({ "id": "r", "head": "h", "verdict": "APPROVE" })
+    );
+    let mut definition = json!({ "type": "define_tag", "tag": { "id": "risk", "description": "d", "defined_by": "x" } });
+    sign(&mut definition, "risk", "1.0.0", "2026-12-18T10:00:00Z").unwrap();
+    assert_eq!(definition["tag"]["defined_by"], "risk");
+    assert!(sign(&mut json!([1]), "risk", "1.0.0", "now").is_err());
+}
+
+// ---- the review in every input
+
+#[test]
+fn every_stage_start_gets_the_review_so_far() {
+    let w = World::new("review-input");
+    w.deliver(0.8);
+    let review = w.review.clone();
+    w.launcher.then("qa-run", move |_| {
+        review.write(
+            "qa",
+            json!({ "type": "comment", "comment": { "id": "c-bug", "kind": "issue", "blocking": true,
+                    "path": "src/Price.kt", "side": "RIGHT", "line": 12, "body": "Price is negative." } }),
+        );
+        review.write(
+            "builder",
+            json!({ "type": "comment", "comment": { "id": "c-why", "reply_to": "c-bug", "body": "Which input?" } }),
+        );
+        review.write(
+            "qa",
+            json!({ "type": "comment", "comment": { "id": "c-done", "kind": "note", "body": "Closed one." } }),
+        );
+        review.write(
+            "qa",
+            json!({ "type": "status", "comment": "c-done", "status": "resolved" }),
+        );
+        done("found a bug")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let prepare = &w.launcher.stage("prepare")[0].input;
+    assert!(
+        prepare.ends_with("## Review so far\n\nNothing in the review yet: no tags on the diff and no open threads.\n"),
+        "{prepare}"
+    );
+    let qa = &w.launcher.stage("qa-run")[0].input;
+    assert!(qa.contains("- `risk` by risk@1.0.0: 0.8\n"), "{qa}");
+    assert!(qa.contains("Open threads: 0"), "{qa}");
+
+    // The blocking thread sent the run back to build: its input has the thread with its reply,
+    // and not the closed one.
+    let build = &w.launcher.stage("build")[1].input;
+    assert!(
+        build.contains(
+            "Open threads: 1\n\n- `c-bug`, blocking, issue, at src/Price.kt:12, by qa@1.0.0:\n  Price is negative.\n  - reply `c-why` by builder@1.0.0:\n    Which input?\n"
+        ),
+        "{build}"
+    );
+    assert!(!build.contains("c-done"), "{build}");
+    let input_file = fs::read_to_string(w.store.dir().join("workers/build-2/input.md")).unwrap();
+    assert_eq!(&input_file, build);
+}
+
+#[test]
+fn the_review_in_the_input_is_bounded() {
+    let mut log = String::from(
+        r#"{"eid":"d","type":"diff","at":"2026-12-18T10:00:00Z","actor":{"name":"f","type":"agent"},"diff":{"base":"a","head":"b"}}"#,
+    );
+    log.push('\n');
+    for n in 0..60 {
+        let body = if n == 0 {
+            "x".repeat(5000)
+        } else {
+            format!("issue {n}")
+        };
+        let event = json!({ "eid": format!("e{n}"), "type": "comment", "at": "2026-12-18T10:00:01Z",
+            "actor": { "name": "qa", "type": "agent" },
+            "comment": { "id": format!("c{n}"), "body": body, "blocking": n == 59 } });
+        log.push_str(&format!("{event}\n"));
+    }
+    let text = review_input(&log);
+    assert!(
+        text.contains("Open threads: 60\n\n- `c59`, blocking"),
+        "{text}"
+    );
+    assert!(text.contains("… and 10 more open threads, not shown here."));
+    assert!(text.contains(&format!("{}…", "x".repeat(runtime::REVIEW_BODY_CHARS))));
+    assert!(!text.contains(&"x".repeat(runtime::REVIEW_BODY_CHARS + 1)));
+    assert_eq!(
+        review_input(""),
+        "\n## Review so far\n\nNothing in the review yet.\n"
+    );
+}
+
+// ---- the pull request
+
+#[test]
+fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
+    let w = World::with("pull-request", common::fixture(), Some("PRICE-7"));
+    w.deliver(0.8);
+    w.commands.then("./gradlew check", false, "1 test failed\n");
+    let review = w.review.clone();
+    w.launcher.then("review-full", move |_| {
+        review.write(
+            "reviewer",
+            json!({ "type": "review", "review": { "id": "r-1", "head": "c4", "verdict": "APPROVE" } }),
+        );
+        review.write(
+            "reviewer",
+            json!({ "type": "comment", "comment": { "id": "c-nit", "kind": "nit", "blocking": false, "body": "Rename." } }),
+        );
+        done("approved with a nit")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.answer_gate("merge", "merge", None);
+    assert_eq!(w.drive(), Progress::Done);
+
+    let published = w.publisher.calls();
+    assert_eq!(published.len(), 1);
+    let request = &published[0];
+    assert_eq!(request.title, "PRICE-7: Add a price endpoint for a store.");
+    assert_eq!(request.base, "c0");
+    assert_eq!(request.head, w.workspace.current());
+    assert_eq!(request.body_file, w.store.dir().join("pull-request.md"));
+    assert_eq!(
+        fs::read_to_string(&request.body_file).unwrap(),
+        request.body
+    );
+    let body = &request.body;
+    for part in [
+        "Ticket: PRICE-7\nRun: run-1\n",
+        "## Stages\n\n",
+        "- `build`, round 2: build done\n",
+        "- `review-full`, round 1: approved with a nit\n",
+        "## Checks\n\n- `verify-build`, round 1: `run: ./gradlew check` failed\n- `verify-build`, round 2: `run: ./gradlew check` passed\n",
+        "- `verify-findings`, round 1: `orf: no-open-blocking` passed\n",
+        "## Review\n\n- Verdicts: reviewer@1.0.0 APPROVE (stale)\n- Open threads: 1, blocking: 0\n",
+    ] {
+        assert!(body.contains(part), "{part}\n---\n{body}");
+    }
+    let event = &w.of("published")[0];
+    assert_eq!(event["pushed"], true);
+    assert_eq!(event["pull_request"], "https://example.com/pr/1");
+}

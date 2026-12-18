@@ -369,3 +369,97 @@ fn the_program_gets_the_request_on_stdin_and_its_stdout_is_the_result() {
     let request_json: Value = serde_json::to_value(&request).unwrap();
     assert_eq!(request_json["session"], "s-1");
 }
+
+#[test]
+fn a_worker_past_its_time_limit_gets_sigint_first_and_its_result_is_kept() {
+    let dir = Repo::new("sigint");
+    let worker = dir.0.join("workers/build-1");
+    let script = dir.0.join("worker.sh");
+    let left = dir.0.join("left.pid");
+    // Like Claude Code: SIGINT still prints a result. Its background child ignores SIGINT
+    // and is ended with the group.
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ntrap 'echo \"{{\\\"is_error\\\":true,\\\"structured_output\\\":{{\\\"status\\\":\\\"done\\\",\\\"summary\\\":\\\"cut short\\\"}}}}\"; exit 0' INT\nsleep 30 &\necho $! > {}\nwait\n",
+            left.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let started = Instant::now();
+    let result =
+        ProgramLauncher::new(&script, Duration::from_millis(500)).launch(&request(&worker, &dir.0));
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(result.timed_out);
+    assert_eq!(result.exit_code, 0);
+    assert!(result.is_error);
+    assert_eq!(
+        result.structured_output,
+        Some(json!({ "status": "done", "summary": "cut short" }))
+    );
+    let pid: u32 = fs::read_to_string(&left).unwrap().trim().parse().unwrap();
+    assert!(!alive(pid), "the group was ended after the result");
+}
+
+// ---- the quiet point's view of the worktree
+
+#[test]
+fn changes_lists_every_kind_of_change_and_reset_undoes_a_workers_commit() {
+    let repo = Repo::new("changes");
+    let (worktree, workspace) = repo.worktree();
+    fs::write(worktree.join("old.txt"), "old\n").unwrap();
+    fs::write(worktree.join("gone.txt"), "gone\n").unwrap();
+    fs::write(worktree.join(".gitignore"), "build/\n").unwrap();
+    let base = workspace.commit("files").unwrap();
+    assert_eq!(workspace.changes().unwrap(), Vec::<String>::new());
+
+    fs::write(worktree.join("README.md"), "changed\n").unwrap();
+    fs::remove_file(worktree.join("gone.txt")).unwrap();
+    git(&worktree, &["mv", "old.txt", "new name.txt"]);
+    fs::create_dir_all(worktree.join("src/deep")).unwrap();
+    fs::write(worktree.join("src/deep/a.kt"), "a\n").unwrap();
+    fs::create_dir_all(worktree.join("build")).unwrap();
+    fs::write(worktree.join("build/cache"), "x").unwrap();
+    assert_eq!(
+        workspace.changes().unwrap(),
+        [
+            "README.md",
+            "gone.txt",
+            "new name.txt",
+            "old.txt",
+            "src/deep/a.kt"
+        ]
+    );
+
+    // A worker commits: the head moves; reset puts branch and worktree back.
+    git(&worktree, &["add", "--all"]);
+    git(&worktree, &["commit", "-q", "-m", "mine"]);
+    assert_ne!(workspace.head().unwrap(), base);
+    workspace.reset(&base).unwrap();
+    assert_eq!(workspace.head().unwrap(), base);
+    assert_eq!(repo.git(&["rev-parse", "factory/r1"]).trim(), base);
+    assert_eq!(workspace.changes().unwrap(), Vec::<String>::new());
+    assert!(worktree.join("old.txt").exists());
+
+    // A worker checks out another branch at the same commit: that is a moved head too.
+    git(&worktree, &["checkout", "-q", "-b", "elsewhere"]);
+    let head = workspace.head().unwrap();
+    assert!(
+        head.starts_with(&base) && head.contains("refs/heads/elsewhere"),
+        "{head}"
+    );
+    workspace.reset(&base).unwrap();
+    assert_eq!(workspace.head().unwrap(), base);
+    git(&worktree, &["checkout", "-q", "--detach"]);
+    assert!(workspace.head().unwrap().contains("detached"));
+    workspace.reset(&base).unwrap();
+    assert_eq!(
+        git(&worktree, &["branch", "--show-current"]).trim(),
+        "factory/r1"
+    );
+}

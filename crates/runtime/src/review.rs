@@ -1,7 +1,7 @@
 //! The run's ORF log as the checks see it: folded with `orf`, judged with `orf`'s checks.
 
 use profile::Check;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::error::Error;
 use crate::seam::Review;
@@ -102,4 +102,58 @@ fn thread(comment: &Value) -> String {
         }
     }
     format!("{line}: {}", text("body"))
+}
+
+/// Makes an event a worker's own (Open Factory Profile §5): `actor` is the worker with its
+/// `x-version`, `at` is now, a review's or comment's author is that actor, and every tag's
+/// `by` is `<worker>@<version>`. Whatever the worker wrote in those fields is replaced; the
+/// rest of the event is the worker's to choose and ORF's writer rules to judge.
+pub fn sign(event: &mut Value, worker: &str, version: &str, at: &str) -> Result<(), String> {
+    let Some(fields) = event.as_object_mut() else {
+        return Err("the event is not a JSON object".into());
+    };
+    fields.insert(
+        "actor".into(),
+        json!({ "name": worker, "type": "agent", "version": version }),
+    );
+    fields.insert("at".into(), json!(at));
+    let by = json!(format!("{worker}@{version}"));
+    let sign_tags = |tags: Option<&mut Value>| {
+        for tag in tags
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
+            tag.insert("by".into(), by.clone());
+        }
+    };
+    let kind = fields
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    match kind.as_deref() {
+        // ORF takes a review's and a comment's author and time from the event's actor and at;
+        // an author written into the body would name someone else.
+        Some(kind @ ("review" | "comment")) => {
+            if let Some(body) = fields.get_mut(kind).and_then(Value::as_object_mut) {
+                for key in ["author", "submitted_at", "timestamp"] {
+                    body.remove(key);
+                }
+                sign_tags(body.get_mut("tags"));
+            }
+        }
+        Some("tag") => {
+            if let Some(tag) = fields.get_mut("tag").and_then(Value::as_object_mut) {
+                tag.insert("by".into(), by.clone());
+            }
+        }
+        Some("define_tag") => {
+            if let Some(tag) = fields.get_mut("tag").and_then(Value::as_object_mut) {
+                tag.insert("defined_by".into(), json!(worker));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }

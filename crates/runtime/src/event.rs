@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::seam::Publication;
 use crate::state::{Cause, FactoryRef, Item, Outcome};
 
 /// One line of `events.jsonl`.
@@ -115,11 +116,24 @@ pub enum Event {
     Interrupted {
         /// The stages that were running together.
         stages: Vec<String>,
+        /// The driver was asked to stop (SIGINT or SIGTERM) and ended them, whatever they
+        /// returned; otherwise a worker died of SIGTERM.
+        #[serde(default)]
+        requested: bool,
     },
     /// `resume` took the run over; these stages start again in the same round.
     Resumed {
         /// The stages whose work was thrown away.
         stages: Vec<String>,
+    },
+    /// The quiet point's check failed: these stages fail, and nothing of their work is kept.
+    WorkRejected {
+        /// The stages that ended at this quiet point.
+        stages: Vec<String>,
+        /// The head a worker left the branch at; the branch is back at the recorded one.
+        moved: Option<String>,
+        /// Changed paths that no write rule of these stages covers.
+        paths: Vec<String>,
     },
     /// The quiet point's commit.
     Committed {
@@ -233,7 +247,11 @@ pub enum Event {
     /// An edge reached `end` and nothing was left.
     RunDone,
     /// The publisher was called.
-    Published,
+    Published {
+        /// What it did.
+        #[serde(flatten)]
+        publication: Publication,
+    },
     /// The run ended without reaching `end`.
     RunFailed {
         /// Why.

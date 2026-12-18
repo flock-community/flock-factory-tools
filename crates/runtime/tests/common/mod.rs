@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use profile::Factory;
 use runtime::{
     Clock, CommandRequest, CommandResult, Commands, Driver, Error, Ids, Item, ItemKind,
-    LaunchRequest, LaunchResult, Launcher, NewRun, Processes, Progress, PublishRequest, Publisher,
-    Purpose, Record, Review, RunState, SeamResult, Seams, Store, Workspace,
+    LaunchRequest, LaunchResult, Launcher, NewRun, Processes, Progress, Publication,
+    PublishRequest, Publisher, Purpose, Record, Review, RunState, SeamResult, Seams, Store,
+    Workspace, WriteRules,
 };
 use serde_json::{Value, json};
 
@@ -115,15 +116,26 @@ impl Ids for FakeIds {
 
 pub const OWN_PID: u32 = 100;
 
-/// A process table: this process, and whatever a test says is alive.
-pub struct FakeProcesses(Mutex<HashMap<u32, String>>, Mutex<Vec<u32>>);
+/// A process table: this process, and whatever a test says is alive, with their parents.
+pub struct FakeProcesses(
+    Mutex<HashMap<u32, String>>,
+    Mutex<Vec<u32>>,
+    Mutex<HashMap<u32, u32>>,
+);
 
 impl FakeProcesses {
     pub fn new() -> Self {
         FakeProcesses(
             Mutex::new(HashMap::from([(OWN_PID, "boot".to_string())])),
             Mutex::new(Vec::new()),
+            Mutex::new(HashMap::new()),
         )
+    }
+
+    /// `pid`, started at `started`, is a child of `parent`.
+    pub fn child(&self, pid: u32, started: &str, parent: u32) {
+        self.alive(pid, started);
+        self.2.lock().unwrap().insert(pid, parent);
     }
 
     /// The process groups ended so far.
@@ -154,22 +166,52 @@ impl Processes for FakeProcesses {
         self.gone(pid);
         Ok(())
     }
+
+    fn parent(&self, pid: u32) -> SeamResult<Option<u32>> {
+        if !self.0.lock().unwrap().contains_key(&pid) {
+            return Ok(None);
+        }
+        Ok(Some(self.2.lock().unwrap().get(&pid).copied().unwrap_or(1)))
+    }
 }
 
 // ---- workspace
 
-/// A worktree without git: `touch` stands for a worker changing files.
+/// A worktree without git: `touch` stands for a worker changing files, `write` for changing
+/// one path, `commit_behind` for a worker that commits on its own.
 pub struct FakeWorkspace {
     head: Mutex<u64>,
     touched: AtomicBool,
+    paths: Mutex<BTreeSet<String>>,
     commits: Mutex<Vec<(String, String)>>,
     commit_calls: AtomicUsize,
     restores: AtomicUsize,
+    resets: Mutex<Vec<String>>,
 }
 
 impl FakeWorkspace {
     pub fn touch(&self) {
         self.touched.store(true, Ordering::SeqCst);
+    }
+
+    pub fn write(&self, path: &str) {
+        self.paths.lock().unwrap().insert(path.to_string());
+        self.touch();
+    }
+
+    /// A worker's own commit: the head moves without the runtime.
+    pub fn commit_behind(&self) {
+        *self.head.lock().unwrap() += 1000;
+    }
+
+    /// The heads `reset` went back to.
+    pub fn resets(&self) -> Vec<String> {
+        self.resets.lock().unwrap().clone()
+    }
+
+    fn clear(&self) {
+        self.touched.store(false, Ordering::SeqCst);
+        self.paths.lock().unwrap().clear();
     }
 
     /// `(message, new head)` of every commit that moved the head.
@@ -197,6 +239,7 @@ impl Workspace for FakeWorkspace {
 
     fn commit(&self, message: &str) -> SeamResult<String> {
         self.commit_calls.fetch_add(1, Ordering::SeqCst);
+        self.paths.lock().unwrap().clear();
         if self.touched.swap(false, Ordering::SeqCst) {
             *self.head.lock().unwrap() += 1;
             self.commits
@@ -208,9 +251,48 @@ impl Workspace for FakeWorkspace {
     }
 
     fn restore(&self) -> SeamResult<()> {
-        self.touched.store(false, Ordering::SeqCst);
+        self.clear();
         self.restores.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn changes(&self) -> SeamResult<Vec<String>> {
+        Ok(self.paths.lock().unwrap().iter().cloned().collect())
+    }
+
+    fn reset(&self, head: &str) -> SeamResult<()> {
+        let number = head.strip_prefix('c').and_then(|n| n.parse().ok());
+        *self.head.lock().unwrap() = number.ok_or("not a fake head")?;
+        self.resets.lock().unwrap().push(head.to_string());
+        self.clear();
+        Ok(())
+    }
+}
+
+/// Every path is covered until `allow` gives a worker its first rule; from then on a worker
+/// covers only the prefixes it was given.
+pub struct FakeWriteRules(Mutex<Option<HashMap<String, Vec<String>>>>);
+
+impl FakeWriteRules {
+    pub fn allow(&self, worker: &str, prefix: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .get_or_insert_default()
+            .entry(worker.to_string())
+            .or_default()
+            .push(prefix.to_string());
+    }
+}
+
+impl WriteRules for FakeWriteRules {
+    fn covers(&self, worker: &str, path: &str) -> bool {
+        match &*self.0.lock().unwrap() {
+            None => true,
+            Some(rules) => rules
+                .get(worker)
+                .is_some_and(|prefixes| prefixes.iter().any(|p| path.starts_with(p.as_str()))),
+        }
     }
 }
 
@@ -241,7 +323,7 @@ impl FakeReview {
             .expect("the log has a diff event")
     }
 
-    fn write(&self, worker: &str, mut event: Value) {
+    pub fn write(&self, worker: &str, mut event: Value) {
         let n = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         event["eid"] = json!(format!("{worker}-{n}"));
         event["at"] = json!(self.clock.now());
@@ -480,9 +562,13 @@ impl FakePublisher {
 }
 
 impl Publisher for FakePublisher {
-    fn publish(&self, request: &PublishRequest) -> SeamResult<()> {
+    fn publish(&self, request: &PublishRequest) -> SeamResult<Publication> {
         self.0.lock().unwrap().push(request.clone());
-        Ok(())
+        Ok(Publication {
+            pushed: true,
+            pull_request: Some("https://example.com/pr/1".into()),
+            note: "published".into(),
+        })
     }
 }
 
@@ -501,6 +587,7 @@ pub struct World {
     pub publisher: FakePublisher,
     pub ids: FakeIds,
     pub processes: FakeProcesses,
+    pub write_rules: FakeWriteRules,
 }
 
 impl Drop for World {
@@ -521,7 +608,17 @@ impl World {
     }
 
     pub fn with(name: &str, factory: Factory, ticket: Option<&str>) -> World {
-        let runs = temp(name).join("runs");
+        World::at(temp(name).join("runs"), factory, ticket)
+    }
+
+    /// A run in `<repo>/.factory/runs`, as a product repository has it.
+    pub fn in_repo(name: &str) -> (World, PathBuf) {
+        let repo = temp(name);
+        let world = World::at(repo.join(".factory/runs"), fixture(), None);
+        (world, repo)
+    }
+
+    fn at(runs: PathBuf, factory: Factory, ticket: Option<&str>) -> World {
         let clock = Arc::new(FakeClock(AtomicU64::new(0)));
         let store = runtime::create(
             &runs,
@@ -539,9 +636,11 @@ impl World {
         let workspace = Arc::new(FakeWorkspace {
             head: Mutex::new(0),
             touched: AtomicBool::new(false),
+            paths: Mutex::new(BTreeSet::new()),
             commits: Mutex::new(Vec::new()),
             commit_calls: AtomicUsize::new(0),
             restores: AtomicUsize::new(0),
+            resets: Mutex::new(Vec::new()),
         });
         World {
             factory,
@@ -569,6 +668,7 @@ impl World {
             publisher: FakePublisher(Mutex::new(Vec::new())),
             ids: FakeIds(AtomicU64::new(0)),
             processes: FakeProcesses::new(),
+            write_rules: FakeWriteRules(Mutex::new(None)),
         }
     }
 
@@ -582,6 +682,7 @@ impl World {
             clock: self.clock.as_ref(),
             ids: &self.ids,
             processes: &self.processes,
+            write_rules: &self.write_rules,
         }
     }
 

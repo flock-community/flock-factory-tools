@@ -10,31 +10,82 @@
 //!
 //! Every launch appends `{"key", "request"}` to `calls`. The n-th launch of a key plays its
 //! n-th play, the last one once the list runs out. A play, in this order:
-//! `write` (`{path: content}` in the worktree, `null` removes), `orf` (events appended with
-//! `factory orf append --ref refs/orf/<run>`; `eid`, `at` and `actor` filled in when absent),
-//! `child` (start `sleep 60` in the worker's group and write its pid to this path),
-//! `sleep_ms`, then `stdout` (printed as is) or `result` (printed as JSON; `session_id`
-//! defaults to the request's session), and `exit` (default 0). A stage without plays ends
-//! `done`; a choice without one exits 1.
+//! `write` (`{path: content}` in the worktree, `null` removes), `shell` (`sh -c` in the
+//! worktree), `orf` (events appended with `factory review append`, as a file, on stdin and
+//! inline in turn), `factory` (argument lists run as `factory …`), `child` (start `sleep 60` in
+//! the worker's group and write its pid to this path), `sleep_ms`, then `stdout` (printed as
+//! is) or `result` (printed as JSON; `session_id` defaults to the request's session), and
+//! `exit` (default 0). A stage without plays ends `done`; a choice without one exits 1. What
+//! `orf`, `factory` and `shell` got back is appended to `calls` under `orf:<key>`,
+//! `factory:<key>` and `shell:<key>`.
+//!
+//! Called as `gh` (through a link of that name) it is a fake GitHub CLI: it appends its
+//! arguments and the content of its `--body-file` to `FACTORY_TEST_GH_LOG`, prints a pull
+//! request URL and exits with `FACTORY_TEST_GH_EXIT` (default 0).
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, Output, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use time::OffsetDateTime;
 
 fn main() -> ExitCode {
-    match play() {
+    let called = std::env::args().next().unwrap_or_default();
+    let result = if Path::new(&called).file_name().is_some_and(|n| n == "gh") {
+        gh()
+    } else {
+        play()
+    };
+    match result {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
             eprintln!("factory-test-worker: {message}");
             ExitCode::from(1)
         }
     }
+}
+
+fn gh() -> Result<u8, String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let body = args
+        .iter()
+        .position(|arg| arg == "--body-file")
+        .and_then(|at| args.get(at + 1))
+        .and_then(|file| fs::read_to_string(file).ok());
+    let log = std::env::var("FACTORY_TEST_GH_LOG").map_err(|_| "FACTORY_TEST_GH_LOG is not set")?;
+    let line = json!({ "args": args, "body": body, "cwd": std::env::current_dir().ok() });
+    record(Path::new(&log), &line)?;
+    let code: u8 = std::env::var("FACTORY_TEST_GH_EXIT")
+        .ok()
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    if code == 0 {
+        println!("https://github.example/flock/price-service/pull/7");
+    } else {
+        eprintln!("gh: HTTP 401: Bad credentials");
+    }
+    Ok(code)
+}
+
+fn record(file: &Path, line: &Value) -> Result<(), String> {
+    let mut file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(file)
+        .map_err(|e| e.to_string())?;
+    file.write_all(format!("{line}\n").as_bytes())
+        .map_err(|e| e.to_string())
+}
+
+fn outcome(output: &Output) -> Value {
+    json!({
+        "code": output.status.code(),
+        "stdout": String::from_utf8_lossy(&output.stdout),
+        "stderr": String::from_utf8_lossy(&output.stderr),
+    })
 }
 
 fn play() -> Result<u8, String> {
@@ -59,13 +110,7 @@ fn play() -> Result<u8, String> {
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|call| call["key"] == key.as_str())
         .count();
-    let mut file = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(&calls)
-        .map_err(|e| e.to_string())?;
-    file.write_all(format!("{}\n", json!({ "key": key, "request": request })).as_bytes())
-        .map_err(|e| e.to_string())?;
+    record(&calls, &json!({ "key": key, "request": request }))?;
 
     let plays = script["plays"][&key].as_array();
     let play = match plays {
@@ -92,38 +137,77 @@ fn play() -> Result<u8, String> {
             }
         }
     }
+    if let Some(script) = play["shell"].as_str() {
+        let output = Command::new("sh")
+            .args(["-c", script])
+            .current_dir(&worktree)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| e.to_string())?;
+        record(
+            &calls,
+            &json!({ "key": format!("shell:{key}"), "request": outcome(&output) }),
+        )?;
+    }
+    let factory = script["factory"].as_str().ok_or("no factory binary")?;
     if let Some(events) = play["orf"].as_array() {
-        let factory = script["factory"].as_str().ok_or("no factory binary")?;
-        let run = run_id(&dir).ok_or("the worker dir is not in a run")?;
         for (number, event) in events.iter().enumerate() {
-            let mut event = event.clone();
-            if event.get("eid").is_none() {
-                event["eid"] = json!(format!("w:{key}:{index}:{number}"));
+            let text = event.to_string();
+            let mut command = Command::new(factory);
+            command.args(["review", "append"]).current_dir(&worktree);
+            // Each form in turn: a file, stdin (a review worker can't write files), inline.
+            let output = match number % 3 {
+                0 => {
+                    let file = dir.join(format!("orf-{index}-{number}.json"));
+                    fs::write(&file, &text).map_err(|e| e.to_string())?;
+                    command.arg(&file).stdin(Stdio::null()).output()
+                }
+                1 => {
+                    let mut child = command
+                        .arg("-")
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .map_err(|e| e.to_string())?;
+                    if let Some(mut stdin) = child.stdin.take() {
+                        stdin
+                            .write_all(text.as_bytes())
+                            .map_err(|e| e.to_string())?;
+                    }
+                    child.wait_with_output()
+                }
+                _ => command.arg(&text).stdin(Stdio::null()).output(),
             }
-            if event.get("at").is_none() {
-                event["at"] = json!(now());
-            }
-            if event.get("actor").is_none() {
-                event["actor"] = json!({ "name": request["worker"], "type": "agent" });
-            }
-            let file = dir.join(format!("orf-{index}-{number}.json"));
-            fs::write(&file, event.to_string()).map_err(|e| e.to_string())?;
-            let status = Command::new(factory)
-                .args([
-                    "orf",
-                    "append",
-                    "--ref",
-                    &format!("refs/orf/{run}"),
-                    "--repo",
-                ])
-                .arg(&worktree)
-                .arg(&file)
-                .stdout(Stdio::null())
-                .status()
+            .map_err(|e| e.to_string())?;
+            let mut result = outcome(&output);
+            result["form"] = json!(["file", "stdin", "inline"][number % 3]);
+            record(
+                &calls,
+                &json!({ "key": format!("orf:{key}"), "request": result }),
+            )?;
+        }
+    }
+    if let Some(commands) = play["factory"].as_array() {
+        for args in commands {
+            let args: Vec<&str> = args
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let output = Command::new(factory)
+                .args(&args)
+                .current_dir(&worktree)
+                .stdin(Stdio::null())
+                .output()
                 .map_err(|e| e.to_string())?;
-            if !status.success() {
-                return Err(format!("orf append refused {event}"));
-            }
+            let mut result = outcome(&output);
+            result["args"] = json!(args);
+            record(
+                &calls,
+                &json!({ "key": format!("factory:{key}"), "request": result }),
+            )?;
         }
     }
     if let Some(pid_file) = play["child"].as_str() {
@@ -164,32 +248,4 @@ fn play() -> Result<u8, String> {
 fn read_json(path: &Path) -> Result<Value, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// `.factory/runs/<run>/workers/…`.
-fn run_id(dir: &Path) -> Option<String> {
-    let workers = dir
-        .ancestors()
-        .find(|a| a.file_name().is_some_and(|n| n == "workers"))?;
-    Some(
-        workers
-            .parent()?
-            .file_name()?
-            .to_string_lossy()
-            .into_owned(),
-    )
-}
-
-/// Whole seconds, like the runtime's clock: ORF orders events of one instant as written.
-fn now() -> String {
-    let now = OffsetDateTime::now_utc();
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        now.year(),
-        u8::from(now.month()),
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second()
-    )
 }

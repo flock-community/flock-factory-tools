@@ -13,13 +13,16 @@ use serde_json::{Map, Value, json};
 use crate::process::{exit_code, finish, spawn_group};
 use crate::seam::{
     CommandRequest, CommandResult, Commands, LaunchRequest, LaunchResult, Launcher, Processes,
-    PsProcesses, PublishRequest, Publisher, SeamResult,
+    PsProcesses, SeamResult,
 };
 
 /// A worker's time limit until the profile has a key for it.
 pub const WORKER_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// A `run` check's time limit when it sets none.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// How long a worker past its time limit gets, after SIGINT, to print its result.
+pub const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
 
 /// Exit code for a worker program that could not be started, as a shell reports it.
 const NOT_STARTED: i32 = 127;
@@ -56,7 +59,7 @@ impl Commands for ShellCommands {
         // The command keeps the pipe's write ends; the reader sees its end only without them.
         drop(command);
         let reading = read_all(reader);
-        let (status, timed_out) = finish(&mut child, limit)?;
+        let (status, timed_out) = finish(&mut child, limit, None)?;
         let mut output = String::from_utf8_lossy(&joined(reading)?).into_owned();
         if timed_out {
             if !output.is_empty() && !output.ends_with('\n') {
@@ -161,7 +164,7 @@ impl Launcher for ProgramLauncher {
                 &json!({ "pid": child.id(), "started": started }).to_string(),
             );
         }
-        let ended = finish(&mut child, self.limit);
+        let ended = finish(&mut child, self.limit, Some(INTERRUPT_GRACE));
         let _ = fs::remove_file(&pid_file);
         let (status, timed_out) = match ended {
             Ok(ended) => ended,
@@ -220,14 +223,4 @@ fn append_line(path: &Path, line: &str) -> io::Result<()> {
     }
     let mut file: File = OpenOptions::new().append(true).create(true).open(path)?;
     writeln!(file, "{line}")
-}
-
-/// M3 ends a run without publishing: pushing the branch and the review and opening the pull
-/// request arrive in M4.
-pub struct LocalPublisher;
-
-impl Publisher for LocalPublisher {
-    fn publish(&self, _request: &PublishRequest) -> SeamResult<()> {
-        Ok(())
-    }
 }

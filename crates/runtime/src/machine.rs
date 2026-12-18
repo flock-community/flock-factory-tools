@@ -9,7 +9,7 @@ use profile::{Check, Edges, Factory, Stage, Target, When};
 
 use crate::event::{CheckPurpose, CheckResult, Event, StartMode};
 use crate::input::{answers_input, choice_input, render_causes, stage_input};
-use crate::seam::{LaunchResult, Resume};
+use crate::seam::{LaunchResult, Publication, Resume};
 use crate::state::{Cause, END, Item, ItemKind, Outcome, Phase, RunState, Status};
 
 /// DESIGN §3 rule 5: the foreman is asked three times at most.
@@ -29,8 +29,9 @@ pub enum Decision {
     /// Start these workers together and wait for all of them: [`Fact::Launched`] before,
     /// [`Fact::Ended`] after.
     Launch(Vec<Launch>),
-    /// No worker runs: commit once, write a `diff` event if the head moved. Then
-    /// [`Fact::Committed`].
+    /// No worker runs: check the head and the changed paths against
+    /// [`ended_workers`]; then commit once and write a `diff` event if the head moved, and
+    /// [`Fact::Committed`], or put the work back and [`Fact::Rejected`].
     Commit {
         /// The commit message.
         message: String,
@@ -110,10 +111,20 @@ pub enum Fact {
     Launched(Vec<Started>),
     /// Every worker of the batch has exited, in the order they ended.
     Ended(Vec<Exit>),
+    /// The driver was asked to stop and ended the batch's workers; they are interrupted,
+    /// whatever they returned.
+    Stopped(Vec<Exit>),
     /// The quiet point's commit.
     Committed {
         /// The head after it.
         head: String,
+    },
+    /// The quiet point's check failed; the worktree and the branch are back at the last commit.
+    Rejected {
+        /// Where a worker left the branch head, when it moved it.
+        moved: Option<String>,
+        /// Changed paths no write rule of a stage that ended covers.
+        paths: Vec<String>,
     },
     /// One result per check of [`Decision::Evaluate`], in order.
     Evaluated(Vec<CheckResult>),
@@ -129,6 +140,13 @@ pub enum Fact {
         /// Its result.
         result: LaunchResult,
     },
+    /// The driver was asked to stop and ended the foreman: interrupted, whatever it returned.
+    ChoiceStopped {
+        /// Its session.
+        session: String,
+        /// Its result.
+        result: LaunchResult,
+    },
     /// An answer was found in `answers/`.
     Answered {
         /// The item.
@@ -139,7 +157,7 @@ pub enum Fact {
         notes: Option<String>,
     },
     /// The publisher was called.
-    Published,
+    Published(Publication),
     /// `resume`: the worktree is back at the last commit.
     Resumed,
     /// Answer to [`Decision::Settle`].
@@ -216,6 +234,21 @@ pub fn check_answer<'a>(state: &'a RunState, id: &str, answer: &str) -> Result<&
         });
     }
     Ok(item)
+}
+
+/// The stages that ended at this quiet point, with their workers: whose write rules cover the
+/// changed paths.
+pub fn ended_workers(factory: &Factory, state: &RunState) -> Vec<(String, String)> {
+    state
+        .queue
+        .iter()
+        .flatten()
+        .filter(|name| matches!(state.stage(name).phase, Phase::Ended(_)))
+        .filter_map(|name| {
+            let stage = factory.blueprint.stage(name)?;
+            Some((name.clone(), stage.worker.clone()))
+        })
+        .collect()
 }
 
 /// The effect the run needs next.
@@ -642,7 +675,9 @@ impl Turn<'_> {
                     });
                 }
             }
-            (Fact::Ended(exits), _) => self.ended(exits)?,
+            (Fact::Ended(exits), _) => self.ended(exits, false)?,
+            (Fact::Stopped(exits), _) => self.ended(exits, true)?,
+            (Fact::Rejected { moved, paths }, Next::Commit) => self.rejected(moved, paths),
             (Fact::Committed { head }, Next::Commit) => self.emit(Event::Committed {
                 moved: self.state.head.as_ref() != Some(&head),
                 head,
@@ -674,12 +709,17 @@ impl Turn<'_> {
                 }
             }
             (Fact::Chosen { session, result }, Next::Choose(origin)) => {
-                self.chosen(&origin, session, &result);
+                self.chosen(&origin, session, &result, false);
+            }
+            (Fact::ChoiceStopped { session, result }, Next::Choose(origin)) => {
+                self.chosen(&origin, session, &result, true);
             }
             (Fact::Answered { id, answer, notes }, _) if !self.state.status.finished() => {
                 self.answered(id, answer, notes)?;
             }
-            (Fact::Published, Next::Publish) => self.emit(Event::Published),
+            (Fact::Published(publication), Next::Publish) => {
+                self.emit(Event::Published { publication });
+            }
             (Fact::Resumed, _) if self.state.status.finished() => {}
             (Fact::Resumed, _) => {
                 // Without a commit their work is gone from the worktree, also when the worker
@@ -693,12 +733,13 @@ impl Turn<'_> {
             (Fact::Began { .. }, _) => return unexpected("the run's start"),
             (Fact::Launched(_), _) => return unexpected("a launch"),
             (Fact::Committed { .. }, _) => return unexpected("a commit"),
+            (Fact::Rejected { .. }, _) => return unexpected("a rejected quiet point"),
             (Fact::Evaluated(_), _) => return unexpected("these check results"),
-            (Fact::ChoiceStarted { .. } | Fact::Chosen { .. }, _) => {
+            (Fact::ChoiceStarted { .. } | Fact::Chosen { .. } | Fact::ChoiceStopped { .. }, _) => {
                 return unexpected("a choice of the foreman");
             }
             (Fact::Answered { .. }, _) => return unexpected("an answer, the run being over,"),
-            (Fact::Published, _) => return unexpected("publishing"),
+            (Fact::Published(_), _) => return unexpected("publishing"),
         }
         Ok(())
     }
@@ -747,7 +788,7 @@ impl Turn<'_> {
         }
     }
 
-    fn ended(&mut self, exits: Vec<Exit>) -> Result<(), Refusal> {
+    fn ended(&mut self, exits: Vec<Exit>, stopped: bool) -> Result<(), Refusal> {
         let running = self.stage_names(|state, name| state.stage(name).phase == Phase::Running);
         let mut ended: Vec<&str> = exits.iter().map(|exit| exit.stage.as_str()).collect();
         ended.sort_unstable();
@@ -763,7 +804,11 @@ impl Turn<'_> {
             let Some(stage) = self.factory.blueprint.stage(&exit.stage) else {
                 continue;
             };
-            let outcome = classify(stage, &exit.result);
+            let outcome = if stopped {
+                Outcome::Interrupted
+            } else {
+                classify(stage, &exit.result)
+            };
             interrupted |= outcome == Outcome::Interrupted;
             let node = self.state.stage(&exit.stage);
             let (round, launch) = (node.round, node.launches);
@@ -789,9 +834,61 @@ impl Turn<'_> {
         if interrupted {
             // DESIGN §3 rule 4: nothing is committed, so the stages that ended well next to
             // the interrupted one start again too.
-            self.emit(Event::Interrupted { stages: running });
+            self.emit(Event::Interrupted {
+                stages: running,
+                requested: stopped,
+            });
         }
         Ok(())
+    }
+
+    /// DESIGN §4: a worker that moved the head or wrote outside its rules failed its stage,
+    /// and so did every stage that ended with it: their work was one worktree.
+    fn rejected(&mut self, moved: Option<String>, paths: Vec<String>) {
+        let ended: Vec<String> = ended_workers(self.factory, &self.state)
+            .into_iter()
+            .map(|(stage, _)| stage)
+            .collect();
+        let recorded = self.state.head.clone().unwrap_or_default();
+        self.emit(Event::WorkRejected {
+            stages: ended.clone(),
+            moved: moved.clone(),
+            paths: paths.clone(),
+        });
+        let reason = match &moved {
+            Some(found) => format!(
+                "The branch head moved from {recorded} to {found}: a worker committed, reset or \
+                 checked out. Workers never commit; the runtime commits at the quiet point. The \
+                 branch is back at {recorded} and this round's work is gone."
+            ),
+            None => format!(
+                "These paths were changed, and no write rule of the stages that ended with this \
+                 one covers them:\n{}\nThe worktree is back at the last commit and this round's \
+                 work is gone. Change only paths your stage may write.",
+                paths
+                    .iter()
+                    .map(|path| format!("- {path}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+        };
+        for stage in ended {
+            let node = self.state.stage(&stage);
+            let round = node.round;
+            let mut causes = vec![Cause::WorkerFailed {
+                stage: stage.clone(),
+                round,
+                reason: reason.clone(),
+            }];
+            if let Phase::Ended(Outcome::Failed { reason }) = &node.phase {
+                causes.push(Cause::WorkerFailed {
+                    stage: stage.clone(),
+                    round,
+                    reason: reason.clone(),
+                });
+            }
+            self.fail(&stage, stage.clone(), causes);
+        }
     }
 
     fn checked(&mut self, stage: &str, results: Vec<CheckResult>) {
@@ -969,11 +1066,17 @@ impl Turn<'_> {
         });
     }
 
-    fn chosen(&mut self, origin: &Option<String>, session: String, result: &LaunchResult) {
+    fn chosen(
+        &mut self,
+        origin: &Option<String>,
+        session: String,
+        result: &LaunchResult,
+        stopped: bool,
+    ) {
         let Some(asked) = choice(self.factory, &self.state, origin) else {
             return;
         };
-        let interrupted = !result.timed_out && result.exit_code == INTERRUPTED;
+        let interrupted = stopped || (!result.timed_out && result.exit_code == INTERRUPTED);
         let verdict = verdict(&asked.eligible, result);
         let (choice, reason) = match &verdict {
             Ok(choice) => (Some(choice.clone()), None),

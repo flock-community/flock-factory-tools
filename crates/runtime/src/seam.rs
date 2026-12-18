@@ -130,6 +130,26 @@ pub trait Workspace {
     fn commit(&self, message: &str) -> SeamResult<String>;
     /// Put the worktree back at the last commit.
     fn restore(&self) -> SeamResult<()>;
+    /// Every path that differs from the last commit: modified, added, deleted, untracked, and
+    /// both sides of a rename. Relative to the worktree's root; ignored files are not listed.
+    fn changes(&self) -> SeamResult<Vec<String>>;
+    /// Put the run's branch, checked out in the worktree, and the worktree back at `head`.
+    fn reset(&self, head: &str) -> SeamResult<()>;
+}
+
+/// The write rules of the factory's workers, for the quiet point's check (DESIGN §4).
+pub trait WriteRules: Sync {
+    /// Whether a write rule of `worker` covers `path`, relative to the worktree's root.
+    fn covers(&self, worker: &str, path: &str) -> bool;
+}
+
+/// Every path is covered: the rules of a launcher that has none, such as a plain program.
+pub struct AnyPath;
+
+impl WriteRules for AnyPath {
+    fn covers(&self, _worker: &str, _path: &str) -> bool {
+        true
+    }
 }
 
 /// The run's ORF log.
@@ -166,10 +186,11 @@ pub struct CommandResult {
     pub output: String,
 }
 
-/// Called once when the run is done.
+/// Called once when the run is done, and again by a later `drive` when it failed.
 pub trait Publisher {
-    /// Push the branch and the review, open the pull request.
-    fn publish(&self, request: &PublishRequest) -> SeamResult<()>;
+    /// Push the branch and the review, open the pull request. An error leaves the run
+    /// unpublished; what was deliberately not done is a [`Publication`].
+    fn publish(&self, request: &PublishRequest) -> SeamResult<Publication>;
 }
 
 /// What to publish.
@@ -179,10 +200,30 @@ pub struct PublishRequest {
     pub run: String,
     /// The run's branch.
     pub branch: String,
+    /// The commit the run started from.
+    pub base: String,
     /// The branch head.
     pub head: String,
     /// The ticket key.
     pub ticket: Option<String>,
+    /// The pull request's title.
+    pub title: String,
+    /// The pull request's body, also written to `body_file`.
+    pub body: String,
+    /// `pull-request.md` in the run directory.
+    pub body_file: PathBuf,
+}
+
+/// What the publisher did.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct Publication {
+    /// The branch and the review ref were pushed.
+    pub pushed: bool,
+    /// The pull request, as `gh` printed it.
+    pub pull_request: Option<String>,
+    /// What was done or left undone, and why, for a human.
+    pub note: String,
 }
 
 /// Time for events.
@@ -205,6 +246,8 @@ pub trait Processes {
     fn start_time(&self, pid: u32) -> SeamResult<Option<String>>;
     /// Ends the process group that `pid` leads: a worker left behind by a driver that is gone.
     fn end_group(&self, pid: u32) -> SeamResult<()>;
+    /// The parent of a process; `None` when no such process exists.
+    fn parent(&self, pid: u32) -> SeamResult<Option<u32>>;
 }
 
 /// The system's clock, in UTC.
@@ -271,5 +314,17 @@ impl Processes for PsProcesses {
 
     fn end_group(&self, pid: u32) -> SeamResult<()> {
         Ok(crate::process::end_group(pid, None)?)
+    }
+
+    fn parent(&self, pid: u32) -> SeamResult<Option<u32>> {
+        let output = Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "ppid="])
+            .output()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        Ok(output
+            .status
+            .success()
+            .then(|| text.trim().parse().ok())
+            .flatten())
     }
 }

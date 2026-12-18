@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use profile::{Blueprint, Check, Edge, Edges, Factory, Gate, Stage, StageCheck, Target, When};
 use runtime::machine::{Decision, Exit, Fact, Refusal, Started, decide, handle};
 use runtime::{
-    CheckPurpose, CheckResult, Event, FactoryRef, ItemKind, LaunchResult, Phase, RunState,
-    StartMode, Status, rebuild,
+    CheckPurpose, CheckResult, Event, FactoryRef, ItemKind, LaunchResult, Phase, Publication,
+    RunState, StartMode, Status, rebuild,
 };
 use serde_json::{Value, json};
 
@@ -278,7 +278,7 @@ impl Sim {
 
     fn finish(&mut self) {
         assert_eq!(self.step(), Decision::Publish);
-        self.feed(Fact::Published);
+        self.feed(Fact::Published(Publication::default()));
         assert_eq!(self.step(), Decision::Finished(Status::Done));
     }
 
@@ -726,7 +726,7 @@ fn a_fact_that_does_not_fit_is_refused() {
     };
     unexpected(sim.try_feed(Fact::Committed { head: "c9".into() }));
     unexpected(sim.try_feed(Fact::Evaluated(vec![check(true)])));
-    unexpected(sim.try_feed(Fact::Published));
+    unexpected(sim.try_feed(Fact::Published(Publication::default())));
     unexpected(sim.try_feed(Fact::Began { head: "c0".into() }));
     unexpected(sim.try_feed(Fact::Chosen {
         session: "s".into(),
