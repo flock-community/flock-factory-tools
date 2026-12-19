@@ -598,7 +598,8 @@ impl Publisher for FakePublisher {
             pushed: true,
             pull_request: Some("https://example.com/pr/1".into()),
             note: "published".into(),
-            result: None,
+            changed: true,
+            ..Publication::default()
         })
     }
 }

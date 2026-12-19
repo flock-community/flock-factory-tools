@@ -17,6 +17,7 @@ use runtime::{
     Progress, PsProcesses, RandomIds, Record, RefReview, Seams, ShellCommands, StartMode, Status,
     Store, SystemClock, WORKER_TIMEOUT, WaitingAt, WriteRules,
 };
+use serde_json::Value;
 use time::OffsetDateTime;
 
 /// How often a driver that waits at a gate looks for answers.
@@ -93,9 +94,18 @@ pub enum RunCommand {
         #[arg(long)]
         run: Option<String>,
     },
-    /// State, history, failed checks and open review threads.
+    /// Publish a done run again: push the branch and the review when `origin` lacks them, open
+    /// the pull request when the branch has none. Changes nothing when all is there.
+    ///
+    /// Exit codes: 0 all is there, or the run changed nothing; 1 something is still missing,
+    /// or the run is not done; 2 another error.
+    Publish {
+        /// The run [default: the only unfinished run, else the last one].
+        run: Option<String>,
+    },
+    /// State, history, cost so far, failed checks, grades and open review threads.
     Status {
-        /// The run [default: the only unfinished run].
+        /// The run [default: the only unfinished run, else the last one].
         run: Option<String>,
     },
 }
@@ -204,6 +214,7 @@ pub fn run(command: RunCommand) -> ExitCode {
             "close",
             human().and_then(|()| close_thread(run, &thread, status, &reason)),
         ),
+        RunCommand::Publish { run } => ("publish", publish(run)),
         RunCommand::Status { run } => ("status", status(run)),
     };
     match result {
@@ -543,13 +554,15 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
             "--worker-timeout takes a positive number of seconds",
         ));
     }
-    // Before the sync and the worktree are looked at: a done run's worktree is gone.
+    // Before the sync and the worktree are looked at: a done run's worktree is gone. A done
+    // run whose driver died before it called the publisher still has that step to drive.
     match state.status {
-        Status::Done => {
+        Status::Done if state.published => {
             eprintln!(
                 "factory run {command}: run {} is already done; nothing to drive",
                 state.id
             );
+            say_unpublished(&state);
             return Ok(0);
         }
         Status::Failed => {
@@ -610,7 +623,10 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
         driver.drive_while(&mut wait)?
     };
     Ok(match progress {
-        Progress::Done => 0,
+        Progress::Done => {
+            say_unpublished(driver.state());
+            0
+        }
         Progress::Failed => {
             eprintln!(
                 "factory run: failed; the worktree stays, the result is in {}",
@@ -633,6 +649,46 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
         // `drive_while` waits for as long as it is asked to.
         Progress::Waiting => 2,
     })
+}
+
+/// DESIGN §3 rule 11: a done run whose branch, review or pull request is not on the remote
+/// says so, and how to do that part again.
+fn say_unpublished(state: &runtime::RunState) {
+    if state.unpublished.is_empty() {
+        return;
+    }
+    let missing: Vec<String> = state
+        .unpublished
+        .iter()
+        .map(|missing| format!("{} ({})", missing.what, missing.why))
+        .collect();
+    eprintln!(
+        "factory run: not published: {}; go on with `factory run publish {}`",
+        missing.join(", "),
+        state.id
+    );
+}
+
+fn publish(run: Option<String>) -> Result<u8, Fail> {
+    let repo = product()?;
+    let store = resolve_or_last(&repo, run)?;
+    let publisher = GitPublisher::new(&repo);
+    let before = store.events()?.len();
+    let publication =
+        runtime::publish(&store, &publisher, &PsProcesses, &SystemClock).map_err(|error| {
+            match error {
+                Error::Refused(message) => Fail(1, message),
+                other => other.into(),
+            }
+        })?;
+    let events = store.events()?;
+    match events.get(before..) {
+        Some([record]) => println!("{}", describe(record)),
+        _ => println!("nothing to do: {}", publication.note),
+    }
+    let state = store.state()?;
+    say_unpublished(&state);
+    Ok(if state.unpublished.is_empty() { 0 } else { 1 })
 }
 
 fn questions(run: Option<String>, json: bool) -> Result<u8, Fail> {
@@ -784,6 +840,18 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
                 run.id
             );
         }
+        None if !run.unpublished.is_empty() => {
+            let missing: Vec<&str> = run.unpublished.iter().map(|m| m.what.as_str()).collect();
+            let _ = writeln!(
+                out,
+                "run {0}: {status}, but not published ({1}): go on with `factory run publish {0}`",
+                run.id,
+                missing.join(", ")
+            );
+            for missing in &run.unpublished {
+                let _ = writeln!(out, "  not published: {}: {}", missing.what, missing.why);
+            }
+        }
         Some(DriverLock::Held(_)) | None => {
             let _ = writeln!(out, "run {}: {status}", run.id);
         }
@@ -804,6 +872,12 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
     if !run.current.is_empty() {
         let _ = writeln!(out, "  current: {}", run.current.join(", "));
     }
+    let so_far = if run.status.finished() { "" } else { " so far" };
+    let _ = writeln!(
+        out,
+        "  cost{so_far}: {}",
+        runtime::Spent::of(&report.history)
+    );
     let _ = writeln!(out, "history:");
     for at in 0..report.history.len() {
         let _ = writeln!(out, "  {}", describe_in(&report.history, at));
@@ -840,40 +914,63 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
             let _ = writeln!(out, "    {line}");
         }
     }
-    let _ = writeln!(out, "open review threads:");
     let review = RefReview::new(&repo, &run.id).map_err(|e| Fail::usage(e.to_string()))?;
     let text = runtime::Review::read(&review).map_err(|e| Fail::usage(e.to_string()))?;
-    if text.is_empty() {
-        let _ = writeln!(out, "  none: the review starts with the first drive");
+    let roots = if text.is_empty() {
+        Ok(Vec::new())
     } else {
-        match runtime::open_threads(&review) {
-            Ok(threads) if threads.is_empty() => {
-                let _ = writeln!(out, "  none");
-            }
-            Ok(threads) => {
-                for thread in threads {
-                    let text = |key: &str| thread[key].as_str().unwrap_or_default().to_string();
-                    let blocking = if thread["blocking"] == true {
-                        ", blocking"
-                    } else {
-                        ""
-                    };
-                    let _ = writeln!(
-                        out,
-                        "  {} ({}{blocking}): {}",
-                        text("id"),
-                        text("kind"),
-                        text("body")
-                    );
-                    for tag in thread["tags"].as_array().into_iter().flatten() {
-                        let _ = writeln!(out, "    tag {}", runtime::tag_text(tag));
-                    }
-                }
-            }
-            Err(error) => {
-                let _ = writeln!(out, "  the review can't be read: {error}");
-            }
+        runtime::open_threads(&review)
+    };
+    // What an empty list says: that there are none, or why nothing could be listed.
+    let (roots, empty) = match roots {
+        Ok(_) if text.is_empty() => (
+            Vec::new(),
+            "none: the review starts with the first drive".to_string(),
+        ),
+        Ok(roots) => (roots, "none".to_string()),
+        Err(error) => (Vec::new(), format!("the review can't be read: {error}")),
+    };
+    // A grade on every hunk is not a thread someone has to answer, so the two are listed apart.
+    let (grades, threads): (Vec<Value>, Vec<Value>) = roots
+        .into_iter()
+        .partition(|root| orf::is_grade(root, orf::DEFAULT_TAG));
+    let tags = |out: &mut String, thread: &Value| {
+        for tag in thread["tags"].as_array().into_iter().flatten() {
+            let _ = writeln!(out, "    tag {}", runtime::tag_text(tag));
         }
+    };
+    let _ = writeln!(out, "grades:");
+    if grades.is_empty() {
+        let _ = writeln!(out, "  {empty}");
+    }
+    for grade in &grades {
+        let id = grade["id"].as_str().unwrap_or_default();
+        let _ = match (grade["path"].as_str(), grade["line"].as_u64()) {
+            (Some(path), Some(line)) => writeln!(out, "  {id} at {path}:{line}"),
+            (Some(path), None) => writeln!(out, "  {id} at {path}"),
+            _ => writeln!(out, "  {id}"),
+        };
+        tags(&mut out, grade);
+    }
+    let _ = writeln!(out, "open review threads:");
+    if threads.is_empty() {
+        let _ = writeln!(out, "  {empty}");
+    }
+    for thread in &threads {
+        let text = |key: &str| thread[key].as_str().unwrap_or_default().to_string();
+        let blocking = if thread["blocking"] == true {
+            ", blocking"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "  {} ({}{blocking}): {}",
+            text("id"),
+            text("kind"),
+            text("body")
+        );
+        tags(&mut out, thread);
     }
     let _ = writeln!(out, "waiting for you:");
     if report.open.is_empty() {

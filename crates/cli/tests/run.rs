@@ -1541,6 +1541,31 @@ fn ctrl_c_ends_the_workers_and_resume_finishes_the_run() {
     );
 }
 
+/// The `gh api` calls so far, each as its arguments.
+fn gh_args(env: &Env) -> Vec<Vec<String>> {
+    env.gh_calls()
+        .iter()
+        .map(|call| {
+            call["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap().to_string())
+                .collect()
+        })
+        .collect()
+}
+
+/// What the `published` events say is missing, as `what`s.
+fn missing(published: &Value) -> Vec<&str> {
+    published["missing"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| m["what"].as_str().unwrap())
+        .collect()
+}
+
 #[test]
 fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() {
     let env = Env::new("publish");
@@ -1561,29 +1586,37 @@ fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() 
     let refs = env.git_in(&origin, &["for-each-ref", "--format=%(refname)"]);
     assert_eq!(refs.lines().count(), 2, "nothing else is pushed: {refs}");
 
-    let gh = env.gh_calls();
-    assert_eq!(gh.len(), 1);
-    let args: Vec<&str> = gh[0]["args"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a.as_str().unwrap())
-        .collect();
-    let body_file = env.run_dir(&run).join("result.md");
+    // Through `gh api` only: the repository, the branch's pull requests, the new one.
+    let listed = format!("repos/{{owner}}/{{repo}}/pulls?head=flock:{branch}&state=all&per_page=1");
     assert_eq!(
-        args,
+        gh_args(&env),
         [
-            "pr",
-            "create",
-            "--head",
-            &branch,
-            "--title",
-            "PRICE-7: Add a price endpoint.",
-            "--body-file",
-            body_file.to_str().unwrap()
+            vec!["api", "repos/{owner}/{repo}"],
+            vec!["api", listed.as_str()],
+            vec![
+                "api",
+                "--method",
+                "POST",
+                "--input",
+                "-",
+                "repos/{owner}/{repo}/pulls"
+            ],
         ]
     );
-    let body = gh[0]["body"].as_str().unwrap();
+    let gh = env.gh_calls();
+    for call in &gh {
+        assert_eq!(
+            fs::canonicalize(call["cwd"].as_str().unwrap()).unwrap(),
+            fs::canonicalize(&env.repo).unwrap(),
+            "`{{owner}}/{{repo}}` is the product repository's"
+        );
+    }
+    let asked: Value = serde_json::from_str(gh[2]["stdin"].as_str().unwrap()).unwrap();
+    assert_eq!(asked["title"], "PRICE-7: Add a price endpoint.");
+    assert_eq!(asked["head"], json!(branch));
+    assert_eq!(asked["base"], "main");
+    let body_file = env.run_dir(&run).join("result.md");
+    let body = asked["body"].as_str().unwrap();
     assert!(
         body.starts_with("## Summary\n\nmerge done\n\n## Run\n\nTicket: PRICE-7\n"),
         "{body}"
@@ -1605,6 +1638,7 @@ fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() 
         published["pull_request"],
         "https://github.example/flock/price-service/pull/7"
     );
+    assert!(missing(published).is_empty(), "{published}");
     assert!(
         drove.stdout.contains("published: pushed"),
         "{}",
@@ -1617,18 +1651,116 @@ fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() 
         "{}",
         drove.stdout
     );
+    assert!(!drove.stderr.contains("not published"), "{}", drove.stderr);
     assert_eq!(fs::read_to_string(&body_file).unwrap(), body);
+    let status = env.ok(&["run", "status", &run]);
+    assert!(
+        status.starts_with(&format!("run {run}: done\n")),
+        "{status}"
+    );
 }
 
 #[test]
-fn without_gh_the_branch_is_pushed_and_the_pull_request_left_to_you() {
+fn the_result_and_the_status_say_what_the_run_cost() {
+    let env = Env::new("publish-cost");
+    env.plays(deliver_plays());
+    let run = env.start(&["--ticket", "PRICE-7"]);
+    let driver = env.spawn("drive", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "merge");
+    // The foreman's start named no cost, so the sum is a lower bound.
+    let waiting = env.ok(&["run", "status", &run]);
+    let so_far = waiting
+        .lines()
+        .find(|line| line.starts_with("  cost so far: "))
+        .unwrap_or_else(|| panic!("{waiting}"));
+    assert!(
+        so_far.starts_with("  cost so far: at least 0.0") && so_far.contains(" USD, at least "),
+        "{so_far}"
+    );
+    env.answer(gate["id"].as_str().unwrap(), "merge", None);
+    let drove = driver.wait();
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    let exits = env.of(&run, "worker-exited");
+    let known = exits.len();
+    assert!(known > 3, "{known}");
+    let body = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
+    let total = format!("Run: {run}\nCost: at least 0.{known:02} USD, at least {known} turns\n");
+    assert!(body.contains(&total), "{total}\n---\n{body}");
+    let table = "\n## Stages\n\n| Start | Cost (USD) | Turns |\n|---|---|---|\n\
+                 | the foreman at the start | unknown | unknown |\n";
+    assert!(body.contains(table), "{body}");
+    // Every start has its row, the one whose summary is on top too.
+    for exit in &exits {
+        let row = format!(
+            "| `{}`, round {} | 0.01 | 1 |\n",
+            exit["stage"].as_str().unwrap(),
+            exit["round"]
+        );
+        assert!(body.contains(&row), "{row}\n---\n{body}");
+    }
+    assert!(
+        body.contains("| `merge`, round 1 | 0.01 | 1 |\n\n### `"),
+        "{body}"
+    );
+    let status = env.ok(&["run", "status", &run]);
+    assert!(
+        status.contains(&format!(
+            "  cost: at least 0.{known:02} USD, at least {known} turns\n"
+        )),
+        "{status}"
+    );
+}
+
+#[test]
+fn status_lists_grades_apart_from_open_threads() {
+    let env = Env::new("status-grades");
+    let mut plays = deliver_plays();
+    plays["risk"] = json!([{ "orf": [
+        { "type": "tag", "target": "diff", "tag": { "id": "risk", "by": "risk@1.0.0", "value": 0.8 } },
+        { "type": "comment", "comment": { "id": "g-price", "body": "", "path": "src/Price.kt",
+            "side": "RIGHT", "line": 1,
+            "tags": [{ "id": "risk", "by": "risk@1.0.0", "value": 0.8, "reason": "New endpoint." }] } },
+        { "type": "comment", "comment": { "id": "c-cache", "kind": "note", "body": "Consider a cache." } }
+    ] }]);
+    env.plays(plays);
+    let run = env.start(&[]);
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    let status = env.ok(&["run", "status", &run]);
+    let grades = status
+        .find("\ngrades:\n")
+        .unwrap_or_else(|| panic!("{status}"));
+    let threads = status.find("\nopen review threads:\n").unwrap();
+    let waiting = status.find("\nwaiting for you:\n").unwrap();
+    assert!(grades < threads && threads < waiting, "{status}");
+    let (graded, open) = (&status[grades..threads], &status[threads..waiting]);
+    assert!(
+        graded.contains(
+            "  g-price at src/Price.kt:1\n    tag `risk` 0.8 by risk@1.0.0: New endpoint."
+        ),
+        "{graded}"
+    );
+    assert!(!graded.contains("c-cache"), "{graded}");
+    assert!(
+        open.contains("  c-cache (note): Consider a cache."),
+        "{open}"
+    );
+    assert!(!open.contains("g-price"), "{open}");
+}
+
+#[test]
+fn without_gh_the_branch_is_pushed_and_run_publish_opens_the_pull_request_later() {
     let env = Env::new("publish-no-gh");
     let origin = env.origin();
     env.without_gh.set(true);
     env.plays(deliver_plays());
     let run = env.start(&[]);
     let drove = deliver_to_the_end(&env, &run);
+    // Publishing is not part of the run's outcome.
     assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+    assert_eq!(env.state(&run)["status"], "done");
 
     let branch = format!("factory/{run}");
     assert_eq!(
@@ -1638,12 +1770,178 @@ fn without_gh_the_branch_is_pushed_and_the_pull_request_left_to_you() {
     let published = &env.of(&run, "published")[0];
     assert_eq!(published["pushed"], true);
     assert_eq!(published["pull_request"], Value::Null);
-    let note = published["note"].as_str().unwrap();
+    assert_eq!(missing(published), ["pull request"]);
     assert!(
-        note.contains("open the pull request by hand") && note.contains("`gh` is not on the PATH"),
-        "{note}"
+        published["missing"][0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("`gh` is not on the PATH"),
+        "{published}"
     );
+    let said = format!(
+        "factory run: not published: pull request (`gh` is not on the PATH); go on with `factory run publish {run}`"
+    );
+    assert!(drove.stderr.contains(&said), "{}", drove.stderr);
+    let status = env.ok(&["run", "status", &run]);
+    assert!(
+        status.starts_with(&format!(
+            "run {run}: done, but not published (pull request): go on with `factory run publish {run}`\n  not published: pull request: `gh` is not on the PATH\n"
+        )),
+        "{status}"
+    );
+    // A done run is not driven again; what is left is said.
+    let again = env.drive("drive", &run, &[]);
+    assert_eq!(again.code, 0);
+    assert!(again.stderr.contains(&said), "{}", again.stderr);
+
+    env.without_gh.set(false);
+    let later = env.run(&["run", "publish", &run]);
+    assert_eq!(later.code, 0, "{}\n{}", later.stdout, later.stderr);
+    let url = "https://github.example/flock/price-service/pull/7";
+    assert!(
+        later.stdout.contains(&format!(
+            "published: {branch} and its review were on origin already; pull request {url}"
+        )),
+        "{}",
+        later.stdout
+    );
+    let published = env.of(&run, "published");
+    assert_eq!(published.len(), 2);
+    assert_eq!(published[1]["pull_request"], url);
+    assert!(missing(&published[1]).is_empty(), "{}", published[1]);
+    assert_eq!(env.state(&run).get("unpublished"), None);
+    let posts = |env: &Env| {
+        gh_args(env)
+            .iter()
+            .filter(|args| args.contains(&"POST".to_string()))
+            .count()
+    };
+    assert_eq!(posts(&env), 1);
+    let status = env.ok(&["run", "status", &run]);
+    assert!(
+        status.starts_with(&format!("run {run}: done\n")),
+        "{status}"
+    );
+
+    // All is there: nothing changes, and no second pull request for the branch.
+    let third = env.run(&["run", "publish"]);
+    assert_eq!(third.code, 0, "{}\n{}", third.stdout, third.stderr);
+    assert!(
+        third.stdout.contains(&format!(
+            "nothing to do: {branch} and its review were on origin already; pull request {url} was there already"
+        )),
+        "{}",
+        third.stdout
+    );
+    assert_eq!(env.of(&run, "published").len(), 2);
+    assert_eq!(posts(&env), 1);
+}
+
+#[test]
+fn a_refused_push_leaves_the_run_done_and_run_publish_does_it_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new("publish-refused");
+    let origin = env.origin();
+    let hook = origin.join("hooks/pre-receive");
+    fs::write(&hook, "#!/bin/sh\necho 'no pushes today' >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    env.plays(deliver_plays());
+    let run = env.start(&["--ticket", "PRICE-7"]);
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
     assert_eq!(env.state(&run)["status"], "done");
+
+    let published = env.of(&run, "published");
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0]["pushed"], false);
+    assert_eq!(missing(&published[0]), ["branch", "review", "pull request"]);
+    let why = published[0]["missing"][0]["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("git push to origin failed: ") && why.contains("pre-receive hook declined"),
+        "{why}"
+    );
+    assert_eq!(
+        published[0]["missing"][2]["why"],
+        "its branch is not on origin"
+    );
+    assert_eq!(env.git_in(&origin, &["for-each-ref"]), "");
+    assert!(env.gh_calls().is_empty(), "no branch, so no pull request");
+    let go_on = format!("go on with `factory run publish {run}`");
+    assert!(
+        drove
+            .stderr
+            .contains("factory run: not published: branch (git push to origin failed: ")
+            && drove.stderr.contains(&go_on),
+        "{}",
+        drove.stderr
+    );
+    // The worktree went as for every done run: the branch holds the work.
+    assert!(!env.run_dir(&run).join("worktree").exists());
+    let status = env.ok(&["run", "status", &run]);
+    assert!(
+        status.starts_with(&format!(
+            "run {run}: done, but not published (branch, review, pull request): {go_on}\n"
+        )),
+        "{status}"
+    );
+
+    // Still refused: said again, and nothing new to record.
+    let refused = env.run(&["run", "publish", &run]);
+    assert_eq!(refused.code, 1, "{}\n{}", refused.stdout, refused.stderr);
+    assert!(refused.stderr.contains(&go_on), "{}", refused.stderr);
+    assert_eq!(env.of(&run, "published").len(), 1);
+
+    fs::remove_file(&hook).unwrap();
+    let later = env.run(&["run", "publish", &run]);
+    assert_eq!(later.code, 0, "{}\n{}", later.stdout, later.stderr);
+    let branch = format!("factory/{run}");
+    assert_eq!(
+        env.git_in(&origin, &["rev-parse", &branch]),
+        env.git(&["rev-parse", &branch])
+    );
+    let review = format!("refs/orf/{run}");
+    assert_eq!(
+        env.git_in(&origin, &["rev-parse", &review]),
+        env.git(&["rev-parse", &review])
+    );
+    let published = env.of(&run, "published");
+    assert_eq!(published.len(), 2);
+    assert_eq!(published[1]["pushed"], true);
+    assert_eq!(
+        published[1]["pull_request"],
+        "https://github.example/flock/price-service/pull/7"
+    );
+    assert!(missing(&published[1]).is_empty());
+    let asked: Value = serde_json::from_str(env.gh_calls()[2]["stdin"].as_str().unwrap()).unwrap();
+    assert_eq!(asked["title"], "PRICE-7: Add a price endpoint.");
+    assert_eq!(
+        asked["body"].as_str().unwrap(),
+        fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap()
+    );
+}
+
+#[test]
+fn run_publish_is_for_a_done_run_only() {
+    let env = Env::new("publish-not-done");
+    env.origin();
+    env.plays(json!({ "choice:start": choice("ticket") }));
+    let run = env.start(&[]);
+    let created = env.run(&["run", "publish", &run]);
+    assert_eq!(created.code, 1, "{}", created.stderr);
+    assert!(
+        created.stderr.contains(&format!(
+            "factory run publish: run {run} is not done; only a done run is published"
+        )),
+        "{}",
+        created.stderr
+    );
+    let driver = env.spawn("drive", &run, &[]);
+    env.wait_item(&run, "gate", "ticket");
+    let waiting = env.run(&["run", "publish"]);
+    assert_eq!(waiting.code, 1, "{}", waiting.stderr);
+    assert!(env.gh_calls().is_empty());
+    assert!(env.of(&run, "published").is_empty());
+    drop(driver);
 }
 
 #[test]
@@ -1694,6 +1992,18 @@ fn a_run_that_only_wrote_tickets_pushes_nothing() {
         status.starts_with(&format!("run {run}: done\n")),
         "{status}"
     );
+    // Nothing was missing, so there is nothing to publish again.
+    let again = env.run(&["run", "publish", &run]);
+    assert_eq!(again.code, 0, "{}", again.stderr);
+    assert!(
+        again
+            .stdout
+            .contains(&format!("nothing to do: run {run} changed nothing")),
+        "{}",
+        again.stdout
+    );
+    assert!(env.gh_calls().is_empty());
+    assert_eq!(env.of(&run, "published").len(), 1);
 }
 
 #[test]

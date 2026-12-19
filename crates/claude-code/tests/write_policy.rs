@@ -51,6 +51,35 @@ fn a_pattern_with_a_slash_stays_anchored_at_the_root() {
     assert!(matches("**/secret", "a/secret"));
 }
 
+/// The rules a factory needs for a product with several Gradle modules.
+#[test]
+fn a_leading_double_star_reaches_a_folder_in_any_module() {
+    assert!(matches("**/src/**", "src/main/kotlin/A.kt"));
+    assert!(matches("**/src/**", "shared/src/commonMain/kotlin/A.kt"));
+    assert!(!matches("**/src/**", "shared/build.gradle.kts"));
+    assert!(matches(
+        "**/src/acceptanceTest/**",
+        "src/acceptanceTest/kotlin/T.kt"
+    ));
+    assert!(matches(
+        "**/src/acceptanceTest/**",
+        "server/src/acceptanceTest/kotlin/T.kt"
+    ));
+    assert!(!matches(
+        "**/src/acceptanceTest/**",
+        "server/src/test/kotlin/T.kt"
+    ));
+    assert!(matches(
+        "**/src/*Test/**",
+        "shared/src/commonTest/kotlin/T.kt"
+    ));
+    assert!(matches("**/src/*Test/**", "src/acceptanceTest/kotlin/T.kt"));
+    assert!(!matches(
+        "**/src/*Test/**",
+        "shared/src/commonMain/kotlin/A.kt"
+    ));
+}
+
 #[test]
 fn everything_else_is_literal() {
     assert!(matches("[ab].txt", "[ab].txt"));

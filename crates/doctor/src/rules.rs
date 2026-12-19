@@ -73,6 +73,9 @@ mod tests {
         assert_eq!(literal_path("/docs/").as_deref(), Some("docs"));
         assert_eq!(literal_path("docs/a?c/x").as_deref(), Some("docs"));
         assert_eq!(literal_path("**"), None);
+        // A rule for every module names no folder of its own.
+        assert_eq!(literal_path("**/src/**"), None);
+        assert_eq!(literal_path("**/src/acceptanceTest/**"), None);
         assert_eq!(literal_path("*.md"), None);
         assert_eq!(literal_path("//etc/**"), None);
         assert_eq!(literal_path("~/notes/**"), None);

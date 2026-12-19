@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::event::{CheckPurpose, Event, StartMode};
-use crate::seam::{Answered, Denial};
+use crate::seam::{Answered, Denial, Missing};
 
 /// The edge target that ends the run.
 pub const END: &str = "end";
@@ -87,6 +87,9 @@ pub struct RunState {
     pub reached_end: bool,
     /// The publisher has been called.
     pub published: bool,
+    /// What the last publication left missing on the remote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unpublished: Vec<Missing>,
     /// Gates, questions and escalations, open and answered.
     pub items: Vec<Item>,
     /// The last summary of every stage that ended `done`, oldest first.
@@ -740,7 +743,10 @@ impl RunState {
                 }
             }
             Event::RunDone => self.status = Status::Done,
-            Event::Published { .. } => self.published = true,
+            Event::Published { publication } => {
+                self.published = true;
+                self.unpublished = publication.missing.clone();
+            }
             Event::WorkRejected { .. } => self.uncommitted = false,
             Event::RunFailed { reason } => {
                 self.status = Status::Failed;
@@ -871,6 +877,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         uncommitted: false,
         reached_end: false,
         published: false,
+        unpublished: Vec::new(),
         items: Vec::new(),
         granted: 0,
         summaries: Vec::new(),

@@ -306,10 +306,12 @@ pub struct CommandResult {
     pub output: String,
 }
 
-/// Called once when the run is done, and again by a later `drive` when it failed.
+/// Called once when the run is done, and again by every `run publish`.
 pub trait Publisher {
-    /// Push the branch and the review, open the pull request. An error leaves the run
-    /// unpublished; what was deliberately not done is a [`Publication`].
+    /// Push the branch and the review and open the pull request, each only when the remote
+    /// lacks it. A push or a pull request that fails is not an error: the [`Publication`] lists
+    /// it as missing, so the run stays done and `run publish` can do it again. An error is for
+    /// what keeps the publisher from finding out anything.
     fn publish(&self, request: &PublishRequest) -> SeamResult<Publication>;
 }
 
@@ -338,15 +340,32 @@ pub struct PublishRequest {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct Publication {
-    /// The branch and the review ref were pushed.
+    /// The branch and the review ref are on the remote.
     pub pushed: bool,
-    /// The pull request, as `gh` printed it.
+    /// The pull request's address.
     pub pull_request: Option<String>,
+    /// What the remote still lacks, each with why. Empty when all is there, and when there was
+    /// nothing to publish.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<Missing>,
     /// What was done or left undone, and why, for a human.
     pub note: String,
+    /// This call pushed or opened something. Not kept: it says whether a `run publish` has
+    /// anything to record.
+    #[serde(skip)]
+    pub changed: bool,
     /// Where the run's `result.md` is; set by the driver, whatever the publisher did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<PathBuf>,
+}
+
+/// A part of a publication that is not on the remote.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Missing {
+    /// `branch`, `review` or `pull request`.
+    pub what: String,
+    /// Why, as the failing command said it.
+    pub why: String,
 }
 
 /// Time for events.

@@ -9,8 +9,9 @@ use profile::Factory;
 use crate::error::Error;
 use crate::event::{CheckPurpose, Event, Record};
 use crate::machine::check_answer;
-use crate::seam::Clock;
-use crate::state::{AnswerSource, ClosedThread, FactoryRef, Item, RunState};
+use crate::publish::title;
+use crate::seam::{Clock, Processes, Publication, PublishRequest, Publisher};
+use crate::state::{AnswerSource, ClosedThread, FactoryRef, Item, RunState, Status};
 use crate::store::{AnswerFile, CloseFile, Store, exclusive};
 
 /// A run to create.
@@ -181,6 +182,80 @@ pub fn close(
         reason: reason.to_string(),
         source: source.clone(),
     })
+}
+
+/// `run publish` (DESIGN §3 rule 11): calls the publisher again for a run that is done, with
+/// the result it was given the first time. The publisher does what the remote lacks; an event
+/// is added only when that changed something or what is missing is no longer what was
+/// recorded. Refused for a run that is not done, and while its driver still has it.
+pub fn publish(
+    store: &Store,
+    publisher: &dyn Publisher,
+    processes: &dyn Processes,
+    clock: &dyn Clock,
+) -> Result<Publication, Error> {
+    // Before the lock: taking over the stale lock of a run that is not done would let a later
+    // `drive` go on where only `resume` may.
+    let state = store.state()?;
+    if state.status != Status::Done {
+        return Err(Error::Refused(format!(
+            "run {} is not done; only a done run is published",
+            state.id
+        )));
+    }
+    let _lock = store.lock(processes, true)?;
+    let mut state = store.state()?;
+    if !state.published {
+        return Err(Error::Refused(format!(
+            "run {0} is done but its driver did not get to publishing it; `factory run drive {0}` does",
+            state.id
+        )));
+    }
+    let head = state.head.clone().unwrap_or_default();
+    let base = state.base.clone().unwrap_or_else(|| head.clone());
+    let body_file = store.dir().join("result.md");
+    if head == base {
+        return Ok(Publication {
+            note: format!(
+                "run {} changed nothing; there is nothing to publish",
+                state.id
+            ),
+            result: Some(body_file),
+            ..Publication::default()
+        });
+    }
+    let body = fs::read_to_string(&body_file).map_err(|source| Error::Io {
+        path: body_file.clone(),
+        source,
+    })?;
+    let request = PublishRequest {
+        run: state.id.clone(),
+        branch: state.branch.clone(),
+        base,
+        head,
+        ticket: state.ticket.clone(),
+        title: title(&state),
+        body,
+        body_file: body_file.clone(),
+    };
+    let mut publication = publisher.publish(&request).map_err(|source| Error::Seam {
+        seam: "publisher",
+        source,
+    })?;
+    publication.result = Some(body_file);
+    if publication.changed || publication.missing != state.unpublished {
+        let record = Record {
+            at: clock.now(),
+            event: Event::Published {
+                publication: publication.clone(),
+            },
+        };
+        let _guard = store.guard()?;
+        store.append(std::slice::from_ref(&record))?;
+        state.apply(&record.event);
+        store.write_state(&state)?;
+    }
+    Ok(publication)
 }
 
 /// Closes `run close` recorded that no driver has seen yet.

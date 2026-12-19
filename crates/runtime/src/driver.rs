@@ -57,7 +57,8 @@ pub struct Seams<'a> {
 /// Why the driver returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Progress {
-    /// The run is done and published.
+    /// The run is done and the publisher was called; the run's `published` event says what,
+    /// if anything, is not on the remote.
     Done,
     /// The run failed.
     Failed,

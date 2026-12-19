@@ -1,10 +1,13 @@
 //! The end of a run (DESIGN §3 rule 11): its result, which is also the pull request's text, and
-//! a publisher that pushes the branch and the review and opens the pull request with `gh`.
+//! a publisher that pushes the branch and the review and opens the pull request through
+//! `gh api`.
 
 use std::fmt::Write as _;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
 
 use crate::event::{CheckPurpose, Event, Record};
 use crate::git::git;
@@ -12,7 +15,7 @@ use crate::input::route_text;
 use crate::markdown::demote;
 use crate::process::unlocated;
 use crate::review;
-use crate::seam::{Publication, PublishRequest, Publisher, SeamResult};
+use crate::seam::{Missing, Publication, PublishRequest, Publisher, SeamResult};
 use crate::state::{AnswerSource, ItemKind, Outcome, RunState, track_route};
 
 /// A title longer than this is cut: GitHub shows titles on one line.
@@ -29,19 +32,8 @@ const NOTES_CHARS: usize = 200;
 /// the routes edge conditions chose, every answer with its question and where it came from, the
 /// threads a person closed, and a summary of the review.
 pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (String, String) {
-    let first = state
-        .input
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("factory run");
-    let mut title = match &state.ticket {
-        Some(ticket) => format!("{ticket}: {first}"),
-        None => first.to_string(),
-    };
-    if title.chars().count() > TITLE_CHARS {
-        title = title.chars().take(TITLE_CHARS - 1).collect::<String>() + "…";
-    }
+    let title = title(state);
+    let starts = starts(records);
 
     let mut body = String::new();
     let last = state.summaries.last();
@@ -53,6 +45,7 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
         let _ = writeln!(body, "Ticket: {ticket}");
     }
     let _ = writeln!(body, "Run: {}", state.id);
+    let _ = writeln!(body, "Cost: {}", Spent::of(records));
     if let Some(failure) = &state.failure {
         let _ = writeln!(body, "Failed: {}", failure.trim().replace('\n', " / "));
     }
@@ -66,11 +59,27 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
             })
         })
         .collect();
-    if rounds.is_empty() && last.is_none() {
+    if rounds.is_empty() && last.is_none() && starts.is_empty() {
         body.push_str("\n## Stages\n\nNone.\n");
     }
-    if !rounds.is_empty() {
+    if !rounds.is_empty() || !starts.is_empty() {
         body.push_str("\n## Stages\n\n");
+    }
+    if !starts.is_empty() {
+        body.push_str("| Start | Cost (USD) | Turns |\n|---|---|---|\n");
+        let unknown = || "unknown".to_string();
+        for start in &starts {
+            let _ = writeln!(
+                body,
+                "| {} | {} | {} |",
+                start.what,
+                start.cost_usd.map_or_else(unknown, usd),
+                start.turns.map_or_else(unknown, |turns| turns.to_string())
+            );
+        }
+        if !rounds.is_empty() {
+            body.push('\n');
+        }
     }
     // Whole: a ticket run's tickets exist nowhere else.
     for (index, round) in rounds.iter().enumerate() {
@@ -127,6 +136,136 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
     body.push_str("\n## Review\n\n");
     body.push_str(&review_summary(review));
     (title, body)
+}
+
+/// The pull request's title: the ticket key, when there is one, and the first line of the
+/// run's input.
+pub(crate) fn title(state: &RunState) -> String {
+    let first = state
+        .input
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("factory run");
+    let title = match &state.ticket {
+        Some(ticket) => format!("{ticket}: {first}"),
+        None => first.to_string(),
+    };
+    if title.chars().count() > TITLE_CHARS {
+        return title.chars().take(TITLE_CHARS - 1).collect::<String>() + "…";
+    }
+    title
+}
+
+/// One start of a worker or of the foreman that has ended, with what its result said it cost.
+struct Start {
+    what: String,
+    cost_usd: Option<f64>,
+    turns: Option<u64>,
+}
+
+fn starts(records: &[Record]) -> Vec<Start> {
+    let mut starts = Vec::new();
+    for record in records {
+        match &record.event {
+            Event::WorkerExited {
+                stage,
+                round,
+                launch,
+                cost_usd,
+                turns,
+                ..
+            } => {
+                let mut what = format!("`{stage}`, round {round}");
+                if *launch > 1 {
+                    let _ = write!(what, ", start {launch}");
+                }
+                starts.push(Start {
+                    what,
+                    cost_usd: *cost_usd,
+                    turns: *turns,
+                });
+            }
+            Event::ChoiceExited {
+                stage,
+                attempt,
+                cost_usd,
+                turns,
+                ..
+            } => {
+                let mut what = match stage {
+                    Some(stage) => format!("the foreman after `{stage}`"),
+                    None => "the foreman at the start".to_string(),
+                };
+                if *attempt > 1 {
+                    let _ = write!(what, ", attempt {attempt}");
+                }
+                starts.push(Start {
+                    what,
+                    cost_usd: *cost_usd,
+                    turns: *turns,
+                });
+            }
+            _ => {}
+        }
+    }
+    starts
+}
+
+/// Four decimals, since one start of a small model costs a fraction of a cent, without the
+/// zeros past the second.
+fn usd(value: f64) -> String {
+    let text = format!("{value:.4}");
+    match text.strip_suffix("00") {
+        Some(short) => short.to_string(),
+        None => text.strip_suffix('0').unwrap_or(&text).to_string(),
+    }
+}
+
+/// What a run's workers and its foreman cost so far: the sum over every start that has ended.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Spent {
+    /// The sum of the costs the results named.
+    pub usd: f64,
+    /// The sum of the turns the results named.
+    pub turns: u64,
+    /// Starts whose result named no cost: the sum is a lower bound.
+    pub without_cost: usize,
+    /// Starts whose result named no turns.
+    pub without_turns: usize,
+}
+
+impl Spent {
+    /// From the run's events.
+    pub fn of(records: &[Record]) -> Spent {
+        let mut spent = Spent::default();
+        for start in starts(records) {
+            match start.cost_usd {
+                Some(cost) => spent.usd += cost,
+                None => spent.without_cost += 1,
+            }
+            match start.turns {
+                Some(turns) => spent.turns += turns,
+                None => spent.without_turns += 1,
+            }
+        }
+        spent
+    }
+}
+
+impl std::fmt::Display for Spent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let at_least = |unknown: usize| if unknown > 0 { "at least " } else { "" };
+        let turns = if self.turns == 1 { "turn" } else { "turns" };
+        write!(
+            f,
+            "{}{} USD, {}{} {turns}",
+            at_least(self.without_cost),
+            usd(self.usd),
+            at_least(self.without_turns),
+            self.turns
+        )
+    }
 }
 
 /// One round of one stage, as the result lists it.
@@ -338,13 +477,17 @@ fn review_summary(text: &str) -> String {
     out
 }
 
-/// Pushes to the product repository's `origin` and opens the pull request with `gh`. It
-/// pushes the run's branch and its ORF ref and nothing else, never with force, and never
-/// merges, marks ready or asks for reviewers.
+/// Pushes to the product repository's `origin` and opens the pull request through `gh api`.
+/// It pushes the run's branch and its ORF ref and nothing else, never with force, and never
+/// merges, marks ready or asks for reviewers. What the remote already has is left as it is, so
+/// calling it again does only what is missing.
 pub struct GitPublisher {
     repo: PathBuf,
     gh: PathBuf,
 }
+
+/// The repository `gh` works on: the one of the directory it runs in.
+const REPOSITORY: &str = "repos/{owner}/{repo}";
 
 impl GitPublisher {
     /// A publisher for the product repository `repo`, with `gh` from the `PATH`.
@@ -355,33 +498,125 @@ impl GitPublisher {
         }
     }
 
-    fn pull_request(&self, request: &PublishRequest) -> Result<String, String> {
-        let output = unlocated(&mut Command::new(&self.gh))
-            .current_dir(&self.repo)
-            .args(["pr", "create", "--head", &request.branch, "--title"])
-            .arg(&request.title)
-            .arg("--body-file")
-            .arg(&request.body_file)
-            .env("GH_PROMPT_DISABLED", "1")
-            .stdin(Stdio::null())
-            .output();
-        match output {
-            Ok(output) if output.status.success() => {
-                Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-            }
-            Ok(output) => {
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                Err(format!(
-                    "`gh pr create` failed ({}): {stderr}",
-                    output.status
-                ))
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                Err("`gh` is not on the PATH".to_string())
-            }
-            Err(error) => Err(format!("`gh` could not be started: {error}")),
+    /// The pull request of the run's branch, and whether this call opened it.
+    fn pull_request(&self, request: &PublishRequest) -> Result<(String, bool), String> {
+        let repository = self.api(&[REPOSITORY], None)?;
+        let field = |value: &Value, what: &str| {
+            value.as_str().map(str::to_string).ok_or_else(|| {
+                format!("`gh api {REPOSITORY}` named no {what}: is this repository on GitHub?")
+            })
+        };
+        let base = field(&repository["default_branch"], "default branch")?;
+        let owner = field(&repository["owner"]["login"], "owner")?;
+        // Closed and merged ones too: a branch that had its pull request gets no second one.
+        let listed = format!(
+            "{REPOSITORY}/pulls?head={owner}:{}&state=all&per_page=1",
+            request.branch
+        );
+        if let Some(url) = self.api(&[&listed], None)?[0]["html_url"].as_str() {
+            return Ok((url.to_string(), false));
+        }
+        let pulls = format!("{REPOSITORY}/pulls");
+        let payload = json!({
+            "title": request.title,
+            "head": request.branch,
+            "base": base,
+            "body": request.body,
+        });
+        let opened = self.api(
+            &["--method", "POST", "--input", "-", &pulls],
+            Some(&payload.to_string()),
+        )?;
+        match opened["html_url"].as_str() {
+            Some(url) => Ok((url.to_string(), true)),
+            None => Err(format!(
+                "`gh api {pulls}` gave no address for the pull request"
+            )),
         }
     }
+
+    /// `gh api <args>` in the product repository, where `{owner}/{repo}` comes from; its
+    /// answer as JSON.
+    fn api(&self, args: &[&str], input: Option<&str>) -> Result<Value, String> {
+        let shown = format!("gh api {}", args.join(" "));
+        let mut child = unlocated(&mut Command::new(&self.gh))
+            .current_dir(&self.repo)
+            .arg("api")
+            .args(args)
+            .env("GH_PROMPT_DISABLED", "1")
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => "`gh` is not on the PATH".to_string(),
+                _ => format!("`gh` could not be started: {error}"),
+            })?;
+        if let Some(input) = input {
+            let mut stdin = child.stdin.take().expect("stdin is piped");
+            stdin
+                .write_all(input.as_bytes())
+                .map_err(|error| format!("`{shown}`: cannot write its input: {error}"))?;
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|error| format!("`{shown}`: {error}"))?;
+        if !output.status.success() {
+            let stderr = one_line(&String::from_utf8_lossy(&output.stderr));
+            return Err(format!("`{shown}` failed ({}): {stderr}", output.status));
+        }
+        serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("`{shown}` gave no JSON: {error}"))
+    }
+
+    /// For each of `refs`, whether `origin` has it at the commit this repository has it at. A
+    /// remote that can't be asked has none of them: the push that follows says why.
+    fn on_origin(&self, refs: &[&str]) -> SeamResult<Vec<bool>> {
+        let mut args = vec!["ls-remote", "origin"];
+        args.extend_from_slice(refs);
+        let output = unlocated(Command::new("git").arg("-C").arg(&self.repo))
+            .args(&args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| format!("cannot run `git ls-remote`: {error}"))?;
+        let listed = String::from_utf8_lossy(&output.stdout).into_owned();
+        refs.iter()
+            .map(|name| {
+                let here = git(&self.repo, &["rev-parse", "--verify", name])?;
+                Ok(output.status.success()
+                    && listed
+                        .lines()
+                        .any(|line| line.split_once('\t') == Some((here.trim(), name))))
+            })
+            .collect()
+    }
+
+    fn push(&self, refs: &[&str]) -> Result<(), String> {
+        // No `+` and no `--force`: a remote that moved on refuses, and the ref stays missing.
+        let output = unlocated(Command::new("git").arg("-C").arg(&self.repo))
+            .args(["push", "--quiet", "origin"])
+            .args(refs.iter().map(|name| format!("{name}:{name}")))
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| format!("cannot run `git push`: {error}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(format!(
+            "git push to origin failed: {}",
+            one_line(&String::from_utf8_lossy(&output.stderr))
+        ))
+    }
+}
+
+fn one_line(text: &str) -> String {
+    text.trim().replace('\n', " / ")
 }
 
 fn has_origin(repo: &Path) -> bool {
@@ -410,38 +645,86 @@ impl Publisher for GitPublisher {
                 ..Publication::default()
             });
         }
-        let branch = format!("refs/heads/{0}:refs/heads/{0}", request.branch);
-        let review = format!("refs/orf/{0}:refs/orf/{0}", request.run);
-        // No `+` and no `--force`: a remote that moved on refuses, and the run stays unpublished.
-        let output = unlocated(Command::new("git").arg("-C").arg(&self.repo))
-            .args(["push", "--quiet", "origin", &branch, &review])
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| format!("cannot run `git push`: {error}"))?;
-        if !output.status.success() {
-            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(format!("git push to origin failed: {detail}").into());
+        let refs = [
+            format!("refs/heads/{}", request.branch),
+            format!("refs/orf/{}", request.run),
+        ];
+        let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
+        let before = self.on_origin(&refs)?;
+        let lacking: Vec<&str> = refs
+            .iter()
+            .zip(&before)
+            .filter(|(_, there)| !**there)
+            .map(|(name, _)| *name)
+            .collect();
+        let (after, refused) = match lacking.is_empty() {
+            true => (before.clone(), None),
+            false => match self.push(&lacking) {
+                Ok(()) => (vec![true; refs.len()], None),
+                // A push of two refs can land one of them.
+                Err(error) => (self.on_origin(&refs)?, Some(error)),
+            },
+        };
+
+        let mut missing = Vec::new();
+        let mut note = Vec::new();
+        let names = [request.branch.as_str(), "its review"];
+        if before.iter().all(|there| !there) && after.iter().all(|there| *there) {
+            note.push(format!("pushed {} and its review", request.branch));
+        } else if before.iter().all(|there| *there) {
+            note.push(format!(
+                "{} and its review were on origin already",
+                request.branch
+            ));
+        } else {
+            for (at, name) in names.iter().enumerate() {
+                note.push(match (before[at], after[at]) {
+                    (true, _) => format!("{name} was on origin already"),
+                    (false, true) => format!("pushed {name}"),
+                    (false, false) => format!("{name} is not on origin"),
+                });
+            }
         }
-        Ok(match self.pull_request(request) {
-            Ok(url) => Publication {
-                pushed: true,
-                result: None,
-                note: format!(
-                    "pushed {} and its review; pull request {url}",
-                    request.branch
-                ),
-                pull_request: Some(url),
-            },
-            Err(error) => Publication {
-                pushed: true,
-                pull_request: None,
-                result: None,
-                note: format!(
-                    "pushed {} and its review; open the pull request by hand: {error}",
-                    request.branch
-                ),
-            },
+        for (at, what) in ["branch", "review"].iter().enumerate() {
+            if !after[at] {
+                missing.push(Missing {
+                    what: what.to_string(),
+                    why: refused.clone().unwrap_or_default(),
+                });
+            }
+        }
+        note.extend(refused);
+        let mut changed = before != after;
+        // A pull request needs its branch on GitHub, not the review.
+        let pull_request = match after[0] {
+            true => self.pull_request(request),
+            false => Err("its branch is not on origin".to_string()),
+        };
+        let pull_request = match pull_request {
+            Ok((url, opened)) => {
+                changed |= opened;
+                note.push(match opened {
+                    true => format!("pull request {url}"),
+                    false => format!("pull request {url} was there already"),
+                });
+                Some(url)
+            }
+            Err(why) => {
+                note.push(format!("no pull request: {why}"));
+                missing.push(Missing {
+                    what: "pull request".to_string(),
+                    why,
+                });
+                None
+            }
+        };
+        Ok(Publication {
+            pushed: after.iter().all(|there| *there),
+            pull_request,
+            missing,
+            note: note.join("; "),
+            changed,
+            result: None,
         })
     }
 }

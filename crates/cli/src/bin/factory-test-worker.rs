@@ -20,9 +20,11 @@
 //! `orf`, `factory` and `shell` got back is appended to `calls` under `orf:<key>`,
 //! `factory:<key>` and `shell:<key>`.
 //!
-//! Called as `gh` (through a link of that name) it is a fake GitHub CLI: it appends its
-//! arguments and the content of its `--body-file` to `FACTORY_TEST_GH_LOG`, prints a pull
-//! request URL and exits with `FACTORY_TEST_GH_EXIT` (default 0).
+//! Called as `gh` (through a link of that name) it is a fake `gh api` for one repository,
+//! `flock/price-service` with default branch `main`: it appends `{args, stdin, cwd}` to
+//! `FACTORY_TEST_GH_LOG`, answers `repos/{owner}/{repo}`, lists the pull requests of a head
+//! and opens one, kept in `<log>.pulls` so a later call finds it. With `FACTORY_TEST_GH_EXIT`
+//! set to another code than 0 every call fails with it.
 //!
 //! Called as `claude` it is a fake Claude Code: see [`claude`]. It records `{argv, stdin, cwd,
 //! session}` as the request and plays the same plays; `factory` in the script may be a plain
@@ -57,25 +59,57 @@ fn main() -> ExitCode {
 }
 
 fn gh() -> Result<u8, String> {
+    const REPOSITORY: &str = "repos/{owner}/{repo}";
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let body = args
-        .iter()
-        .position(|arg| arg == "--body-file")
-        .and_then(|at| args.get(at + 1))
-        .and_then(|file| fs::read_to_string(file).ok());
+    let mut stdin = String::new();
+    if args.iter().any(|arg| arg == "--input") {
+        std::io::stdin()
+            .read_to_string(&mut stdin)
+            .map_err(|e| e.to_string())?;
+    }
     let log = std::env::var("FACTORY_TEST_GH_LOG").map_err(|_| "FACTORY_TEST_GH_LOG is not set")?;
-    let line = json!({ "args": args, "body": body, "cwd": std::env::current_dir().ok() });
+    let line = json!({ "args": args, "stdin": stdin, "cwd": std::env::current_dir().ok() });
     record(Path::new(&log), &line)?;
     let code: u8 = std::env::var("FACTORY_TEST_GH_EXIT")
         .ok()
         .and_then(|code| code.parse().ok())
         .unwrap_or(0);
-    if code == 0 {
-        println!("https://github.example/flock/price-service/pull/7");
-    } else {
+    if code != 0 {
         eprintln!("gh: HTTP 401: Bad credentials");
+        return Ok(code);
     }
-    Ok(code)
+    if args.first().map(String::as_str) != Some("api") {
+        return Err(format!("only `gh api` is played, not {args:?}"));
+    }
+    let pulls_file = PathBuf::from(format!("{log}.pulls"));
+    let mut pulls: Vec<Value> = fs::read_to_string(&pulls_file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let post = args.windows(2).any(|pair| pair == ["--method", "POST"]);
+    let endpoint = args.last().map(String::as_str).unwrap_or_default();
+    let answer = if endpoint == REPOSITORY {
+        json!({ "default_branch": "main", "owner": { "login": "flock" } })
+    } else if let Some(query) = endpoint.strip_prefix(&format!("{REPOSITORY}/pulls?head=flock:")) {
+        let head = query.split('&').next().unwrap_or_default();
+        pulls.retain(|pull| pull["head"]["ref"] == head);
+        json!(pulls)
+    } else if post && endpoint == format!("{REPOSITORY}/pulls") {
+        let asked: Value = serde_json::from_str(&stdin).map_err(|e| e.to_string())?;
+        let number = 7 + pulls.len();
+        let pull = json!({
+            "number": number,
+            "html_url": format!("https://github.example/flock/price-service/pull/{number}"),
+            "head": { "ref": asked["head"] },
+        });
+        pulls.push(pull.clone());
+        fs::write(&pulls_file, json!(pulls).to_string()).map_err(|e| e.to_string())?;
+        pull
+    } else {
+        return Err(format!("no answer for `gh {}`", args.join(" ")));
+    };
+    println!("{answer}");
+    Ok(0)
 }
 
 fn record(file: &Path, line: &Value) -> Result<(), String> {

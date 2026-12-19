@@ -386,8 +386,8 @@ fn the_result_has_a_run_section_and_summary_headings_nest_under_their_stage() {
     let result = std::fs::read_to_string(w.store.dir().join("result.md")).unwrap();
     assert!(
         result.starts_with(
-            "## Summary\n\n### DEMO-2: parse euros\n\n##### What changed\n\nMoney.kt.\n\n## Run\n\nTicket: DEMO-2\nRun: run-1\n\n## Stages\n\n"
-        ),
+            "## Summary\n\n### DEMO-2: parse euros\n\n##### What changed\n\nMoney.kt.\n\n## Run\n\nTicket: DEMO-2\nRun: run-1\nCost: "
+        ) && result.contains(" turns\n\n## Stages\n\n| Start | Cost (USD) | Turns |\n"),
         "{result}"
     );
     assert!(

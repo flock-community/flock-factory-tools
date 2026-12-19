@@ -561,7 +561,17 @@ fn the_result_has_every_summary_in_full_and_an_empty_branch_is_removed() {
         )),
         "{result}"
     );
-    assert!(!result.contains("## Stages"), "no other stage: {result}");
+    // No other stage ended, so the stages are only the table of what each start cost.
+    assert!(
+        result.contains(
+            "\nRun: run-1\nCost: 0.50 USD, 8 turns\n\n## Stages\n\n\
+             | Start | Cost (USD) | Turns |\n|---|---|---|\n\
+             | the foreman at the start | 0.25 | 4 |\n\
+             | `ticket`, round 1 | 0.25 | 4 |\n\n## Checks\n"
+        ),
+        "{result}"
+    );
+    assert!(!result.contains("### `"), "no other stage: {result}");
     assert_eq!(w.workspace.finished(), [true], "the empty branch goes too");
     let event = &w.of("published")[0];
     assert_eq!(
@@ -637,9 +647,8 @@ fn a_failed_run_has_its_result_keeps_its_worktree_and_pushes_nothing() {
     let result = fs::read_to_string(w.store.dir().join("result.md")).unwrap();
     // The last stage that ended is `verify-build`; its summary comes first.
     assert!(
-        result.starts_with(
-            "## Summary\n\nverify-build done\n\n## Run\n\nRun: run-1\nFailed: stopped by a human at escalation"
-        ),
+        result.starts_with("## Summary\n\nverify-build done\n\n## Run\n\nRun: run-1\nCost: ")
+            && result.contains(" turns\nFailed: stopped by a human at escalation"),
         "{result}"
     );
     assert!(

@@ -146,8 +146,8 @@ fn the_result_lists_every_round_in_order_under_a_summary_heading() {
     let result = result(&w);
     assert!(
         result.starts_with(
-            "## Summary\n\n### DEMO-7: add up euros\n\n#### What changed\n\nTotal.kt.\n\n## Run\n\nTicket: DEMO-7\nRun: run-1\n\n## Stages\n\n"
-        ),
+            "## Summary\n\n### DEMO-7: add up euros\n\n#### What changed\n\nTotal.kt.\n\n## Run\n\nTicket: DEMO-7\nRun: run-1\nCost: "
+        ) && result.contains(" turns\n\n## Stages\n\n| Start | Cost (USD) | Turns |\n"),
         "{result}"
     );
     let first = result
