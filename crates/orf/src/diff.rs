@@ -111,6 +111,16 @@ impl UnifiedDiff {
             .iter()
             .filter(move |f| f.anchor_path() == Some(path))
     }
+
+    /// The (file, hunk) indices of the hunk that shows `line` on `side` of `path`.
+    pub fn hunk_of(&self, path: &str, side: &str, line: u64) -> Option<(usize, usize)> {
+        self.files.iter().enumerate().find_map(|(fi, f)| {
+            if f.anchor_path() != Some(path) {
+                return None;
+            }
+            f.hunk_at(side, line).map(|hi| (fi, hi))
+        })
+    }
 }
 
 #[derive(Default)]

@@ -10,6 +10,13 @@ publish.workspace = true
 name = "orf"
 path = "src/main.rs"
 
+# Test support: the stand-in `gh` the `orf github` tests link as `gh`. Not a user command.
+[[bin]]
+name = "orf-test-gh"
+path = "src/bin/orf-test-gh.rs"
+test = false
+doc = false
+
 [dependencies]
 orf.workspace = true
 clap.workspace = true

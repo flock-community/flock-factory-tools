@@ -8,6 +8,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod github;
 mod serve;
 
 pub use serve::{DiffText, serve_ref};
@@ -76,6 +77,31 @@ pub enum OrfCommand {
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
     },
+    /// Post the view on a GitHub pull request through `gh api`, by ORF's GitHub mapping.
+    ///
+    /// Run it in a clone of the pull request's repository: `gh` fills in `{owner}/{repo}`.
+    /// What the pull request already has is read first and not posted again.
+    ///
+    /// Exit codes: 0 posted (or nothing to post); 1 the log has errors, the pull request is at
+    /// another commit than the review's diff, or a request failed halfway (run it again to post
+    /// the rest); 2 usage, I/O, no `gh` or a failing read; 3 no `diff` event yet.
+    #[command(group = ArgGroup::new("source").required(true))]
+    Github {
+        /// The `*.review.jsonl` log.
+        #[arg(group = "source")]
+        log: Option<PathBuf>,
+        #[command(flatten)]
+        at: RefArgs,
+        /// The pull request's number.
+        #[arg(long, value_name = "N")]
+        pr: u64,
+        /// Read the pull request, then print the requests as JSON lines instead of sending them.
+        #[arg(long)]
+        dry_run: bool,
+        /// Order the hunks in the review of threads outside any review by this tag.
+        #[arg(long, value_name = "ID", default_value = orf::DEFAULT_TAG)]
+        tag: String,
+    },
     /// Gate checks over the folded view.
     #[command(group = ArgGroup::new("source").required(true))]
     Check {
@@ -127,6 +153,16 @@ pub fn run(command: OrfCommand) -> ExitCode {
         OrfCommand::Append { files, at } => run_append(files, at),
         OrfCommand::View { log, at, diff } => run_view(log, at, diff.as_deref()),
         OrfCommand::Check { log, at, check } => run_check(log, at, &check),
+        OrfCommand::Github {
+            log,
+            at,
+            pr,
+            dry_run,
+            tag,
+        } => match Log::locate(log, at) {
+            Ok(log) => github::run(log, pr, dry_run, &tag),
+            Err(code) => code,
+        },
         OrfCommand::Serve {
             log,
             at,

@@ -237,6 +237,8 @@ Every word on the page comes from the log: tag ids, band meanings, kinds. The to
 - A comment is posted on its line only when the pull request's diff (`gh pr diff`) has that line. Otherwise it is a line of the review body, with its path and line. Closed threads are not posted; the body says how many there were.
 - GitHub refuses a verdict from the pull request's author. When `gh`'s user opened the pull request, every review is posted as `COMMENT` with the verdict as the body's first line.
 - Posting twice changes nothing: each body ends with ORF's hidden block, which holds the review's id and head, and the tool first reads what the pull request already has. Replies follow their review.
+- The pull request's head must be the diff's head; otherwise nothing is posted and the command says both.
+- A request that fails stops the rest; the command says what was posted, and running it again posts only what is missing.
 - `--dry-run` prints the requests and sends nothing.
 
 **Done when:** the `graded` example renders with its hunks in the order read carefully, not graded, read, skim, and every spec example renders; `factory view` shows a finished run of the rehearsal; `orf github --dry-run` gives, for each example, the requests the mapping asks for, and against a stand-in for `gh` a second post sends nothing. Posting on a real pull request is confirmed with the first real ticket.
