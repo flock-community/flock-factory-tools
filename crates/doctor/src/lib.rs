@@ -19,10 +19,11 @@ use profile::{Check, Edges, Factory};
 use runtime::{CommandRequest, Commands, ShellCommands};
 use serde_json::Value;
 
+pub use claude_code::protected_paths;
 pub use codeowners::owns;
 pub use github::{Meets, gaps, repository};
 pub use init::{Written, init, templates};
-pub use rules::{protected_paths, write_paths};
+pub use rules::write_paths;
 
 /// How many lines of a failed command's output an item shows.
 const OUTPUT_LINES: usize = 20;
@@ -171,7 +172,7 @@ pub fn doctor(
     }
     emit(write_folders(factory, repo));
     let protected = protected_paths(factory);
-    emit(denied(repo, &protected));
+    emit(denied(factory, repo, &protected));
     emit(owned(repo, &protected));
     emit(if options.offline {
         Item::skip(BRANCH_PROTECTION, "--offline")
@@ -246,13 +247,9 @@ fn synced(factory: &Factory, repo: &Path) -> Item {
 
 /// The files of `sync.lock` outside `.factory/` that git doesn't have as they are now.
 fn uncommitted(repo: &Path) -> Result<Vec<String>, String> {
-    let text = fs::read_to_string(repo.join(LOCK)).map_err(|e| format!("{LOCK}: {e}"))?;
-    let lock: Value = serde_json::from_str(&text).map_err(|e| format!("{LOCK}: {e}"))?;
-    let locked: Vec<&str> = lock["files"]
-        .as_object()
+    let locked: Vec<String> = claude_code::locked_files(repo)
+        .map_err(|e| one_line(&e.to_string()))?
         .into_iter()
-        .flatten()
-        .map(|(path, _)| path.as_str())
         .filter(|path| !path.starts_with(".factory/"))
         .collect();
     let status = git(
@@ -270,7 +267,7 @@ fn uncommitted(repo: &Path) -> Result<Vec<String>, String> {
     let mut paths: Vec<String> = status
         .split('\0')
         .filter_map(|record| record.get(3..))
-        .filter(|path| locked.contains(path))
+        .filter(|path| locked.iter().any(|l| l == path))
         .map(str::to_string)
         .collect();
     paths.sort();
@@ -433,7 +430,7 @@ fn write_folders(factory: &Factory, repo: &Path) -> Item {
 
 const SETTINGS: &str = ".claude/settings.json";
 
-fn denied(repo: &Path, protected: &[String]) -> Item {
+fn denied(factory: &Factory, repo: &Path, protected: &[String]) -> Item {
     const NAME: &str = "protected paths denied";
     if protected.is_empty() {
         return Item::note(NAME, "the factory denies no path to every worker");
@@ -458,7 +455,7 @@ fn denied(repo: &Path, protected: &[String]) -> Item {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Item::fail(NAME, format!("{SETTINGS}: {error}"), "make it readable"),
     };
-    // Claude Code's `Edit(…)` rule covers every file-writing tool; `Write(…)` alone doesn't.
+    // `sync` writes these, as `Edit(…)`: that rule covers every file-writing tool.
     let missing: Vec<String> = protected
         .iter()
         .map(|p| format!("Edit({p})"))
@@ -467,13 +464,12 @@ fn denied(repo: &Path, protected: &[String]) -> Item {
     if missing.is_empty() {
         return Item::note(NAME, format!("{} in {SETTINGS}", protected.len()));
     }
-    let quoted: Vec<String> = missing.iter().map(|r| format!("\"{r}\"")).collect();
     Item::fail(
         NAME,
         format!("{SETTINGS} doesn't deny {}", missing.join(", ")),
         format!(
-            "add {} to `permissions.deny` in {SETTINGS}, so the control room can't change them either; then run `factory sync` again (the lock records that file) and commit it",
-            quoted.join(", ")
+            "run `factory sync {}` again and commit `{SETTINGS}`",
+            factory.root.display()
         ),
     )
 }

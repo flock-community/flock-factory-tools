@@ -2,16 +2,9 @@
 
 use std::collections::BTreeSet;
 
+use claude_code::write_pattern;
 use profile::Factory;
 use serde_json::Value;
-
-/// The pattern of an `Edit(<pattern>)` or `Write(<pattern>)` rule.
-pub(crate) fn write_pattern(rule: &str) -> Option<&str> {
-    ["Edit(", "Write("]
-        .iter()
-        .find_map(|prefix| rule.strip_prefix(prefix))
-        .and_then(|rest| rest.strip_suffix(')'))
-}
 
 fn strings(value: &Value) -> impl Iterator<Item = &str> {
     value
@@ -35,22 +28,6 @@ pub fn write_paths(factory: &Factory) -> Vec<String> {
         }
     }
     paths.into_iter().collect()
-}
-
-/// The `Edit`/`Write` deny patterns of the factory-wide hook folders: what every worker is
-/// denied because of the factory, not the runtime's own additions. In the order written.
-pub fn protected_paths(factory: &Factory) -> Vec<String> {
-    let mut patterns: Vec<String> = Vec::new();
-    for dir in &factory.hooks {
-        for rule in strings(&dir.settings["permissions"]["deny"]) {
-            if let Some(pattern) = write_pattern(rule)
-                && !patterns.iter().any(|p| p == pattern)
-            {
-                patterns.push(pattern.to_string());
-            }
-        }
-    }
-    patterns
 }
 
 /// `src/**` → `src`, `src/acceptanceTest/**` → `src/acceptanceTest`, `src/*.kt` → `src`,
@@ -99,13 +76,5 @@ mod tests {
         assert_eq!(literal_path("*.md"), None);
         assert_eq!(literal_path("//etc/**"), None);
         assert_eq!(literal_path("~/notes/**"), None);
-    }
-
-    #[test]
-    fn only_edit_and_write_rules_name_paths() {
-        assert_eq!(write_pattern("Edit(src/**)"), Some("src/**"));
-        assert_eq!(write_pattern("Write(a.txt)"), Some("a.txt"));
-        assert_eq!(write_pattern("Read(src/**)"), None);
-        assert_eq!(write_pattern("Bash(./gradlew:*)"), None);
     }
 }

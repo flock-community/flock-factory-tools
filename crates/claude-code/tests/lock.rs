@@ -173,3 +173,23 @@ fn a_sync_that_stops_halfway_leaves_nothing_verify_accepts() {
     verify(&repo, &repo).unwrap();
     assert!(!repo.join(".factory/sync.pending").exists());
 }
+
+#[test]
+fn a_deny_rule_removed_from_the_settings_by_hand_is_caught() {
+    let dir = factory_without_sources();
+    let repo = temp("repo");
+    sync(&load(&dir), &repo, &no_sources()).unwrap();
+    verify(&repo, &repo).unwrap();
+    edit(
+        &repo,
+        ".claude/settings.json",
+        ",\n      \"Edit(.github/**)\"",
+        "",
+    );
+    assert_eq!(
+        verify(&repo, &repo),
+        Err(Error::Stale(vec![
+            ".claude/settings.json: changed".to_string()
+        ]))
+    );
+}

@@ -175,7 +175,7 @@ Fixed before the run, by `factory sync <factory> <product-repo>`:
 - **ORF.** `factory review append <event>` is a worker's only way to the review log; the launcher puts the folder of the running `factory` first on the worker's `PATH`, so it is the same program that drives the run. The event is a file, `-` for standard input, or the JSON itself. A review worker may write no file and Claude Code denies a here-document, so it passes the JSON itself, in single quotes. It walks up its parent processes to one the runtime started (the worker's `pid` file, written right after the start; the command looks again for up to 300 ms, since a quick worker can be there first), takes the run, the worker name and its `x-version` from there, sets `actor` (type `agent`), and hands the event to the ORF module. There is no token, so there is nothing to read or pass on; outside a worker's process tree the command refuses. A worker can't close a thread as someone else, and the ORF module needs to know nothing about runs.
 - **Deleting.** `factory work rm <path>…` deletes files in the run's worktree that the calling worker's write rules cover; every worker with a shell is allowed it. No worker is allowed `rm`: a probe test or scratch file nobody could delete was committed and then blocked the run.
 - **Answers.** `run answer`, `run close`, `drive` and `resume` refuse to run inside a worker's process tree or from a Claude Code tool call (`CLAUDECODE` is set there), whatever the deny rules say.
-- **Synced files are committed.** `.claude/skills/`, `.claude/commands/` and the hooks and deny rules in `.claude/settings.json` are written in the product repo and you commit them, so every run's worktree has them. `sync` only touches its own entries. `run start` refuses when they don't match `sync.lock`.
+- **Synced files are committed.** `.claude/skills/`, `.claude/commands/` and the hooks and deny rules in `.claude/settings.json` are written in the product repo and you commit them, so every run's worktree has them. `sync` only touches its own entries: the lock records which deny rules it wrote, so a rule the factory drops goes and a rule you wrote stays. `run start` refuses when they don't match `sync.lock`.
 - **`Stop` hooks.** One that exits 2 keeps a worker going until `--max-turns`. A hook should let the worker stop when its input says `stop_hook_active`.
 
 ### The control room
@@ -211,9 +211,35 @@ Claude Code gives a hook nothing a model couldn't set itself (`CLAUDECODE` is se
 
 **Done when:** every validate rule has a failing fixture and the flock-factory tree still loads clean; doctor fails on an empty repo with every item named, and passes on a sample repo after `init`, `sync` and the changes its hints ask for.
 
-## 6. Viewer (in the ORF module)
+## 6. Viewer and GitHub export (in the ORF module)
 
-`orf serve <log> --diff <file>`: a local web page with the diff, hunks ordered by `risk` (read carefully / read / skim from the tag's bands), each with its reason, question and ORF threads. Plus `orf github` for the same on a pull request. Both know logs and diffs, not runs or factories. `factory view <run>` only finds the run's ORF ref and diff and opens the viewer on them.
+Both read a folded log and a unified diff. Neither knows runs or factories.
+
+### The page
+
+`orf serve <log> --diff <file> [--tag <id>] [--port <n>] [--out <file>]` shows one page: the change, ordered for reading. It listens on `127.0.0.1` only, on a free port unless one is given, prints the address, and renders the page again on every request, so a reload during a run shows what was added. `--out` writes the same page to a file and exits. The page is one HTML file without script or network, and read-only: a person closes a thread with `factory run close`.
+
+- **Top.** What the diff is (repo, base, head, ticket, run); each review with its verdict, a stale one marked; the diff's own tags; how many hunks each group has; the open blocking threads, as links; every warning of the fold and of the anchor check.
+- **Hunks, in groups.** The unit is the hunk. A thread root belongs to the hunk that holds its `line` on its `side`. A hunk's grade is the highest `risk` value on an open root in it. The groups are the bands of the tag's definition, highest first, each under the band's `meaning`; without a definition there is one group. Hunks nobody graded are a group of their own, placed second: unknown is not low. In a group: highest value first, then the diff's order. `--tag` orders by another tag.
+- **A hunk** shows its file and header; each grade with its value, who gave it, the `reason` and `factors`, and the comment's body as the question for the reader; its lines with old and new numbers; and under the line they point at, the other threads: kind, blocking, author, tags, replies, suggestion. A closed thread is folded shut, with its status and reason.
+- **Not on a hunk.** Threads on the whole diff and on a file come before the hunks. Orphaned threads and those whose anchor is not in the diff come last, with where they pointed.
+
+Every word on the page comes from the log: tag ids, band meanings, kinds. The tool has no thresholds. A factory defines its tags in `x-tags` (flock-factory: `risk` with the bands skim, read, read carefully) and the runtime writes them to each run's log before the first worker starts.
+
+`factory view [<run>] [--port <n>] [--out <file>]` finds the run's log (`refs/orf/<run-id>`), makes the diff (`git diff <base>..<head>`, the head being where the run's branch is) and calls the same code.
+
+### GitHub
+
+`orf github <log> --pr <n> [--dry-run]` posts the view on a pull request through `gh`, by ORF's GitHub mapping, one way. What the mapping leaves open is settled here and goes into the ORF spec with it:
+
+- A review whose `head` is the diff's head becomes a GitHub review on that commit. A stale review is not posted; the output names it.
+- Open threads that belong to no review (the grades, a coding agent's notes) go into one more review, a `COMMENT` of the tool's own, whose body lists the hunks by group as the page does.
+- A comment is posted on its line only when the pull request's diff (`gh pr diff`) has that line. Otherwise it is a line of the review body, with its path and line. Closed threads are not posted; the body says how many there were.
+- GitHub refuses a verdict from the pull request's author. When `gh`'s user opened the pull request, every review is posted as `COMMENT` with the verdict as the body's first line.
+- Posting twice changes nothing: each body ends with ORF's hidden block, which holds the review's id and head, and the tool first reads what the pull request already has. Replies follow their review.
+- `--dry-run` prints the requests and sends nothing.
+
+**Done when:** the `graded` example renders with its hunks in the order read carefully, not graded, read, skim, and every spec example renders; `factory view` shows a finished run of the rehearsal; `orf github --dry-run` gives, for each example, the requests the mapping asks for, and against a stand-in for `gh` a second post sends nothing. Posting on a real pull request is confirmed with the first real ticket.
 
 ## 7. Eval
 

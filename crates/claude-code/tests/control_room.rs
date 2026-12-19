@@ -35,10 +35,34 @@ fn a_fresh_repository_gets_both_hooks_and_both_commands() {
         ]
       }
     ]
+  },
+  "permissions": {
+    "deny": [
+      "Edit(src/acceptanceTest/**)",
+      "Edit(config/detekt/**)",
+      "Edit(src/test/kotlin/architecture/**)",
+      "Edit(src/main/resources/db/migration/**)",
+      "Edit(.github/**)",
+      "Edit(.claude/**)"
+    ]
   }
 }
 "#
     );
+    assert_eq!(
+        json(&repo, ".factory/sync.lock")["settingsDeny"],
+        json!([
+            "Edit(src/acceptanceTest/**)",
+            "Edit(config/detekt/**)",
+            "Edit(src/test/kotlin/architecture/**)",
+            "Edit(src/main/resources/db/migration/**)",
+            "Edit(.github/**)",
+            "Edit(.claude/**)"
+        ])
+    );
+    let once = read(&repo, ".claude/settings.json");
+    sync(&load(&dir), &repo, &no_sources()).unwrap();
+    assert_eq!(read(&repo, ".claude/settings.json"), once);
     let root = std::fs::canonicalize(&dir).unwrap().display().to_string();
     let factory = read(&repo, ".claude/commands/factory.md");
     // Typed by a person only: workers don't see the commands as skills.
@@ -94,9 +118,27 @@ fn an_existing_settings_file_keeps_everything_else() {
     let after = json(&repo, ".claude/settings.json");
     let keys: Vec<&String> = after.as_object().unwrap().keys().collect();
     assert_eq!(keys, ["permissions", "zz-unknown", "hooks", "model"]);
+    // A rule a person wrote stays where it is and isn't added twice; sync's own follow it.
     assert_eq!(
         after["permissions"],
-        json!({ "deny": ["Edit(.github/**)"] })
+        json!({ "deny": [
+            "Edit(.github/**)",
+            "Edit(src/acceptanceTest/**)",
+            "Edit(config/detekt/**)",
+            "Edit(src/test/kotlin/architecture/**)",
+            "Edit(src/main/resources/db/migration/**)",
+            "Edit(.claude/**)"
+        ] })
+    );
+    assert_eq!(
+        json(&repo, ".factory/sync.lock")["settingsDeny"],
+        json!([
+            "Edit(src/acceptanceTest/**)",
+            "Edit(config/detekt/**)",
+            "Edit(src/test/kotlin/architecture/**)",
+            "Edit(src/main/resources/db/migration/**)",
+            "Edit(.claude/**)"
+        ])
     );
     assert_eq!(after["zz-unknown"], json!({ "keep": true }));
     assert_eq!(after["model"], "opus");
@@ -122,6 +164,101 @@ fn hooks_already_there_in_another_entry_are_not_added_again() {
     let repo = temp("repo");
     let mine = "{\"hooks\":{\"UserPromptSubmit\":[{\"matcher\":\"\",\"hooks\":[{\"type\":\"command\",\"command\":\"factory hook user-prompt\",\"timeout\":5}]}],\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"factory hook pre-tool\"}]}]}}";
     write(&repo, ".claude/settings.json", mine);
+    // A factory that denies no path to every worker leaves `permissions` out entirely.
+    write(&dir, "hooks/claude-code/guard/settings.json", "{}\n");
     sync(&load(&dir), &repo, &no_sources()).unwrap();
     assert_eq!(read(&repo, ".claude/settings.json"), mine);
+    assert_eq!(json(&repo, ".factory/sync.lock")["settingsDeny"], json!([]));
+}
+
+const DETEKT: &str = r#""Edit(config/detekt/**)", "Write(config/detekt/**)","#;
+const GITHUB: &str = r#""Edit(.github/**)", "Write(.github/**)","#;
+
+#[test]
+fn a_deny_rule_the_factory_dropped_goes_and_a_persons_rule_stays() {
+    let dir = factory_without_sources();
+    let repo = temp("repo");
+    write(
+        &repo,
+        ".claude/settings.json",
+        r#"{ "permissions": { "deny": ["Bash(rm:*)", "Edit(.github/**)"], "allow": ["Read(**)"] } }"#,
+    );
+    sync(&load(&dir), &repo, &no_sources()).unwrap();
+    edit(&dir, "hooks/claude-code/guard/settings.json", DETEKT, "");
+    edit(&dir, "hooks/claude-code/guard/settings.json", GITHUB, "");
+    sync(&load(&dir), &repo, &no_sources()).unwrap();
+    let after = json(&repo, ".claude/settings.json");
+    assert_eq!(
+        after["permissions"],
+        json!({
+            "deny": [
+                "Bash(rm:*)",
+                "Edit(.github/**)",
+                "Edit(src/acceptanceTest/**)",
+                "Edit(src/test/kotlin/architecture/**)",
+                "Edit(src/main/resources/db/migration/**)",
+                "Edit(.claude/**)"
+            ],
+            "allow": ["Read(**)"]
+        })
+    );
+    assert_eq!(
+        json(&repo, ".factory/sync.lock")["settingsDeny"],
+        json!([
+            "Edit(src/acceptanceTest/**)",
+            "Edit(src/test/kotlin/architecture/**)",
+            "Edit(src/main/resources/db/migration/**)",
+            "Edit(.claude/**)"
+        ])
+    );
+    claude_code::verify(&repo, &repo).unwrap();
+}
+
+#[test]
+fn a_lock_from_before_sync_wrote_deny_rules_owns_none() {
+    let dir = factory_without_sources();
+    let repo = temp("repo");
+    sync(&load(&dir), &repo, &no_sources()).unwrap();
+    // Before sync wrote them, every deny rule in the file was put there by a person.
+    let mut lock = json(&repo, ".factory/sync.lock");
+    lock.as_object_mut().unwrap().remove("settingsDeny");
+    write(&repo, ".factory/sync.lock", &lock.to_string());
+    edit(&dir, "hooks/claude-code/guard/settings.json", DETEKT, "");
+    sync(&load(&dir), &repo, &no_sources()).unwrap();
+    let deny = &json(&repo, ".claude/settings.json")["permissions"]["deny"];
+    assert!(
+        deny.as_array()
+            .unwrap()
+            .contains(&json!("Edit(config/detekt/**)")),
+        "{deny}"
+    );
+    let owned = &json(&repo, ".factory/sync.lock")["settingsDeny"];
+    assert!(
+        !owned
+            .as_array()
+            .unwrap()
+            .contains(&json!("Edit(src/acceptanceTest/**)")),
+        "{owned}"
+    );
+}
+
+#[test]
+fn settings_whose_permissions_are_not_an_object_are_refused() {
+    let dir = factory_without_sources();
+    let repo = temp("repo");
+    for (text, problem) in [
+        (r#"{"permissions": []}"#, "`permissions` must be an object"),
+        (
+            r#"{"permissions": {"deny": "Edit(x)"}}"#,
+            "`permissions.deny` must be an array",
+        ),
+    ] {
+        write(&repo, ".claude/settings.json", text);
+        let Err(claude_code::Error::Invalid(problems)) = sync(&load(&dir), &repo, &no_sources())
+        else {
+            panic!("{text} must be refused");
+        };
+        assert_eq!(problems, [format!(".claude/settings.json: {problem}")]);
+        assert_eq!(read(&repo, ".claude/settings.json"), text);
+    }
 }

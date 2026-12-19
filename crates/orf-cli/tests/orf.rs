@@ -92,6 +92,54 @@ fn tag_below_fails_when_the_tag_has_no_value() {
 }
 
 #[test]
+fn has_tag_passes_when_the_tag_has_a_value_on_the_diff_or_an_open_thread() {
+    let (minimal, full, rework) = (
+        example("minimal.review.jsonl"),
+        example("full.review.jsonl"),
+        example("rework.review.jsonl"),
+    );
+    // `rework` warns about stale reviews; only the check's own lines matter here.
+    let check = |log: &str, id: &str| {
+        let (code, stdout, stderr) = orf(&["check", log, "has-tag", id]);
+        let own: String = stderr
+            .lines()
+            .filter(|l| !l.starts_with("warning["))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        (code, stdout, own)
+    };
+    // On the diff, on an open thread, or both.
+    for (log, id) in [
+        (&rework, "attention"),
+        (&full, "noise"),
+        (&full, "attention"),
+    ] {
+        assert_eq!(
+            check(log, id),
+            (0, String::new(), String::new()),
+            "{log} {id}"
+        );
+    }
+    // Nowhere; only on resolved threads (`rework`'s `noise`); or without a value
+    // (`assumption`).
+    for (log, id) in [
+        (&minimal, "attention"),
+        (&rework, "noise"),
+        (&full, "assumption"),
+    ] {
+        assert_eq!(
+            check(log, id),
+            (
+                1,
+                String::new(),
+                format!("has-tag: {id} has no value on the diff or on an open thread\n")
+            ),
+            "{log} {id}"
+        );
+    }
+}
+
+#[test]
 fn orf_usage_errors_exit_2() {
     assert_eq!(orf(&[]).0, 2);
     assert_eq!(
@@ -105,6 +153,9 @@ fn orf_usage_errors_exit_2() {
         .0,
         2
     );
+    let full = example("full.review.jsonl");
+    assert_eq!(orf(&["check", &full, "has-tag"]).0, 2);
+    assert_eq!(orf(&["check", &full, "has-tag", "risk", "0.5"]).0, 2);
 }
 
 // --- a log under a git ref ---
@@ -225,6 +276,7 @@ fn appending_each_example_to_a_ref_gives_its_view() {
         for check in [
             vec!["no-open-blocking"],
             vec!["tag-below", "attention", "0.7"],
+            vec!["has-tag", "noise"],
         ] {
             let mut from_ref = vec!["check", "--ref", "refs/orf/demo"];
             from_ref.extend(&check);

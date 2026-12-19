@@ -1,6 +1,9 @@
 //! The control room: the interactive session's two commands and two hooks.
 
+use profile::Factory;
 use serde_json::{Map, Value, json};
+
+use crate::pattern::write_pattern;
 
 /// The two hooks sync adds to `.claude/settings.json`; their command identifies them.
 pub const CONTROL_HOOKS: [(&str, &str); 2] = [
@@ -44,9 +47,46 @@ If you see this, the factory's `UserPromptSubmit` hook did not run: it answers `
 Never run `factory run answer` yourself, also not to help: only a person answers.
 "#;
 
-/// `.claude/settings.json` with the two control-room hooks added, and whether that changed it.
-/// Everything else in the file is kept as it is; an unchanged file keeps its exact bytes.
-pub(crate) fn settings(existing: Option<&str>) -> Result<(String, bool), String> {
+/// The `Edit`/`Write` deny patterns of the factory-wide hook folders: what every worker is
+/// denied because of the factory, not the runtime's own additions. In the order written.
+pub fn protected_paths(factory: &Factory) -> Vec<String> {
+    let mut patterns: Vec<String> = Vec::new();
+    for dir in &factory.hooks {
+        let deny = dir.settings["permissions"]["deny"].as_array();
+        for rule in deny.into_iter().flatten().filter_map(Value::as_str) {
+            if let Some(pattern) = write_pattern(rule)
+                && !patterns.iter().any(|p| p == pattern)
+            {
+                patterns.push(pattern.to_string());
+            }
+        }
+    }
+    patterns
+}
+
+/// The deny rules the control room gets for `protected`: Claude Code's `Edit(…)` rule covers
+/// every file-writing tool, `Write(…)` alone doesn't.
+pub(crate) fn deny_rules(protected: &[String]) -> Vec<String> {
+    protected.iter().map(|p| format!("Edit({p})")).collect()
+}
+
+/// `.claude/settings.json` after sync.
+pub(crate) struct Settings {
+    pub text: String,
+    pub changed: bool,
+    /// The deny rules that are sync's own, for the lock: a rule a person wrote before sync
+    /// wanted it stays the person's.
+    pub owned_deny: Vec<String>,
+}
+
+/// `.claude/settings.json` with the two control-room hooks and the `deny` rules added, and the
+/// deny rules sync wrote before (`owned_before`) but no longer wants removed. Everything else in
+/// the file is kept as it is; an unchanged file keeps its exact bytes.
+pub(crate) fn settings(
+    existing: Option<&str>,
+    deny: &[String],
+    owned_before: &[String],
+) -> Result<Settings, String> {
     let mut document = match existing {
         None => Value::Object(Map::new()),
         Some(text) => serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?,
@@ -78,10 +118,54 @@ pub(crate) fn settings(existing: Option<&str>) -> Result<(String, bool), String>
             changed = true;
         }
     }
+
+    let mut owned_deny = Vec::new();
+    let stale =
+        |rule: &str| owned_before.iter().any(|o| o == rule) && !deny.iter().any(|d| d == rule);
+    let touches = !deny.is_empty() || object.contains_key("permissions");
+    if touches {
+        let permissions = object
+            .entry("permissions")
+            .or_insert_with(|| Value::Object(Map::new()));
+        let Some(permissions) = permissions.as_object_mut() else {
+            return Err("`permissions` must be an object".to_string());
+        };
+        let has_deny = permissions.contains_key("deny");
+        if has_deny || !deny.is_empty() {
+            let rules = permissions
+                .entry("deny")
+                .or_insert_with(|| Value::Array(Vec::new()));
+            let Some(rules) = rules.as_array_mut() else {
+                return Err("`permissions.deny` must be an array".to_string());
+            };
+            let before = rules.len();
+            rules.retain(|rule| !rule.as_str().is_some_and(stale));
+            changed |= rules.len() != before;
+            for rule in deny {
+                let present = rules.iter().any(|r| r == rule.as_str());
+                if !present {
+                    rules.push(Value::String(rule.clone()));
+                    changed = true;
+                }
+                // Present without sync having written it: a person's rule, so not sync's to drop.
+                if !present || owned_before.contains(rule) {
+                    owned_deny.push(rule.clone());
+                }
+            }
+        }
+    }
     if let (false, Some(text)) = (changed, existing) {
-        return Ok((text.to_string(), false));
+        return Ok(Settings {
+            text: text.to_string(),
+            changed: false,
+            owned_deny,
+        });
     }
     let mut text = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
     text.push('\n');
-    Ok((text, true))
+    Ok(Settings {
+        text,
+        changed: true,
+        owned_deny,
+    })
 }

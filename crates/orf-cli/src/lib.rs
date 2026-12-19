@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use clap::{ArgGroup, Args, Subcommand};
 use orf::{
     AppendError, Diagnostic, Failure, FoldOptions, RefLog, Severity, append, check_anchors, fold,
-    no_open_blocking, parse_log, parse_unified_diff, tag_below, to_pretty,
+    has_tag, no_open_blocking, parse_log, parse_unified_diff, tag_below, to_pretty,
 };
 use serde_json::Value;
 
@@ -84,6 +84,11 @@ pub enum CheckCommand {
         /// Threshold, 0 to 1.
         #[arg(value_parser = unit_interval)]
         value: f64,
+    },
+    /// Fail unless this tag has a value, on the diff or on an open thread.
+    HasTag {
+        /// Exact tag id.
+        id: String,
     },
 }
 
@@ -241,6 +246,13 @@ fn run_check(log: Option<PathBuf>, at: RefArgs, check: &CheckCommand) -> u8 {
                 Failure::NoValue { .. } => format!("tag-below: {failure}"),
             })
             .collect(),
+        CheckCommand::HasTag { id } => {
+            if has_tag(&view, id) {
+                Vec::new()
+            } else {
+                vec![format!("has-tag: {}", Failure::NoValue { id: id.clone() })]
+            }
+        }
     };
     for failure in &failures {
         eprintln!("{failure}");

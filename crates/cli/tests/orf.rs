@@ -253,6 +253,22 @@ fn tag_below_fails_when_the_tag_has_no_value() {
 }
 
 #[test]
+fn has_tag_passes_through_to_orf() {
+    let full = example("full.review.jsonl");
+    let out = factory_orf(&["check", &full, "has-tag", "noise"]);
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    let rework = example("rework.review.jsonl");
+    let out = factory_orf(&["check", &rework, "has-tag", "noise"]);
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr
+            .ends_with("\nhas-tag: noise has no value on the diff or on an open thread\n"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
 fn failed_checks_exit_1_and_list_the_failures() {
     let full = example("full.review.jsonl");
     let out = factory_orf(&["check", &full, "no-open-blocking"]);
@@ -297,6 +313,7 @@ fn check_exits_2_on_usage_and_io_problems() {
         vec!["check", &full, "tag-below", "attention", "1.5"],
         vec!["check", &full, "tag-below", "attention", "-0.1"],
         vec!["check", &full, "tag-below", "attention", "NaN"],
+        vec!["check", &full, "has-tag"],
     ] {
         let out = factory_orf(&args);
         assert_eq!(out.code, 2, "{args:?}: {}", out.stderr);

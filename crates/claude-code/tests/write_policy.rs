@@ -2,7 +2,7 @@
 
 mod common;
 
-use claude_code::{WritePolicy, matches, sync, worker_dir};
+use claude_code::{WritePolicy, matches, sync, worker_dir, write_pattern};
 use common::*;
 
 #[test]
@@ -142,4 +142,12 @@ fn load_reads_write_patterns_and_edit_and_write_denies() {
     // The reviewer has no write rule at all.
     let reviewer = WritePolicy::load(&worker_dir(&repo, "reviewer")).unwrap();
     assert!(!reviewer.covers("src/main/kotlin/A.kt"));
+}
+
+#[test]
+fn only_edit_and_write_rules_name_paths() {
+    assert_eq!(write_pattern("Edit(src/**)"), Some("src/**"));
+    assert_eq!(write_pattern("Write(a.txt)"), Some("a.txt"));
+    assert_eq!(write_pattern("Read(src/**)"), None);
+    assert_eq!(write_pattern("Bash(./gradlew:*)"), None);
 }

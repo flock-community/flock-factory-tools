@@ -53,14 +53,14 @@ fn ownable(path: &str) -> bool {
 /// Checks every file in `sync.lock`: `.factory/**` in `product_repo`, the rest under `root`
 /// (the main checkout, or a run's worktree).
 pub fn verify(product_repo: &Path, root: &Path) -> Result<(), Error> {
-    let files = locked_files(product_repo)?;
+    let files = locked_hashes(product_repo)?;
     compare(product_repo, root, files.iter())
 }
 
 /// Checks one worker's four files in `.factory/workers/<worker>/` against `sync.lock`: what a
 /// launcher passes to Claude Code must be what `sync` wrote.
 pub fn verify_worker(product_repo: &Path, worker: &str) -> Result<(), Error> {
-    let files = locked_files(product_repo)?;
+    let files = locked_hashes(product_repo)?;
     let mut differences = Vec::new();
     let mut listed = Vec::new();
     for name in WORKER_FILES {
@@ -118,7 +118,28 @@ pub fn read_lock(product_repo: &Path) -> Result<Option<SyncLock>, Error> {
 /// The files a launcher passes for one worker.
 const WORKER_FILES: [&str; 4] = ["settings.json", "worker.json", "mcp.json", "prompt.md"];
 
-fn locked_files(product_repo: &Path) -> Result<Map<String, Value>, Error> {
+/// The paths `sync.lock` lists, sorted: `.factory/**` of the main checkout and the files under
+/// `.claude/` that the product repository commits.
+pub fn locked_files(product_repo: &Path) -> Result<Vec<String>, Error> {
+    Ok(locked_hashes(product_repo)?.keys().cloned().collect())
+}
+
+/// The deny rules in `.claude/settings.json` that an earlier sync wrote. A lock from before sync
+/// wrote any has none.
+pub(crate) fn owned_deny(product_repo: &Path) -> Vec<String> {
+    let lock: Option<Value> = fs::read_to_string(product_repo.join(LOCK))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok());
+    lock.as_ref()
+        .and_then(|lock| lock["settingsDeny"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+fn locked_hashes(product_repo: &Path) -> Result<Map<String, Value>, Error> {
     let path = product_repo.join(LOCK);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,

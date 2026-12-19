@@ -123,8 +123,6 @@ impl Env {
             ".github/CODEOWNERS",
             "/config/lint/ @lint-team\n/.github/ @platform-team\n",
         );
-        self.deny(&["Edit(config/lint/**)", "Edit(.github/**)"]);
-        self.ok(&["sync", fixture().to_str().unwrap()]);
         self.link("factory");
         self.gitleaks(0, "", GITLEAKS_CLEAN);
     }
@@ -392,8 +390,6 @@ fn init_sync_and_the_hints_make_doctor_pass() {
     for hint in [
         "add `./check.sh` to the repository and make it executable",
         "missing: `build.txt`, `src`, `src/acceptanceTest`",
-        "add \"Edit(config/lint/**)\", \"Edit(.github/**)\" to `permissions.deny` in .claude/settings.json",
-        "then run `factory sync` again",
         ".github/CODEOWNERS gives no owner to `config/lint/**`, `.github/**`",
         "put the directory holding `factory` on the PATH",
         "install gitleaks",
@@ -402,6 +398,11 @@ fn init_sync_and_the_hints_make_doctor_pass() {
         assert!(stdout.contains(hint), "no hint `{hint}` in:\n{stdout}");
     }
     assert_eq!(status(&stdout, "project docs"), "ok", "{stdout}");
+    // `sync` wrote the deny rules: nothing to add by hand.
+    assert!(
+        stdout.contains("ok   protected paths denied: 2 in .claude/settings.json\n"),
+        "{stdout}"
+    );
 
     env.follow_hints();
     env.commit("ready for the factory");
@@ -754,14 +755,40 @@ fn every_write_folder_must_exist() {
 fn protected_paths_must_be_denied_in_the_project_settings() {
     let env = Env::passing("denied");
     env.deny(&["Edit(.github/**)", "Write(config/lint/**)"]);
-    env.ok(&["sync", fixture().to_str().unwrap()]);
     env.commit("weaker settings");
-    let text = env.only_failure("protected paths denied");
+    let (code, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(code, 1, "{stdout}");
+    let failed: Vec<&str> = stdout.lines().filter(|l| l.starts_with("FAIL")).collect();
+    assert_eq!(failed.len(), 2, "{stdout}");
+    // The lock covers the file, so a rule removed by hand also shows as a stale sync.
     assert!(
-        text.starts_with(
-            "FAIL protected paths denied: .claude/settings.json doesn't deny Edit(config/lint/**)"
-        ),
-        "{text}"
+        block(&stdout, "synced").contains(".claude/settings.json: changed"),
+        "{stdout}"
+    );
+    let factory = fixture().display().to_string();
+    assert_eq!(
+        block(&stdout, "protected paths denied"),
+        format!(
+            "FAIL protected paths denied: .claude/settings.json doesn't deny Edit(config/lint/**)\n     fix: run `factory sync {factory}` again and commit `.claude/settings.json`"
+        )
+    );
+
+    env.ok(&["sync", &factory]);
+    env.commit("synced again");
+    let (code, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(code, 0, "{stdout}");
+    let deny = &serde_json::from_str::<Value>(
+        &fs::read_to_string(env.repo.join(".claude/settings.json")).unwrap(),
+    )
+    .unwrap()["permissions"]["deny"];
+    // The person's `Write` rule stays; sync adds back only its own.
+    assert_eq!(
+        deny,
+        &json!([
+            "Edit(.github/**)",
+            "Write(config/lint/**)",
+            "Edit(config/lint/**)"
+        ])
     );
 }
 

@@ -94,7 +94,7 @@ impl WritePolicy {
 }
 
 /// The pattern of an `Edit(<pattern>)` or `Write(<pattern>)` rule.
-pub(crate) fn write_pattern(rule: &str) -> Option<&str> {
+pub fn write_pattern(rule: &str) -> Option<&str> {
     ["Edit(", "Write("]
         .iter()
         .find_map(|prefix| rule.strip_prefix(prefix))

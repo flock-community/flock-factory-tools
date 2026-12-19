@@ -19,14 +19,14 @@ use serde_json::{Map, Value, json};
 
 use profile::Factory;
 
-pub use control::CONTROL_HOOKS;
+pub use control::{CONTROL_HOOKS, protected_paths};
 pub use error::Error;
 pub use launcher::{
     ClaudeLauncher, Installed, Limits, MAX_BUDGET_USD, MAX_TURNS, SyncedWriteRules, check_version,
     read_result,
 };
-pub use lock::{SyncLock, read_lock, verify, verify_worker};
-pub use pattern::{WritePolicy, matches};
+pub use lock::{SyncLock, locked_files, read_lock, verify, verify_worker};
+pub use pattern::{WritePolicy, matches, write_pattern};
 pub use worker::{RUNTIME_DENY, WORK_RM_ALLOW};
 
 use error::io;
@@ -152,10 +152,11 @@ pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(io(&settings_path, error)),
     };
-    let control_settings = control::settings(existing.as_deref()).unwrap_or_else(|problem| {
-        problems.push(format!("{SETTINGS}: {problem}"));
-        (String::new(), false)
-    });
+    let deny = control::deny_rules(&protected_paths(factory));
+    let control_settings =
+        control::settings(existing.as_deref(), &deny, &lock::owned_deny(product_repo))
+            .map_err(|problem| problems.push(format!("{SETTINGS}: {problem}")))
+            .ok();
     if !problems.is_empty() {
         return Err(Error::Invalid(problems));
     }
@@ -208,10 +209,10 @@ pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result
         .iter()
         .map(|(path, bytes)| (path.clone(), Value::String(lock::sha256_hex(bytes))))
         .collect();
-    let (settings_text, settings_changed) = control_settings;
+    let control_settings = control_settings.expect("a refused settings file is a problem above");
     hashes.insert(
         SETTINGS.to_string(),
-        lock::sha256_hex(settings_text.as_bytes()).into(),
+        lock::sha256_hex(control_settings.text.as_bytes()).into(),
     );
 
     let mut source_commits: Vec<Value> = Vec::new();
@@ -230,6 +231,7 @@ pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result
         "claudeCode": options.claude_code.as_deref().unwrap_or(CLAUDE_CODE_VERSION),
         "claudeCodeCheckedAgainst": CLAUDE_CODE_VERSION,
         "skillSources": source_commits,
+        "settingsDeny": control_settings.owned_deny,
         "files": hashes,
     });
 
@@ -253,8 +255,8 @@ pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result
     for (path, bytes) in &files {
         write(product_repo, path, bytes)?;
     }
-    if settings_changed {
-        write(product_repo, SETTINGS, settings_text.as_bytes())?;
+    if control_settings.changed {
+        write(product_repo, SETTINGS, control_settings.text.as_bytes())?;
     }
     write(product_repo, lock::LOCK, &canonical_json(&lock))?;
     remove_file(product_repo, lock::PENDING)?;

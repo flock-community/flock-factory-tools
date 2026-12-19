@@ -41,7 +41,30 @@ fn the_real_flock_factory_tree_loads_clean() {
     };
     let loaded = profile::load(&tree);
     assert_eq!(render(&loaded.diagnostics), Vec::<String>::new());
-    assert!(loaded.factory.is_some());
+    let factory = loaded.factory.expect("a clean tree yields a factory");
+
+    // An idea goes to `ticket`, an approved ticket straight to `prepare`.
+    let Edges::When(start) = &factory.blueprint.start else {
+        panic!("start has conditional edges");
+    };
+    let routed: Vec<(Target, Option<When>)> = start
+        .iter()
+        .map(|edge| (edge.target.clone(), edge.x_when.clone()))
+        .collect();
+    assert_eq!(
+        routed,
+        [
+            (stage("ticket"), Some(When::Ticket(false))),
+            (stage("prepare"), Some(When::Ticket(true))),
+        ]
+    );
+
+    let risk = factory.blueprint.stage("risk").unwrap();
+    let checks = &risk.check.as_ref().expect("risk has a check").checks;
+    assert!(
+        checks.contains(&Check::HasTag { id: "risk".into() }),
+        "{checks:?}"
+    );
 }
 
 #[test]
