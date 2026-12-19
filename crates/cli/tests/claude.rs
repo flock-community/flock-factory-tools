@@ -749,7 +749,24 @@ fn sync_writes_the_files_and_refuses_another_claude_code() {
     // `git add .` after a sync must not pick up the workers' files.
     let exclude = fs::read_to_string(env.repo.join(".git/info/exclude")).unwrap();
     assert!(exclude.lines().any(|l| l == ".factory/"), "{exclude}");
-    env.ok(&["sync", fixture.to_str().unwrap()]);
+    let same = env.ok(&["sync", fixture.to_str().unwrap()]);
+    assert_eq!(
+        same,
+        format!(
+            "mini-factory 1.0.0 is already synced into {}: nothing changed\n",
+            env.repo.display()
+        )
+    );
+    // A sync that changes one file lists that file only.
+    fs::write(env.repo.join(".claude/commands/gate.md"), "edited\n").unwrap();
+    let one = env.ok(&["sync", fixture.to_str().unwrap()]);
+    assert_eq!(
+        one,
+        format!(
+            "synced mini-factory 1.0.0 into {}\nwritten:\n  .claude/commands/gate.md\nnow commit .claude/ (`git add .claude && git commit`): a run's worktree has only what is committed\n",
+            env.repo.display()
+        )
+    );
     let again = fs::read_to_string(env.repo.join(".git/info/exclude")).unwrap();
     assert_eq!(again, exclude, "added once");
     assert_eq!(env.git(&["status", "--porcelain", "--", ".factory"]), "");
@@ -817,17 +834,20 @@ fn start_without_a_factory_takes_the_one_last_synced_and_says_what_is_next() {
     let (code, stdout, stderr) =
         env.factory(&["run", "start", fixture().to_str().unwrap(), "--idea", "x"]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(!stdout.trim().is_empty());
+    let first = stdout.trim();
+    assert!(!first.is_empty());
     assert!(
-        stderr.starts_with("next: factory run drive, once `factory sync <factory>` has run here"),
+        stderr.starts_with(&format!(
+            "next: factory run drive {first}, once `factory sync <factory>` has run here"
+        )),
         "{stderr}"
     );
 
     env.synced();
     let (code, stdout, stderr) = env.factory(&["run", "start", "--idea", "Show prices."]);
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stderr, "next: factory run drive\n");
     let run = stdout.trim();
+    assert_eq!(stderr, format!("next: factory run drive {run}\n"));
     let created = &env.of(run, "run-created")[0];
     assert_eq!(
         created["factory"]["ref"],
@@ -1314,12 +1334,20 @@ fn a_fresh_clone_of_a_synced_repository_syncs_without_a_change_and_starts_a_run(
 
     let (code, stdout, stderr) = env.factory_in(&clone, &["sync", fixture]);
     assert_eq!(code, 0, "{stdout}\n{stderr}");
-    assert!(stdout.ends_with("now commit .claude/ (`git add .claude && git commit`): a run's worktree has only what is committed\n"), "{stdout}");
+    // Only the workers' files are new here, and they are not committed: nothing to commit.
+    assert!(stdout.contains("written:\n"), "{stdout}");
+    for line in stdout.lines().filter(|l| l.starts_with("  ")) {
+        assert!(line.starts_with("  .factory/workers/"), "{stdout}");
+    }
+    assert!(!stdout.contains("commit"), "{stdout}");
     assert_eq!(env.git_in(&clone, &["status", "--porcelain"]), "");
 
     let (code, stdout, stderr) = env.factory_in(&clone, &["run", "start", "--idea", "x"]);
     assert_eq!(code, 0, "{stdout}\n{stderr}");
-    assert_eq!(stderr, "next: factory run drive\n");
+    assert_eq!(
+        stderr,
+        format!("next: factory run drive {}\n", stdout.trim())
+    );
     assert!(clone.join(".factory/runs").join(stdout.trim()).is_dir());
 }
 

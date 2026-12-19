@@ -7,9 +7,10 @@ use serde_json::Value;
 
 use crate::event::CheckPurpose;
 use crate::machine::{review_command, target_name};
+use crate::markdown::demote;
 use crate::review;
 use crate::seam::Answered;
-use crate::state::{Cause, ItemKind, RunState};
+use crate::state::{Cause, ItemKind, Route, RunState, Went};
 
 /// A stage worker's input: the stage prompt, the run's input, the summaries of the stages
 /// before it, and what sent the run here.
@@ -116,10 +117,10 @@ pub fn answers_input(answers: &[Answered]) -> String {
             "\n{}. {}\n\n{}\n",
             index + 1,
             answered.question.trim(),
-            answered.answer.trim()
+            demote(answered.answer.trim(), 2)
         );
         if let Some(notes) = &answered.notes {
-            let _ = write!(text, "\nNotes: {}\n", notes.trim());
+            let _ = write!(text, "\nNotes: {}\n", demote(notes.trim(), 2));
         }
     }
     text
@@ -235,7 +236,7 @@ pub fn render_causes(causes: &[Cause]) -> String {
             } => writeln!(
                 text,
                 "### Gate `{gate}` of `{stage}` was answered `{answer}`\n\n{}",
-                notes.as_deref().unwrap_or("No notes.").trim()
+                demote(notes.as_deref().unwrap_or("No notes.").trim(), 4)
             ),
             Cause::Escalation {
                 reason,
@@ -244,20 +245,25 @@ pub fn render_causes(causes: &[Cause]) -> String {
             } => writeln!(
                 text,
                 "### A human answered `{answer}` at an escalation ({reason})\n\n{}",
-                notes.as_deref().unwrap_or("No notes.").trim()
+                demote(notes.as_deref().unwrap_or("No notes.").trim(), 4)
             ),
         };
     }
     text
 }
 
+/// The run's input and the earlier stages' summaries, their headings moved below the section
+/// they are in.
 fn context(text: &mut String, state: &RunState) {
-    section(text, "Run input", &state.input);
+    section(text, "Run input", &demote(&state.input, 3));
     if !state.summaries.is_empty() {
         let list: String = state
             .summaries
             .iter()
-            .map(|s| format!("- `{}`, round {}: {}\n", s.stage, s.round, s.summary.trim()))
+            .map(|s| {
+                let summary = demote(s.summary.trim(), 3);
+                format!("- `{}`, round {}: {summary}\n", s.stage, s.round)
+            })
             .collect();
         section(text, "Earlier stages", &list);
     }
@@ -290,6 +296,17 @@ pub fn run_context(state: &RunState, shell: bool, alongside: &[String]) -> Strin
         }
     }
     section(&mut text, "Checks so far", &checks_so_far(state));
+    let routes = routes_so_far(state);
+    if !routes.is_empty() {
+        section(
+            &mut text,
+            "Routes",
+            &format!(
+                "Where the edges' conditions sent the run. They chose the next stage and \
+                 judged nothing:\n\n{routes}"
+            ),
+        );
+    }
     let said = person_said(state);
     if !said.is_empty() {
         section(&mut text, "A person said", &said);
@@ -309,29 +326,61 @@ pub fn run_context(state: &RunState, shell: bool, alongside: &[String]) -> Strin
     text
 }
 
-/// The last result of every check that has run, so a stage that summarises needn't run any.
+/// The last result of every stage check that has run, so a stage that summarises needn't run
+/// any. Edge conditions are not among them: they only chose a route.
 fn checks_so_far(state: &RunState) -> String {
-    if state.checks.is_empty() {
+    let checks: Vec<_> = state
+        .checks
+        .iter()
+        .filter(|ran| ran.purpose == CheckPurpose::Checks)
+        .collect();
+    if checks.is_empty() {
         return "No check has run yet.".into();
     }
     let mut text = String::from(
         "The last result of every check that has run in this run. The runtime ran them, after \
          the stage they belong to; they are the record, not something to run again:\n\n",
     );
-    for ran in &state.checks {
+    for ran in checks {
         let stage = ran.stage.as_deref().unwrap_or("start");
-        let edge = match ran.purpose {
-            CheckPurpose::Checks => "",
-            CheckPurpose::Edges => ", edge condition",
-        };
         let verdict = if ran.passed { "passed" } else { "failed" };
         let _ = writeln!(
             text,
-            "- `{stage}`, round {}{edge}: `{}` {verdict}",
+            "- `{stage}`, round {}: `{}` {verdict}",
             ran.round, ran.check
         );
     }
     text
+}
+
+/// The last route each edge condition chose: what it asked and where the run went. A condition
+/// that didn't hold failed nothing, so the words of a check are kept out of it.
+fn routes_so_far(state: &RunState) -> String {
+    state
+        .routes
+        .iter()
+        .map(|route| format!("- {}\n", route_text(route)))
+        .collect()
+}
+
+/// One route as a worker and the result read it:
+/// `` `qa-run`, round 2: `orf: tag-below risk 0.3` did not hold → `review-full` ``.
+pub(crate) fn route_text(route: &Route) -> String {
+    let stage = route.stage.as_deref().unwrap_or("start");
+    let held = if route.held { "held" } else { "did not hold" };
+    let went = match &route.went {
+        Some(Went::To(targets)) => targets
+            .iter()
+            .map(|target| format!("`{target}`"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        Some(Went::Escalation) => "the escalation gate".to_string(),
+        None => "no edge followed yet".to_string(),
+    };
+    format!(
+        "`{stage}`, round {}: `{}` {held} → {went}",
+        route.round, route.check
+    )
 }
 
 /// Every answer a person gave in this run, with the notes in full, and every review thread a
@@ -357,7 +406,7 @@ fn person_said(state: &RunState) -> String {
         let _ = writeln!(text, "- {what}: answered `{}`", answer.answer.trim());
         if let Some(notes) = answer.notes.as_deref().filter(|n| !n.trim().is_empty()) {
             let _ = writeln!(text, "  Notes:");
-            for line in notes.trim().lines() {
+            for line in demote(notes.trim(), 3).lines() {
                 let _ = writeln!(text, "  {line}");
             }
         }

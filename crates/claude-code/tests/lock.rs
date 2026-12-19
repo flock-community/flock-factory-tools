@@ -111,9 +111,21 @@ fn the_record_holds_what_is_committed_and_the_lock_what_is_on_this_machine() {
 fn syncing_again_changes_nothing_byte_for_byte_and_the_record_is_the_same_on_every_machine() {
     let dir = factory_without_sources();
     let repo = temp("repo");
-    sync(&load(&dir), &repo, &no_sources()).unwrap();
+    let first = sync(&load(&dir), &repo, &no_sources()).unwrap();
+    let mut every = first.written.clone();
+    every.push(RECORD.to_string());
+    every.sort();
+    assert_eq!(
+        first.changed, every,
+        "a first sync changes every file and the record"
+    );
     let once = snapshot(&repo);
-    sync(&load(&dir), &repo, &no_sources()).unwrap();
+    let again = sync(&load(&dir), &repo, &no_sources()).unwrap();
+    assert_eq!(snapshot(&repo), once);
+    assert!(again.changed.is_empty(), "{:?}", again.changed);
+    fs::write(repo.join(".claude/commands/gate.md"), "edited\n").unwrap();
+    let one = sync(&load(&dir), &repo, &no_sources()).unwrap();
+    assert_eq!(one.changed, [".claude/commands/gate.md"]);
     assert_eq!(snapshot(&repo), once);
 
     let elsewhere = temp("elsewhere");
@@ -259,7 +271,16 @@ fn a_clone_has_the_record_and_no_lock_and_syncs_without_changing_a_committed_fil
     assert_eq!(not_synced(verify(&clone, &clone)), expected);
     assert_eq!(not_synced(verify_worker(&clone, "qa")), expected);
 
-    sync(&load(&dir), &clone, &no_sources()).unwrap();
+    let report = sync(&load(&dir), &clone, &no_sources()).unwrap();
+    assert!(!report.changed.is_empty());
+    assert!(
+        report
+            .changed
+            .iter()
+            .all(|p| p.starts_with(".factory/workers/")),
+        "{:?}",
+        report.changed
+    );
     let after: Vec<(String, Vec<u8>)> = snapshot(&clone)
         .into_iter()
         .filter(|(p, _)| p.starts_with(".claude/"))

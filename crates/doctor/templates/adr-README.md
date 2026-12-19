@@ -26,5 +26,3 @@ Date: YYYY-MM-DD
 ## Consequences
 <What gets easier, what gets harder, what we must watch.>
 ```
-
-There are no decisions recorded yet: add the first one as `0001-<title>.md`.

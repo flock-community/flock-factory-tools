@@ -229,6 +229,16 @@ impl<'a> Page<'a> {
                 .unwrap();
             }
             for (gi, group) in self.reading.groups.iter().enumerate() {
+                // Nothing to read in it: one line, so it doesn't look like a section to read.
+                if group.hunks.is_empty() {
+                    writeln!(
+                        out,
+                        "<p class=\"muted nohunks\" id=\"g-{gi}\">{}: no hunks</p>",
+                        esc(&group.title)
+                    )
+                    .unwrap();
+                    continue;
+                }
                 writeln!(
                     out,
                     "<section class=\"groupbox\" id=\"g-{gi}\">\n<h2 class=\"group\">{}</h2>",
@@ -237,9 +247,6 @@ impl<'a> Page<'a> {
                 .unwrap();
                 if !group.note.is_empty() {
                     writeln!(out, "<p class=\"muted\">{}</p>", esc(&group.note)).unwrap();
-                }
-                if group.hunks.is_empty() {
-                    out.push_str("<p class=\"muted\">No hunks.</p>\n");
                 }
                 for &h in &group.hunks {
                     self.hunk(out, &self.reading.hunks[h]);

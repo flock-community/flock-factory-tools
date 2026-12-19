@@ -31,6 +31,23 @@ pub fn templates(protected: Option<&[String]>) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// The lines of a template a person must fill in: those with a `<…>` placeholder, outside
+/// fenced code, where the ADR format shows its own. Trimmed, as doctor compares them.
+pub fn placeholders(template: &str) -> Vec<&str> {
+    let mut fenced = false;
+    template
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            if line.starts_with("```") {
+                fenced = !fenced;
+                return false;
+            }
+            !fenced && line.find('<').is_some_and(|at| line[at..].contains('>'))
+        })
+        .collect()
+}
+
 fn codeowners(protected: Option<&[String]>) -> String {
     let mut text = CODEOWNERS_HEAD.to_string();
     match protected {

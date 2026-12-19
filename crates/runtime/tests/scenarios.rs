@@ -777,9 +777,13 @@ fn every_later_input_lists_the_checks_that_ran_and_what_a_person_said() {
         checks.contains("`qa-run`, round 1: `orf: no-open-blocking` passed"),
         "{checks}"
     );
+    // An edge condition chose a route; it is no check (DESIGN §3 rule 11).
+    assert!(!checks.contains("tag-below"), "{checks}");
+    let routes = section(&merge.input, "Routes").unwrap();
     assert!(
-        checks.contains("`qa-run`, round 1, edge condition: `orf: tag-below risk 0.3` failed"),
-        "{checks}"
+        routes
+            .contains("`qa-run`, round 1: `orf: tag-below risk 0.3` did not hold → `review-full`"),
+        "{routes}"
     );
 }
 

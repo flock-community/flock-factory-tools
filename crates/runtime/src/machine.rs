@@ -5,10 +5,13 @@
 //! with a [`Fact`]; [`handle`] turns the fact into events and goes on as far as it can without
 //! another effect.
 
+use std::fmt::Write as _;
+
 use profile::{Check, Edges, Factory, Stage, Target, When};
 
 use crate::event::{CheckPurpose, CheckResult, Event, StartMode, WaitingAt};
 use crate::input::{answers_input, choice_input, render_causes, stage_input};
+use crate::markdown::demote;
 use crate::seam::{LaunchResult, Publication, Resume, WorkerProgram};
 use crate::state::{
     AnswerSource, Cause, ClosedThread, DriveOptions, END, Item, ItemKind, Outcome, Phase, RunState,
@@ -735,6 +738,28 @@ fn verdict(eligible: &[String], result: &LaunchResult) -> Result<String, (Option
     }
 }
 
+/// DESIGN §3 rule 7: what the workers of the last attempt said, next to the failure: the
+/// escalated stage's last summary and every summary since, in the order they came. A worker
+/// that saw it was stuck says so there, and a check's output can't.
+fn last_attempt(state: &RunState, stage: &str) -> String {
+    let mut text = String::new();
+    for summary in state
+        .summaries
+        .iter()
+        .skip_while(|summary| summary.stage != stage)
+    {
+        let _ = write!(
+            text,
+            "\n### What `{}` said last, in round {}\n\n",
+            summary.stage, summary.round
+        );
+        for line in demote(summary.summary.trim(), 4).lines() {
+            let _ = writeln!(text, "> {line}");
+        }
+    }
+    text
+}
+
 enum Why {
     Rounds,
     NoEdge,
@@ -1269,7 +1294,11 @@ impl Turn<'_> {
                     "`{name}` failed {} times; last failure attached.",
                     node.round
                 ),
-                render_causes(node.pending.as_deref().unwrap_or_default()),
+                format!(
+                    "{}{}",
+                    render_causes(node.pending.as_deref().unwrap_or_default()),
+                    last_attempt(&self.state, name)
+                ),
             ),
             Why::NoEdge => (
                 format!("`{name}` ended with no eligible edge."),

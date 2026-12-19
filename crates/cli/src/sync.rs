@@ -54,6 +54,15 @@ fn sync(factory_dir: &Path, product_repo: Option<PathBuf>) -> Result<(), Fail> {
         Error::Invalid(_) => Fail(1, error.to_string()),
         _ => Fail::usage(error.to_string()),
     })?;
+    if report.changed.is_empty() && report.removed.is_empty() {
+        println!(
+            "{} {} is already synced into {}: nothing changed",
+            factory.name,
+            factory.version,
+            repo.display()
+        );
+        return Ok(());
+    }
     println!(
         "synced {} {} into {}",
         factory.name,
@@ -61,7 +70,7 @@ fn sync(factory_dir: &Path, product_repo: Option<PathBuf>) -> Result<(), Fail> {
         repo.display()
     );
     for (what, paths) in [
-        ("written", &report.written),
+        ("written", &report.changed),
         ("removed", &report.removed),
         ("fetched", &report.fetched),
     ] {
@@ -72,8 +81,12 @@ fn sync(factory_dir: &Path, product_repo: Option<PathBuf>) -> Result<(), Fail> {
             }
         }
     }
-    println!(
-        "now commit .claude/ (`git add .claude && git commit`): a run's worktree has only what is committed"
-    );
+    // The workers' files stay on this machine; only what is under `.claude/` is committed.
+    let committed = |path: &String| path.starts_with(".claude/");
+    if report.changed.iter().chain(&report.removed).any(committed) {
+        println!(
+            "now commit .claude/ (`git add .claude && git commit`): a run's worktree has only what is committed"
+        );
+    }
     Ok(())
 }

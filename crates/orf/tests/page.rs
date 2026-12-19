@@ -53,6 +53,34 @@ fn texts_of(html: &str, class: &str) -> Vec<String> {
         .collect()
 }
 
+/// Every group in page order: its heading, and whether it has hunks. A group without hunks is
+/// one muted line, not a section.
+fn groups(html: &str) -> Vec<(String, bool)> {
+    let section = "<h2 class=\"group\">";
+    let empty = "<p class=\"muted nohunks\" id=\"";
+    let mut found: Vec<(usize, String, bool)> = html
+        .match_indices(section)
+        .map(|(at, _)| {
+            let rest = &html[at + section.len()..];
+            (at, rest[..rest.find('<').unwrap()].to_string(), true)
+        })
+        .collect();
+    for (at, _) in html.match_indices(empty) {
+        let rest = &html[at + empty.len()..];
+        let rest = &rest[rest.find('>').unwrap() + 1..];
+        let line = &rest[..rest.find('<').unwrap()];
+        let title = line
+            .strip_suffix(": no hunks")
+            .unwrap_or_else(|| panic!("not a line without hunks: {line}"));
+        found.push((at, title.to_string(), false));
+    }
+    found.sort();
+    found
+        .into_iter()
+        .map(|(_, title, any)| (title, any))
+        .collect()
+}
+
 fn position(html: &str, needle: &str) -> usize {
     html.find(needle)
         .unwrap_or_else(|| panic!("{needle} not on the page"))
@@ -154,14 +182,17 @@ fn tag_orders_by_another_tag() {
     let view = example_view("full");
     let html = render_page(&view, Some(&example_diff("full")), &[], "attention");
     assert_eq!(
-        texts_of(&html, "group"),
+        groups(&html),
         [
-            "A decision the story did not cover",
-            "Not graded",
-            "Routine change, skim"
+            ("A decision the story did not cover".to_string(), true),
+            ("Not graded".to_string(), false),
+            ("Routine change, skim".to_string(), false)
         ]
     );
     assert_eq!(ids_of(&html, "hunk"), ["h-0-0"]);
+    // The top's count still links to a group without hunks.
+    assert!(html.contains("<p class=\"muted nohunks\" id=\"g-1\">Not graded: no hunks</p>"));
+    assert!(!html.contains("No hunks."), "no section for an empty group");
 }
 
 // ---- top
@@ -408,8 +439,17 @@ fn a_value_outside_every_band_gets_a_group_after_the_bands() {
         "bands": [{ "min": 0.0, "max": 0.3, "meaning": "low" }, { "min": 0.3, "max": 0.6, "meaning": "mid" }] }] });
     let html = page(&v);
     assert_eq!(
+        groups(&html),
+        [
+            ("mid".to_string(), false),
+            ("Not graded".to_string(), true),
+            ("low".to_string(), false),
+            ("risk outside the bands".to_string(), true)
+        ]
+    );
+    assert_eq!(
         texts_of(&html, "group"),
-        ["mid", "Not graded", "low", "risk outside the bands"]
+        ["Not graded", "risk outside the bands"]
     );
     assert_eq!(ids_of(&html, "hunk"), ["h-0-1", "h-0-0"]);
 }

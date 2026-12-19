@@ -105,6 +105,9 @@ pub fn github(repo: &str) -> Result<String, String> {
 pub struct Report {
     /// Every file sync wrote (or found already correct, for `.claude/settings.json`), sorted.
     pub written: Vec<String>,
+    /// The files whose bytes this sync changed or created, the committed record too, sorted:
+    /// what a person has to look at and commit. Empty when nothing changed.
+    pub changed: Vec<String>,
     /// Files an earlier sync wrote that the factory no longer has.
     pub removed: Vec<String>,
     /// Skill sources fetched now, as `repo@commit`; cached ones aren't listed.
@@ -261,21 +264,34 @@ pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result
             removed.push(path.clone());
         }
     }
+    let mut changed = Vec::new();
+    let differs =
+        |path: &str, bytes: &[u8]| fs::read(product_repo.join(path)).ok().as_deref() != Some(bytes);
     for (path, bytes) in &files {
+        if differs(path, bytes) {
+            changed.push(path.clone());
+        }
         write(product_repo, path, bytes)?;
     }
     if control_settings.changed {
+        changed.push(SETTINGS.to_string());
         write(product_repo, SETTINGS, control_settings.text.as_bytes())?;
     }
-    write(product_repo, lock::RECORD, &canonical_json(&record))?;
+    let record = canonical_json(&record);
+    if differs(lock::RECORD, &record) {
+        changed.push(lock::RECORD.to_string());
+    }
+    write(product_repo, lock::RECORD, &record)?;
     write(product_repo, lock::LOCK, &canonical_json(&lock))?;
     remove_file(product_repo, lock::PENDING)?;
 
     let mut written: Vec<String> = files.into_keys().collect();
     written.push(SETTINGS.to_string());
     written.sort();
+    changed.sort();
     Ok(Report {
         written,
+        changed,
         removed,
         fetched,
     })

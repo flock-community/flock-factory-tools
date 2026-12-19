@@ -478,7 +478,7 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
     let body = &request.body;
     // The last stage's summary comes first: for this factory, the pull request's description.
     assert!(
-        body.starts_with("merge done\n\n## Run\n\nTicket: PRICE-7\nRun: run-1\n"),
+        body.starts_with("## Summary\n\nmerge done\n\n## Run\n\nTicket: PRICE-7\nRun: run-1\n"),
         "{body}"
     );
     assert!(!body.contains("### `merge`"), "{body}");
@@ -528,7 +528,9 @@ fn the_result_has_every_summary_in_full_and_an_empty_branch_is_removed() {
 
     let result = fs::read_to_string(w.store.dir().join("result.md")).unwrap();
     assert!(
-        result.starts_with(&format!("{tickets}\n\n## Run\n\nRun: run-1\n")),
+        result.starts_with(&format!(
+            "## Summary\n\n{tickets}\n\n## Run\n\nRun: run-1\n"
+        )),
         "{result}"
     );
     assert!(!result.contains("## Stages"), "no other stage: {result}");
@@ -608,7 +610,7 @@ fn a_failed_run_has_its_result_keeps_its_worktree_and_pushes_nothing() {
     // The last stage that ended is `verify-build`; its summary comes first.
     assert!(
         result.starts_with(
-            "verify-build done\n\n## Run\n\nRun: run-1\nFailed: stopped by a human at escalation"
+            "## Summary\n\nverify-build done\n\n## Run\n\nRun: run-1\nFailed: stopped by a human at escalation"
         ),
         "{result}"
     );

@@ -125,6 +125,23 @@ impl Env {
         );
         self.link("factory");
         self.gitleaks(0, "", GITLEAKS_CLEAN);
+        self.fill_docs();
+    }
+
+    /// The project docs `init` wrote, filled in as their templates ask.
+    fn fill_docs(&self) {
+        self.write(
+            "GLOSSARY.md",
+            "# Glossary\n\n## Price\n\nWhat a store asks for one item, in euro cents.\n",
+        );
+        self.write(
+            "docs/product-brief.md",
+            "# Product brief\n\n## Who it is for\n\nThe stores' checkout systems.\n",
+        );
+        self.write(
+            "AGENTS.md",
+            "# AGENTS.md\n\n## Build and test\n\n`./check.sh`\n",
+        );
     }
 
     fn link(&self, name: &str) {
@@ -397,7 +414,13 @@ fn init_sync_and_the_hints_make_doctor_pass() {
     ] {
         assert!(stdout.contains(hint), "no hint `{hint}` in:\n{stdout}");
     }
-    assert_eq!(status(&stdout, "project docs"), "ok", "{stdout}");
+    // `init`'s templates are there, but not filled in yet.
+    assert!(
+        stdout.contains(
+            "FAIL project docs: a line of `init`'s template still to fill in: GLOSSARY.md, docs/product-brief.md, AGENTS.md\n"
+        ),
+        "{stdout}"
+    );
     // `sync` wrote the deny rules: nothing to add by hand.
     assert!(
         stdout.contains("ok   protected paths denied: 2 in .claude/settings.json\n"),
@@ -846,6 +869,41 @@ fn protected_paths_must_have_an_owner() {
         text.contains("no CODEOWNERS in .github/, the root or docs/"),
         "{text}"
     );
+}
+
+#[test]
+fn project_docs_must_not_hold_a_line_of_inits_template() {
+    let env = Env::passing("docs-template");
+    // One placeholder line of the product brief's template, left in.
+    env.write(
+        "docs/product-brief.md",
+        "# Product brief\n\n## What it does not do\n\n<Deliberate non-goals.>\n",
+    );
+    let text = env.only_failure("project docs");
+    assert!(
+        text.starts_with(
+            "FAIL project docs: a line of `init`'s template still to fill in: docs/product-brief.md\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("angle brackets"), "{text}");
+    // Angle brackets of the product's own are no template line.
+    env.write(
+        "docs/product-brief.md",
+        "# Product brief\n\n<A note of our own.>\n\n`List<Price>` is what we return.\n",
+    );
+    let (code, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(code, 0, "{stdout}");
+}
+
+#[test]
+fn inits_adr_readme_claims_nothing_about_the_decisions_next_to_it() {
+    let env = Env::empty("adr-readme");
+    env.write("docs/adr/0002-no-regex-in-money-parsing.md", "# 0002\n");
+    env.ok(&["init"]);
+    let readme = fs::read_to_string(env.repo.join("docs/adr/README.md")).unwrap();
+    assert!(!readme.contains("no decisions"), "{readme}");
+    assert!(readme.contains("NNNN-short-title.md"), "{readme}");
 }
 
 #[test]

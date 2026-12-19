@@ -8,10 +8,12 @@ use std::process::{Command, Stdio};
 
 use crate::event::{CheckPurpose, Event, Record};
 use crate::git::git;
+use crate::input::route_text;
+use crate::markdown::demote;
 use crate::process::unlocated;
 use crate::review;
 use crate::seam::{Publication, PublishRequest, Publisher, SeamResult};
-use crate::state::{AnswerSource, ItemKind, RunState};
+use crate::state::{AnswerSource, ItemKind, Outcome, RunState, track_route};
 
 /// A title longer than this is cut: GitHub shows titles on one line.
 const TITLE_CHARS: usize = 100;
@@ -21,10 +23,11 @@ const NOTES_CHARS: usize = 200;
 
 /// The pull request's title and the run's result, `result.md`, which is the pull request's body.
 /// The title is the ticket key, when there is one, and the first line of the run's input. The
-/// body starts with the summary of the last stage that ended, which a factory can make the pull
-/// request's description; then the ticket key, the run id, why a failed run failed, every other
-/// stage's last summary in full, every check that ran with its result, every answer with its
-/// question and where it came from, the threads a person closed, and a summary of the review.
+/// body starts with the summary of the last stage that ended, under `## Summary`, which a
+/// factory can make the pull request's description; then the ticket key, the run id, why a
+/// failed run failed, every round of every stage in full, every check that ran with its result,
+/// the routes edge conditions chose, every answer with its question and where it came from, the
+/// threads a person closed, and a summary of the review.
 pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (String, String) {
     let first = state
         .input
@@ -41,12 +44,9 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
     }
 
     let mut body = String::new();
-    let (last, others) = match state.summaries.split_last() {
-        Some((last, others)) => (Some(last), others),
-        None => (None, &[][..]),
-    };
+    let last = state.summaries.last();
     if let Some(last) = last {
-        let _ = writeln!(body, "{}\n", demote(last.summary.trim(), 2));
+        let _ = writeln!(body, "## Summary\n\n{}\n", demote(last.summary.trim(), 3));
     }
     body.push_str("## Run\n\n");
     if let Some(ticket) = &state.ticket {
@@ -57,23 +57,32 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
         let _ = writeln!(body, "Failed: {}", failure.trim().replace('\n', " / "));
     }
 
-    if last.is_none() {
+    // The summary on top is not repeated; every other round is, a failed one too.
+    let rounds: Vec<Round> = rounds(records)
+        .into_iter()
+        .filter(|round| {
+            !last.is_some_and(|last| {
+                last.stage == round.stage && last.round == round.round && round.done
+            })
+        })
+        .collect();
+    if rounds.is_empty() && last.is_none() {
         body.push_str("\n## Stages\n\nNone.\n");
     }
-    if !others.is_empty() {
+    if !rounds.is_empty() {
         body.push_str("\n## Stages\n\n");
     }
     // Whole: a ticket run's tickets exist nowhere else.
-    for (index, summary) in others.iter().enumerate() {
+    for (index, round) in rounds.iter().enumerate() {
         if index > 0 {
             body.push('\n');
         }
         let _ = writeln!(
             body,
             "### `{}`, round {}\n\n{}",
-            summary.stage,
-            summary.round,
-            demote(summary.summary.trim(), 4)
+            round.stage,
+            round.round,
+            demote(round.text.trim(), 4)
         );
     }
 
@@ -102,6 +111,17 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
         body.push_str("None ran.\n");
     }
 
+    let mut routes = Vec::new();
+    for record in records {
+        track_route(&mut routes, &record.event, false);
+    }
+    if !routes.is_empty() {
+        body.push_str("\n## Routes\n\n");
+        for route in &routes {
+            let _ = writeln!(body, "- {}", route_text(route));
+        }
+    }
+
     body.push_str(&answers(state, records));
 
     body.push_str("\n## Review\n\n");
@@ -109,68 +129,76 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
     (title, body)
 }
 
-/// Moves a summary's Markdown headings down so its highest is at `top`: a summary is written as
-/// a document of its own, and its `#` would otherwise outrank the result's own sections. A
-/// summary whose headings are all deeper already stays as it is. Lines in fenced code blocks
-/// are not headings.
-fn demote(text: &str, top: usize) -> String {
-    let mut fence: Option<&str> = None;
-    let mut levels = Vec::new();
-    for line in text.lines() {
-        match heading_level(line, &mut fence) {
-            Some(level) => levels.push(level),
-            None => continue,
-        }
-    }
-    let Some(highest) = levels.into_iter().min() else {
-        return text.to_string();
-    };
-    let shift = top.saturating_sub(highest);
-    if shift == 0 {
-        return text.to_string();
-    }
-    let mut fence = None;
-    let lines: Vec<String> = text
-        .lines()
-        .map(|line| match heading_level(line, &mut fence) {
-            Some(level) => {
-                let indent = line.len() - line.trim_start().len();
-                let rest = &line.trim_start()[level..];
-                format!(
-                    "{}{}{rest}",
-                    &line[..indent],
-                    "#".repeat((level + shift).min(6))
-                )
-            }
-            None => line.to_string(),
-        })
-        .collect();
-    lines.join("\n")
+/// One round of one stage, as the result lists it.
+struct Round {
+    stage: String,
+    round: u64,
+    /// The worker's summary, or why it failed.
+    text: String,
+    /// It ended `done`.
+    done: bool,
 }
 
-/// The level of an ATX heading (CommonMark: up to three spaces, one to six `#`, then a space
-/// or the line's end), keeping track of the fenced code block `fence` is in.
-fn heading_level<'a>(line: &'a str, fence: &mut Option<&'a str>) -> Option<usize> {
-    let indent = line.len() - line.trim_start_matches(' ').len();
-    let trimmed = line.trim_start_matches(' ');
-    if indent <= 3 {
-        for marker in ["```", "~~~"] {
-            if trimmed.starts_with(marker) {
-                match fence {
-                    Some(open) if trimmed.starts_with(*open) => *fence = None,
-                    Some(_) => {}
-                    None => *fence = Some(marker),
+/// Every round of every stage, in the order they started, each with how its worker last ended.
+/// A restart or a resumed session is the same round; a round whose work the quiet point
+/// rejected says so.
+fn rounds(records: &[Record]) -> Vec<Round> {
+    let mut rounds: Vec<Round> = Vec::new();
+    let find = |rounds: &[Round], stage: &str, round: u64| {
+        rounds
+            .iter()
+            .position(|r| r.stage == stage && r.round == round)
+    };
+    let mut current: std::collections::BTreeMap<String, u64> = Default::default();
+    for record in records {
+        match &record.event {
+            Event::StageStarted { stage, round, .. } => {
+                current.insert(stage.clone(), *round);
+                if find(&rounds, stage, *round).is_none() {
+                    rounds.push(Round {
+                        stage: stage.clone(),
+                        round: *round,
+                        text: "The worker has not ended.".into(),
+                        done: false,
+                    });
                 }
-                return None;
             }
+            Event::WorkerExited {
+                stage,
+                round,
+                outcome,
+                ..
+            } => {
+                let Some(at) = find(&rounds, stage, *round) else {
+                    continue;
+                };
+                let (text, done) = match outcome {
+                    Outcome::Done { summary } => (summary.clone(), true),
+                    Outcome::Failed { reason } => (format!("The worker failed: {reason}"), false),
+                    Outcome::Questions { questions } => (
+                        format!("The worker asked {} questions.", questions.len()),
+                        false,
+                    ),
+                    Outcome::Interrupted => continue,
+                };
+                rounds[at].text = text;
+                rounds[at].done = done;
+            }
+            Event::WorkRejected { stages, .. } => {
+                for stage in stages {
+                    let round = current.get(stage).copied().unwrap_or_default();
+                    if let Some(at) = find(&rounds, stage, round) {
+                        rounds[at].text.push_str(
+                            "\n\nIts work was not kept: the quiet point's check rejected it.",
+                        );
+                        rounds[at].done = false;
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    if fence.is_some() || indent > 3 {
-        return None;
-    }
-    let level = trimmed.chars().take_while(|c| *c == '#').count();
-    let after = trimmed[level..].chars().next();
-    ((1..=6).contains(&level) && matches!(after, None | Some(' ' | '\t'))).then_some(level)
+    rounds
 }
 
 /// DESIGN §4: nothing proves a person answered, so the pull request shows every answer and

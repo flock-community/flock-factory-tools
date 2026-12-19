@@ -618,14 +618,37 @@ fn docs(repo: &Path) -> Item {
             None => !repo.join(doc).is_file(),
         })
         .collect();
-    if missing.is_empty() {
+    // Only a whole line of the template counts: angle brackets of the product's own, such as
+    // `List<Price>`, are no placeholder.
+    let unfilled: Vec<&str> = templates(None)
+        .into_iter()
+        .filter_map(|(path, template)| {
+            let text = fs::read_to_string(repo.join(path)).ok()?;
+            let lines = init::placeholders(&template);
+            text.lines()
+                .any(|line| lines.contains(&line.trim()))
+                .then_some(path)
+        })
+        .collect();
+    let mut problems = Vec::new();
+    if !missing.is_empty() {
+        problems.push(format!("missing: {}", missing.join(", ")));
+    }
+    if !unfilled.is_empty() {
+        problems.push(format!(
+            "a line of `init`'s template still to fill in: {}",
+            unfilled.join(", ")
+        ));
+    }
+    if problems.is_empty() {
         return Item::ok(NAME);
     }
-    Item::fail(
-        NAME,
-        format!("missing: {}", missing.join(", ")),
-        "run `factory init`, then fill in what its templates ask",
-    )
+    let fix = if missing.is_empty() {
+        "replace every line in angle brackets with what it asks for, or remove it"
+    } else {
+        "run `factory init`, then fill in what its templates ask"
+    };
+    Item::fail(NAME, problems.join("; "), fix)
 }
 
 fn lock_files(repo: &Path) -> Item {

@@ -837,6 +837,14 @@ fn an_interrupted_worker_stops_drive_and_resume_goes_on_in_the_same_round() {
         drove.stderr
     );
     assert!(!env.run_dir(&run).join("lock").exists());
+    // DESIGN §3: the state as recorded, that no driver runs it, and how to go on.
+    let shown = env.ok(&["run", "status", &run]);
+    assert!(
+        shown.starts_with(&format!(
+            "run {run}: running, no driver is running: go on with `factory run resume {run}`\n"
+        )),
+        "{shown}"
+    );
     let worktree = env.run_dir(&run).join("worktree");
     assert!(
         worktree.join("half.txt").exists(),
@@ -968,7 +976,7 @@ fn resume_takes_over_a_stale_lock_and_ends_the_worker_left_behind() {
     let shown = env.ok(&["run", "status", &run]);
     assert!(
         shown.starts_with(&format!(
-            "run {run}: running, but its driver (process {driver_pid}) is gone: use `factory run resume`\n"
+            "run {run}: running, but its driver (process {driver_pid}) is gone: go on with `factory run resume {run}`\n"
         )),
         "{shown}"
     );
@@ -1097,10 +1105,9 @@ fn a_run_is_named_unless_exactly_one_is_unfinished() {
     assert_eq!(drive.code, 2);
 
     let first = env.start(&[]);
-    assert!(
-        env.ok(&["run", "status"])
-            .starts_with(&format!("run {first}: created\n"))
-    );
+    assert!(env.ok(&["run", "status"]).starts_with(&format!(
+        "run {first}: created, no driver is running: go on with `factory run drive {first}`\n"
+    )));
     let second = env.start(&[]);
     for args in [&["run", "status"][..], &["run", "questions", "--json"][..]] {
         let several = env.run(args);
@@ -1113,10 +1120,9 @@ fn a_run_is_named_unless_exactly_one_is_unfinished() {
             several.stderr
         );
     }
-    assert!(
-        env.ok(&["run", "status", &second])
-            .starts_with(&format!("run {second}: created\n"))
-    );
+    assert!(env.ok(&["run", "status", &second]).starts_with(&format!(
+        "run {second}: created, no driver is running: go on with `factory run drive {second}`\n"
+    )));
     let missing = env.run(&["run", "status", "20990101-000000"]);
     assert_eq!(missing.code, 2);
 
@@ -1559,7 +1565,7 @@ fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() 
     );
     let body = gh[0]["body"].as_str().unwrap();
     assert!(
-        body.starts_with("merge done\n\n## Run\n\nTicket: PRICE-7\n"),
+        body.starts_with("## Summary\n\nmerge done\n\n## Run\n\nTicket: PRICE-7\n"),
         "{body}"
     );
     for part in [
@@ -1652,7 +1658,9 @@ fn a_run_that_only_wrote_tickets_pushes_nothing() {
     assert_eq!(published["result"], json!(result));
     let text = fs::read_to_string(&result).unwrap();
     assert!(
-        text.starts_with(&format!("ticket done\n\n## Run\n\nRun: {run}\n")),
+        text.starts_with(&format!(
+            "## Summary\n\nticket done\n\n## Run\n\nRun: {run}\n"
+        )),
         "the tickets are in the result, first: {text}"
     );
     // The review of a run that pushed nothing goes with its branch.

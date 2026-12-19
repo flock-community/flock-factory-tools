@@ -323,18 +323,18 @@ impl Store {
         }
     }
 
-    /// The process in `lock` when it is gone, or its process id now belongs to a process with
-    /// another start time: the lock `drive` refuses and `resume` takes over. `None` without a
-    /// lock, or while its process drives.
-    pub fn stale_driver(&self, processes: &dyn Processes) -> Result<Option<u32>, Error> {
+    /// Who drives the run, by `lock`: its process, a process that is gone or whose id now
+    /// belongs to a process with another start time (the lock `drive` refuses and `resume`
+    /// takes over), or nobody, since a driver that stops removes its lock.
+    pub fn driver(&self, processes: &dyn Processes) -> Result<DriverLock, Error> {
         let path = self.dir.join("lock");
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(DriverLock::Absent),
             Err(error) => return Err(io_error(&path)(error)),
         };
         let Ok(held) = serde_json::from_str::<LockFile>(&text) else {
-            return Ok(Some(0));
+            return Ok(DriverLock::Stale(0));
         };
         let started = processes
             .start_time(held.pid)
@@ -342,7 +342,11 @@ impl Store {
                 seam: "process table",
                 source,
             })?;
-        Ok((started != Some(held.started)).then_some(held.pid))
+        Ok(if started == Some(held.started) {
+            DriverLock::Held(held.pid)
+        } else {
+            DriverLock::Stale(held.pid)
+        })
     }
 
     /// Takes `lock` for this process. Refused while the process in it is alive with the start
@@ -395,4 +399,15 @@ impl Drop for Lock {
             let _ = fs::remove_file(&path);
         }
     }
+}
+
+/// Who drives a run, as its `lock` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriverLock {
+    /// This process drives it.
+    Held(u32),
+    /// The process in the lock is gone; 0 when the lock can't be read.
+    Stale(u32),
+    /// No lock: nobody drives it.
+    Absent,
 }

@@ -96,9 +96,12 @@ pub struct RunState {
     /// Review threads a person closed with `run close`, in the order the driver saw them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed: Vec<ClosedThread>,
-    /// The last result of every check that has run, in the order each first ran.
+    /// The last result of every stage check that has run, in the order each first ran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckRan>,
+    /// The last route every edge condition chose, in the order each was first asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<Route>,
     /// What the last `drive` or `resume` was given; `None` before the first one recorded it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<DriveOptions>,
@@ -132,6 +135,74 @@ pub struct CheckRan {
     pub check: String,
     /// Whether it passed.
     pub passed: bool,
+}
+
+/// What an edge condition asked and where the run went. It only chose among edges: DESIGN §3
+/// rule 11 has it listed as a route, never as a failed or passed check.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    /// The stage whose edge it is; `None` for the edges of the run's start.
+    pub stage: Option<String>,
+    /// The stage's round when it was asked.
+    pub round: u64,
+    /// The condition, as in [`crate::CheckResult::check`].
+    pub check: String,
+    /// Whether it held.
+    pub held: bool,
+    /// Where the run went; `None` until the edges were followed or the run escalated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub went: Option<Went>,
+}
+
+/// Where the run went from a stage's edges.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Went {
+    /// The edges' targets: stages, or `end`.
+    To(Vec<String>),
+    /// No edge could be followed, or the foreman gave no valid choice.
+    Escalation,
+}
+
+/// Keeps `routes` up to date with one event: an edge condition opens a route, and the
+/// `edges-followed` or escalation that comes after it for the same stage says where it went.
+/// `last_only` keeps one route per stage and condition, as a worker's input lists them.
+pub(crate) fn track_route(routes: &mut Vec<Route>, event: &Event, last_only: bool) {
+    let mut settle = |stage: &Option<String>, went: Went| {
+        for route in routes.iter_mut() {
+            if route.stage == *stage && route.went.is_none() {
+                route.went = Some(went.clone());
+            }
+        }
+    };
+    match event {
+        Event::ChecksEvaluated {
+            stage,
+            round,
+            purpose: CheckPurpose::Edges,
+            results,
+        } => {
+            for result in results {
+                let route = Route {
+                    stage: stage.clone(),
+                    round: *round,
+                    check: result.check.clone(),
+                    held: result.passed,
+                    went: None,
+                };
+                let same = |r: &Route| r.stage == route.stage && r.check == route.check;
+                match routes.iter_mut().find(|r| last_only && same(r)) {
+                    Some(earlier) => *earlier = route,
+                    None => routes.push(route),
+                }
+            }
+        }
+        Event::EdgesFollowed { stage, to, .. } => settle(stage, Went::To(to.clone())),
+        Event::ItemOpened(item) if item.kind == ItemKind::Escalation => {
+            settle(&item.stage, Went::Escalation);
+        }
+        _ => {}
+    }
 }
 
 /// What a `drive` or `resume` was given, recorded so the next one without them keeps them
@@ -450,6 +521,7 @@ impl RunState {
 
     /// Apply one event. Needs no factory: every fact that came from the factory is in the event.
     pub fn apply(&mut self, event: &Event) {
+        track_route(&mut self.routes, event, true);
         match event {
             Event::RunCreated { .. }
             | Event::Interrupted { .. }
@@ -527,6 +599,10 @@ impl RunState {
                 purpose,
                 results,
             } => {
+                let results = match purpose {
+                    CheckPurpose::Checks => &results[..],
+                    CheckPurpose::Edges => &[],
+                };
                 for result in results {
                     let ran = CheckRan {
                         stage: stage.clone(),
@@ -770,6 +846,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         summaries: Vec::new(),
         closed: Vec::new(),
         checks: Vec::new(),
+        routes: Vec::new(),
         options: None,
     };
     for event in events {

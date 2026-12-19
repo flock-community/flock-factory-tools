@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 use clap::{Args, Subcommand};
 use profile::Factory;
 use runtime::{
-    AnswerSource, AnyPath, CheckPurpose, DriveOptions, Driver, Error, Event, GitPublisher,
-    GitWorkspace, Item, ItemKind, Launcher, NewRun, Outcome, ProgramLauncher, Progress,
-    PsProcesses, RandomIds, Record, RefReview, Seams, ShellCommands, StartMode, Status, Store,
-    SystemClock, WORKER_TIMEOUT, WaitingAt, WriteRules,
+    AnswerSource, AnyPath, CheckPurpose, DriveOptions, Driver, DriverLock, Error, Event,
+    GitPublisher, GitWorkspace, Item, ItemKind, Launcher, NewRun, Outcome, ProgramLauncher,
+    Progress, PsProcesses, RandomIds, Record, RefReview, Seams, ShellCommands, StartMode, Status,
+    Store, SystemClock, WORKER_TIMEOUT, WaitingAt, WriteRules,
 };
 use time::OffsetDateTime;
 
@@ -407,10 +407,10 @@ fn start(
     println!("{id}");
     // stdout is the id alone, for scripts; what to do next is for the person.
     if synced {
-        eprintln!("next: factory run drive");
+        eprintln!("next: factory run drive {id}");
     } else {
         eprintln!(
-            "next: factory run drive, once `factory sync <factory>` has run here (or with --launcher)"
+            "next: factory run drive {id}, once `factory sync <factory>` has run here (or with --launcher)"
         );
     }
     Ok(0)
@@ -752,22 +752,35 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
     let report = runtime::status(&store)?;
     let run = &report.run;
     let mut out = String::new();
-    let gone = if run.status.finished() {
+    // DESIGN §3: a run nobody drives says so, and how to go on; a clean stop removes the lock,
+    // so a missing lock counts as much as a stale one.
+    let driver = if run.status.finished() {
         None
     } else {
-        store.stale_driver(&PsProcesses)?
+        Some(store.driver(&PsProcesses)?)
     };
-    match gone {
-        Some(pid) => {
+    let status = json_word(&run.status);
+    let next = match run.status {
+        Status::Created => format!("`factory run drive {}`", run.id),
+        _ => format!("`factory run resume {}`", run.id),
+    };
+    match driver {
+        Some(DriverLock::Stale(pid)) => {
             let _ = writeln!(
                 out,
-                "run {}: {}, but its driver (process {pid}) is gone: use `factory run resume`",
-                run.id,
-                json_word(&run.status)
+                "run {}: {status}, but its driver (process {pid}) is gone: go on with {next}",
+                run.id
             );
         }
-        None => {
-            let _ = writeln!(out, "run {}: {}", run.id, json_word(&run.status));
+        Some(DriverLock::Absent) => {
+            let _ = writeln!(
+                out,
+                "run {}: {status}, no driver is running: go on with {next}",
+                run.id
+            );
+        }
+        Some(DriverLock::Held(_)) | None => {
+            let _ = writeln!(out, "run {}: {status}", run.id);
         }
     }
     if let Some(failure) = &run.failure {

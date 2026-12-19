@@ -13,6 +13,7 @@ mod event;
 mod git;
 mod input;
 pub mod machine;
+mod markdown;
 mod process;
 mod program;
 mod publish;
@@ -48,7 +49,7 @@ pub use seam::{
 };
 pub use state::{
     Answer, AnswerSource, Cause, CheckRan, ClosedThread, DriveOptions, END, FactoryRef, Item,
-    ItemKind, Outcome, Phase, RunState, StageState, Status, Summary, rebuild,
+    ItemKind, Outcome, Phase, Route, RunState, StageState, Status, Summary, Went, rebuild,
 };
-pub use store::Store;
+pub use store::{DriverLock, Store};
 pub use worker::{WorkerProcess, find_worker, find_worker_patiently};
