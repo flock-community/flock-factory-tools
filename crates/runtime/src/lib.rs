@@ -25,7 +25,7 @@ mod worker;
 
 pub use driver::{Driver, Progress, Seams};
 pub use error::Error;
-pub use event::{CheckPurpose, CheckResult, Event, Record, StartMode};
+pub use event::{CheckPurpose, CheckResult, Event, Record, StartMode, WaitingAt};
 pub use git::{GitWorkspace, RefReview, check_identity, exclude_run_directory, product_repo};
 pub use input::{
     REVIEW_BODY_CHARS, REVIEW_THREADS, answers_input, choice_input, render_causes, review_input,

@@ -33,6 +33,7 @@ ORF is a module of its own. Its crates use no factory code, it has its own comma
 | `orf view <log> [--diff <file>]` | Folds the log: dedupe by `eid`, order by `at`, **defer** events whose target doesn't exist yet. Prints the view; with `--diff` also checks anchors. A log without a `diff` event is incomplete: no view, exit 3 |
 | `orf check <log> no-open-blocking` | Exit 0 when no thread root is `blocking` and `open` |
 | `orf check <log> tag-below <id> <value>` | Exit 0 when the tag has at least one value and every value, on the diff and on open roots, is below `value` |
+| `orf check <log> has-tag <id>` | Exit 0 when the tag has at least one value on the diff or on an open root |
 | `orf github <log> --pr <n>` | Posts the view as a GitHub review using ORF's GitHub mapping. Built in M6 |
 
 A `<log>` is a `*.review.jsonl` file or, with `--ref`, a log under a git ref such as `refs/orf/<id>`. There every append is a commit on the ref, moved only if the ref hasn't changed in between, so no lock file is needed and the log's history can't be rewritten quietly. The ref store is built with M3, in this module.
@@ -80,7 +81,7 @@ State lives in `.factory/runs/<run-id>/` in the product repo's main checkout. It
 | `lock` | Process ID and start time of the process driving the run |
 | `../../control/<session>.json` | Per control-room session, how many events of each run it has been shown. Written by the `user-prompt` hook |
 | `worktree/` | The run's git worktree, on the run's branch. Removed when the run is `done` |
-| `result.md` | Written at `done`: stage summaries, checks, answers, review. The pull request's description |
+| `result.md` | Written at `done`: the last stage's summary, the run's ticket and id, stage summaries, checks, answers, review. The pull request's description |
 
 The run's ORF log is not a file here or in the worktree. It lives under the git ref `refs/orf/<run-id>`, so nothing but the ORF tool can change it. `diff.head` follows the branch; `diff.ticket` and `diff.run` are set at start.
 
@@ -88,12 +89,12 @@ The run's ORF log is not a file here or in the worktree. It lives under the git 
 
 | Command | Behaviour |
 |---|---|
-| `run start [<factory>] --idea <text> \| --input <file> [--ticket <key>]` | Creates the run: state, branch, worktree. Without `<factory>`: the one this repo was last synced with. The ORF ref appears with the first `diff` event, at the first `drive`. Refused while another run with the same ticket key is unfinished |
+| `run start [<factory>] --idea <text> \| --input <file> [--ticket <key>]` | Creates the run: state, branch, worktree. The ticket key is kept for tracing and is what an edge's `x-when: { ticket: … }` looks at, so with flock-factory a key means deliver and no key means write tickets. Without `<factory>`: the one this repo was last synced with. The ORF ref appears with the first `diff` event, at the first `drive`. Refused while another run with the same ticket key is unfinished |
 | `run drive [<run>]` | The loop, as a foreground process in its own terminal. Runs until the run is `done` or `failed`; at a gate it waits for the answer. Prints every event |
 | `run resume [<run>]` | `drive` for a run whose driver is gone: stops what is left of its workers (each worker's `pid` file names its process group), puts the worktree back at the last commit and starts the current stages again |
 | `run questions [<run>] [--json]` | Lists what waits for you: open gates with their prompt and evidence, and workers' questions, each with an id |
 | `run answer <id> <answer> [notes]` | Answers a gate or a question; the waiting driver continues. Only accepted from a human (see 4) |
-| `run close <thread> <resolved\|wontfix> <reason>` | A person closes a review thread, for a finding that is wrong or settled. Refused like `run answer`; recorded as a human with its source |
+| `run close <thread> <resolved\|wontfix> <reason>` | A person closes a review thread, for a finding that is wrong or settled. Refused like `run answer`; recorded as a human with its source. The driver sees it when a worker next ends, so the event can come some seconds later. A close is either recorded before the run's result is written or refused: the two take the same lock on the run folder |
 | `run status [<run>]` | State, history, failed checks and open review threads. Says so when the run's driver is gone |
 
 `run start` must be called in the product repo. The run id is the UTC start time (`20261218-153000`), the branch `factory/<run-id>`, cut from the current `HEAD`. `.factory/` is added to `.git/info/exclude`, so no tracked file changes. The runtime's commits use your git identity and settings, as they land on your branch.
@@ -108,7 +109,7 @@ There is no daemon. `drive` writes its process ID to `lock`, keeps it while it w
 
 Every worker ends with one JSON result, so the runtime reads it without a model: `{ "status": "done", "summary": "…" }`. Only a stage with `x-questions` is also offered `{ "status": "questions", "questions": ["…"] }`, in its schema and in its input; offered everywhere, workers used it everywhere and failed for it. Asked to choose an edge, the foreman answers `{ "choice": "<stage>" }`. A stage's `outputs` in the factory stays prose for the worker's prompt.
 
-The runtime writes each worker's input: the stage prompt, the run's input, the summaries of the stages that led here, how to see the change (`git diff <base>..HEAD`), the review so far (the diff's tags and every open thread, with ids, tags and their reasons), and what sent the run back (failed check output, a gate's notes, your answers, and after a failed worker its reason, its last message and the tool calls that were denied). Every input also lists the checks that ran and what a person said so far (every answer with its notes, not only to the stage that runs again); a stage started alongside others is told they share the worktree. It ends with how to end, and, for a worker that has a shell, with the rules of a shell where nobody can be asked: one plain command per call, since a chain or a wrapper (`timeout`, a subshell) is denied when any part isn't allowed, and a denied command says nothing about the next one. A worker without a shell is not told to run `git diff`. Workers can't read the review log themselves.
+The runtime writes each worker's input: the stage prompt, the run's input, the summaries of the stages that led here, how to see the change (`git diff <base>..HEAD`), the review so far (the diff's tags and every open thread, with ids, tags and their reasons), and what sent the run back (failed check output, a gate's notes, your answers, and after a failed worker its reason, its last message and the tool calls that were denied). Every input also says which checks the runtime runs after this stage ends, so a worker neither runs nor doubts them, lists the checks that ran (run by the runtime: they are the record) and what a person said so far (every answer with its notes, not only to the stage that runs again); a stage started alongside others is told they share the worktree. It ends with how to end, and, for a worker that has a shell, with the rules of a shell where nobody can be asked: one plain command per call, since a chain or a wrapper (`timeout`, a subshell) is denied when any part isn't allowed, and a denied command says nothing about the next one; you are in the worktree, so relative paths and no `git -C`, which is always denied; the two `factory` commands a worker has, and that there is no other. A worker without a shell is not told to run `git diff`. Workers can't read the review log themselves.
 
 ### Stepping rules
 
@@ -122,7 +123,7 @@ The runtime writes each worker's input: the stage prompt, the run's input, the s
 8. A stage's gates are asked after its checks pass and hold that stage (status `waiting`; parallel stages go on) until `run answer`, which accepts only the gate's `x-answers`. The edge whose `x-when` names the answer is followed; no model is asked. Notes given with the answer go as input to the next stage.
 9. A stage with `x-review: true` must leave a review: when its worker ends, the log must hold a `review` event that worker appended during this start, and a `REJECT` needs an open blocking thread by that worker. If not, the worker has failed (rule 3). `factory review append` sets a review's `head` to the diff's.
 10. A stage with `x-questions: true` (refinement, with skills such as grill-with-docs) may end with `questions` in its structured output instead of its outputs; in any other stage that is a failure. The run pauses on a **question gate**. After `run answer` the runtime resumes the same worker session with the answers as input; that is not a new round.
-11. A run is `done` when an edge has reached `end` and no stage is running, waiting or about to start. A run ends at a pull request: at `end` the runtime pushes the branch and the ORF ref and opens it. Without `gh`, or when it fails, the branch is still pushed and the event says to open the pull request by hand. The factory never merges. You do, in GitHub or in Claude Desktop. A run's result is in `result.md` in its state folder, written when it is `done` or `failed`: the last stage's summary first, then the other stages, checks, questions and answers with their notes, review. For a done run it is also the pull request's description; a run that changed nothing, such as one that only wrote tickets, pushes nothing and its empty branch is removed. The worktree of a done run is removed; the branch holds the work.
+11. A run is `done` when an edge has reached `end` and no stage is running, waiting or about to start. A run ends at a pull request: at `end` the runtime pushes the branch and the ORF ref and opens it. Without `gh`, or when it fails, the branch is still pushed and the event says to open the pull request by hand. The factory never merges. You do, in GitHub or in Claude Desktop. A run's result is in `result.md` in its state folder, written when it is `done` or `failed`: the last stage's summary first, then the ticket key and run id, the other stages, checks, questions and answers with their notes, review. Headings inside a summary are moved down so they sit under the section they are in. For a done run it is also the pull request's description; a run that changed nothing, such as one that only wrote tickets, pushes nothing and its empty branch is removed. The worktree of a done run is removed; the branch holds the work.
 12. Every step appends to `events.jsonl`; nothing is overwritten.
 
 **Done when:** the flock-factory blueprint runs as a state-machine test with fake workers: happy path, failing check to `onFail`, failing worker, interrupted worker resumed, low and high risk routing, parallel build and acceptance tests in one worktree with join, round limit to escalation, gate revise loop, question gate with the same session resumed, second driver refused, stale lock taken over by `resume`.
@@ -162,8 +163,8 @@ Fixed before the run, by `factory sync <factory> <product-repo>`:
 | `hooks` with `format: claude-code`, factory-wide and per worker | `.factory/workers/<name>/settings.json`: hooks, `permissions.allow` and `permissions.deny`. A deny from any source stays |
 | `workers/<name>/worker.md` | `.factory/workers/<name>/prompt.md` and the model |
 | `mcpServers` of the factory and the worker | `.factory/workers/<name>/mcp.json` |
-| `skills/`, `workers/<name>/skills/`, `x-skill-sources` | `.claude/skills/<name>/` (sources fetched at their commit into a cache). Every worker can load every skill; a worker's prompt lists its own |
-| Control room | `.claude/commands/` (`/factory`, `/gate`) and two hooks in `.claude/settings.json`: `UserPromptSubmit` → `factory hook user-prompt`, `PreToolUse` → `factory hook pre-tool` |
+| `skills/`, `workers/<name>/skills/`, `x-skill-sources` | `.claude/skills/<name>/` (sources fetched at their commit into a cache). Every worker can load every skill; a worker's prompt lists its own and the shared ones |
+| Control room | `.claude/commands/` (`/factory`, `/gate`) and, in `.claude/settings.json`, two hooks (`UserPromptSubmit` → `factory hook user-prompt`, `PreToolUse` → `factory hook pre-tool`) and a `permissions.deny` rule for every path the factory denies to all workers, so the control room can't change it either |
 
 `sync` records the factory version, skill commits and file hashes in `.factory/sync.lock`. `drive` refuses a repo that was never synced or whose lock is for another factory version, and no worker starts whose files don't match the lock.
 
@@ -174,7 +175,7 @@ Fixed before the run, by `factory sync <factory> <product-repo>`:
 - **ORF.** `factory review append <event>` is a worker's only way to the review log; the launcher puts the folder of the running `factory` first on the worker's `PATH`, so it is the same program that drives the run. The event is a file, `-` for standard input, or the JSON itself. A review worker may write no file and Claude Code denies a here-document, so it passes the JSON itself, in single quotes. It walks up its parent processes to one the runtime started (the worker's `pid` file, written right after the start; the command looks again for up to 300 ms, since a quick worker can be there first), takes the run, the worker name and its `x-version` from there, sets `actor` (type `agent`), and hands the event to the ORF module. There is no token, so there is nothing to read or pass on; outside a worker's process tree the command refuses. A worker can't close a thread as someone else, and the ORF module needs to know nothing about runs.
 - **Deleting.** `factory work rm <path>…` deletes files in the run's worktree that the calling worker's write rules cover; every worker with a shell is allowed it. No worker is allowed `rm`: a probe test or scratch file nobody could delete was committed and then blocked the run.
 - **Answers.** `run answer`, `run close`, `drive` and `resume` refuse to run inside a worker's process tree or from a Claude Code tool call (`CLAUDECODE` is set there), whatever the deny rules say.
-- **Synced files are committed.** `.claude/skills/`, `.claude/commands/` and the two hooks in `.claude/settings.json` are written in the product repo and you commit them, so every run's worktree has them. `sync` only touches its own entries. `run start` refuses when they don't match `sync.lock`.
+- **Synced files are committed.** `.claude/skills/`, `.claude/commands/` and the hooks and deny rules in `.claude/settings.json` are written in the product repo and you commit them, so every run's worktree has them. `sync` only touches its own entries. `run start` refuses when they don't match `sync.lock`.
 - **`Stop` hooks.** One that exits 2 keeps a worker going until `--max-turns`. A hook should let the worker stop when its input says `stop_hook_active`.
 
 ### The control room
@@ -193,17 +194,22 @@ Claude Code gives a hook nothing a model couldn't set itself (`CLAUDECODE` is se
 
 ## 5. Validate, doctor and init
 
-`factory validate` gains the rules M2 left out (see 2), each with a failing fixture.
+`factory validate` gains the rules M2 left out (see 2), each with a failing fixture: `blueprint.worker` names the one worker with the foreman's role; an `x-parallel` stage has several edges; `end` can be reached from `start`, and every stage from `start` or from a stage an automation or a benchmark suite enters; an edge to less checking has `x-when`, counted as the profile says; every runner, worker and stage that `factory.yaml`, an automation or a suite names exists, every task a suite lists exists, and benchmark tasks and skills pass their schemas.
 
-`factory doctor <repo>` checks the repository requirements and prints pass/fail per item, exit 1 on any fail:
+`factory doctor [<repo>] [--factory <dir>] [--offline] [--no-run]` checks what a product repo needs before its first run and prints pass or fail per item, with what to do about a fail; exit 1 on any fail. The factory is the one the repo was synced with unless given. Nothing in it knows Kotlin: what to look for comes from the factory.
 
-- one check command exists and passes; acceptance-test source set exists;
-- protected paths denied in `.claude/settings.json` and owned in `CODEOWNERS`;
-- branch protection on `main`: required checks, dismissed approvals on new commits (via `gh api`);
-- `docs/adr/`, `GLOSSARY.md`, product brief, `AGENTS.md` present;
-- lock files present; no secrets (gitleaks).
+- synced, and the synced files match the lock; Claude Code is a version the tools accept; `factory` is on `PATH`;
+- every `run` check of the factory names a program that exists, and passes (`--no-run` skips running them);
+- every folder or file a worker's write rule names exists (for flock-factory: `src`, `src/test`, `src/acceptanceTest`, `build.gradle.kts`, `settings.gradle.kts`, `gradle/libs.versions.toml`);
+- every path the factory denies to all workers is also denied in the repo's `.claude/settings.json` (`sync` writes those rules) and has an owner in `CODEOWNERS`;
+- the default branch is protected, by classic branch protection or by rulesets: required checks, approvals dismissed on new commits (`gh api`; `--offline` skips it and says so);
+- `docs/adr/`, `GLOSSARY.md`, a product brief (`docs/product-brief.md`) and `AGENTS.md` are present;
+- a lock file next to every dependency manifest it knows (Gradle, npm, Cargo, Go, Python);
+- no secrets in the history (`gitleaks git`; a fail lists each finding as file, line and rule, never the secret; not installed is a fail that says how to get it).
 
-`factory init <repo>` writes the missing files from templates, once. It never overwrites. The Flock Kotlin stack (detekt rules, Byterails, Wirespec, KMapper) is **not** part of init: that's `flock-kotlin-conventions`.
+`factory init [<repo>]` writes the files doctor misses from templates: `docs/adr/README.md`, `GLOSSARY.md`, `docs/product-brief.md`, `AGENTS.md`, `CODEOWNERS`. It never overwrites and says what it wrote and what it left. The Flock Kotlin stack (detekt rules, Byterails, Wirespec, KMapper) is **not** part of init: that's `flock-kotlin-conventions`.
+
+**Done when:** every validate rule has a failing fixture and the flock-factory tree still loads clean; doctor fails on an empty repo with every item named, and passes on a sample repo after `init`, `sync` and the changes its hints ask for.
 
 ## 6. Viewer (in the ORF module)
 
@@ -268,3 +274,5 @@ Still to confirm, in the interactive app: how a `/gate` blocked by the hook look
 Found by rehearsing flock-factory 3.0.1 on a sample Kotlin project with headless workers (two runs, 0.11 USD), and changed since: the result offered `questions` to every stage; a deny on `git branch` took a read-only command with it, after which the worker gave up on its shell; chains and `timeout` wrappers around `./gradlew` were denied; a reviewer left its blocking finding only in its last message and `no-open-blocking` passed (now `x-review`); the input named no diff base; the escalation showed no cause; a ticket run left its result only in the events.
 
 A second rehearsal on 4.0.0 (four runs, 0.40 USD) confirmed those and found: a reviewer's blocking thread could never close, because QA's check counted it before the reviewer's next turn (now `no-own-open-blocking`); no worker could delete a file; `resume` forgot the limits; a worker without a shell was told to use one; an escalation note reached only one stage; a person had no command to close a wrong finding.
+
+A third on 5.0.0 (12 runs, 0.86 USD; all 10 delivery runs `done`, none escalated) found: `git -C` is always denied and cost workers a round; the foreman sent an approved ticket to the ticket stage twice (now `x-when: { ticket }`); a risk worker that wrote no tag passed (now `hasTag`); the foreman wrote "not verified" into the pull request because it summarises before the check runs; shared skills were listed in no prompt, so the builder didn't know how to reply to a thread; a `run close` made just before the run ended could have been lost (the rehearsed one was recorded, 21 s later, when the running worker ended). The reviewer on the cheap model never blocked anything, so a reviewer's blocking finding closing in a later round is still unseen.

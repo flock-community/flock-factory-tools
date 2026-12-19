@@ -244,7 +244,7 @@ fn a_local_skill_needs_a_skill_md_and_a_unique_name() {
     write(
         &dir,
         "workers/builder/skills/write-orf/SKILL.md",
-        "---\nname: write-orf\ndescription: again\n---\n",
+        "---\nname: write-orf\ndescription: again\nmetadata:\n  version: \"1.0.0\"\n---\n",
     );
     assert_eq!(
         refused(&dir),

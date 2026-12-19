@@ -224,6 +224,8 @@ pub enum When {
         /// One of that gate's `x-answers`.
         answer: String,
     },
+    /// `{ ticket: true|false }`: the run was started with, or without, a ticket key.
+    Ticket(bool),
 }
 
 /// Where an edge goes.
@@ -264,5 +266,10 @@ pub enum Check {
         id: String,
         /// Strict upper bound, 0 to 1.
         value: f64,
+    },
+    /// `{ orf: { hasTag: <tag> } }`: the tag has at least one value.
+    HasTag {
+        /// The exact tag id.
+        id: String,
     },
 }

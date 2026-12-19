@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/flock-community/open-factory-profile/main/schema/benchmark-task.schema.json",
+  "title": "benchmarks/<suite>/tasks/<task>.yaml — OFS v0.2.0 with Open Factory Profile 0.1",
+  "allOf": [
+    {
+      "$ref": "https://raw.githubusercontent.com/warpdotdev/open-factory-spec/b1eb020dfc8de1c475c6bfdc8d2a9b6274370785/schemas/benchmark-task.schema.json"
+    },
+    {
+      "propertyNames": {
+        "not": {
+          "pattern": "^x-(?!(check|hidden-tests|warp)$)"
+        }
+      },
+      "properties": {
+        "x-check": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-check"
+        },
+        "x-hidden-tests": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-hidden-tests"
+        }
+      }
+    }
+  ]
+}

@@ -1,9 +1,9 @@
-//! Gate checks over a view: `no_open_blocking` and `tag_below` (PROFILE §2).
+//! Gate checks over a view: `no_open_blocking`, `tag_below` and `has_tag` (PROFILE §2).
 
 use std::fs;
 use std::path::Path;
 
-use orf::{Failure, no_open_blocking, tag_below};
+use orf::{Failure, has_tag, no_open_blocking, tag_below};
 use serde_json::{Value, json};
 
 fn example_view(name: &str) -> Value {
@@ -238,4 +238,41 @@ fn failure_says_where_by_whom_and_what() {
         no_value("risk").to_string(),
         "risk has no value on the diff or on an open thread"
     );
+}
+
+#[test]
+fn has_tag_needs_one_value_where_tag_below_reads_them() {
+    // Values only where they don't count, as in `tag_below_needs_a_value_where_values_count`.
+    let none = view(
+        json!([
+            comment(
+                "novalue",
+                json!({ "tags": [ { "id": "risk", "by": "a@1" } ] })
+            ),
+            comment(
+                "resolved",
+                json!({ "status": "resolved", "tags": [risk("a@1", 0.1)] })
+            ),
+            comment(
+                "reply",
+                json!({ "reply_to": "novalue", "tags": [risk("a@1", 0.1)] })
+            ),
+            comment(
+                "other-id",
+                json!({ "tags": [ { "id": "risk/x", "by": "a@1", "value": 0.1 } ] })
+            )
+        ]),
+        json!([ { "id": "risk", "by": "d@1" } ]),
+    );
+    assert!(!has_tag(&none, "risk"));
+    assert!(!has_tag(&example_view("minimal"), "attention"));
+
+    // Any value counts, however high, on the diff or on an open root.
+    assert!(has_tag(&view(json!([]), json!([risk("d@1", 1.0)])), "risk"));
+    let on_root = view(
+        json!([comment("c1", json!({ "tags": [risk("a@1", 0.9)] }))]),
+        json!([]),
+    );
+    assert!(has_tag(&on_root, "risk"));
+    assert!(has_tag(&example_view("full"), "attention"));
 }

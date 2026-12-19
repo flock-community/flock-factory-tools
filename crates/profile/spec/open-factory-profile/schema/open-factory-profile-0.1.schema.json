@@ -134,6 +134,19 @@
                       }
                     }
                   }
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "hasTag"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "hasTag": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
                 }
               ]
             }
@@ -184,6 +197,19 @@
         }
       }
     },
+    "ticket-condition": {
+      "description": "An edge's condition on how the run was started: with a ticket key (true) or without one (false).",
+      "type": "object",
+      "required": [
+        "ticket"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "ticket": {
+          "type": "boolean"
+        }
+      }
+    },
     "x-when": {
       "appliesTo": [
         "entry of a conditional 'to' list"
@@ -194,6 +220,9 @@
         },
         {
           "$ref": "#/$defs/gate-answer"
+        },
+        {
+          "$ref": "#/$defs/ticket-condition"
         }
       ]
     },

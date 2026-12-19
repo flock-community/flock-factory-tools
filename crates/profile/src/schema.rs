@@ -1,5 +1,4 @@
-//! The profile's `factory` and `worker` schemas and the OFS schemas they refer to, embedded and
-//! resolved offline.
+//! The profile's schemas and the OFS schemas they refer to, embedded and resolved offline.
 
 use std::sync::OnceLock;
 
@@ -15,7 +14,7 @@ const OFS_BASE: &str = "https://raw.githubusercontent.com/warpdotdev/open-factor
 const PROFILE_BASE: &str =
     "https://raw.githubusercontent.com/flock-community/open-factory-profile/main/schema/";
 
-const OFS: [(&str, &str); 3] = [
+const OFS: [(&str, &str); 4] = [
     (
         "factory.schema.json",
         include_str!("../spec/open-factory-spec/schemas/factory.schema.json"),
@@ -28,6 +27,10 @@ const OFS: [(&str, &str); 3] = [
         "common.schema.json",
         include_str!("../spec/open-factory-spec/schemas/common.schema.json"),
     ),
+    (
+        "benchmark-task.schema.json",
+        include_str!("../spec/open-factory-spec/schemas/benchmark-task.schema.json"),
+    ),
 ];
 
 const PROFILE_KEYS: &str =
@@ -35,6 +38,9 @@ const PROFILE_KEYS: &str =
 const PROFILE_FACTORY: &str =
     include_str!("../spec/open-factory-profile/schema/factory.schema.json");
 const PROFILE_WORKER: &str = include_str!("../spec/open-factory-profile/schema/worker.schema.json");
+const PROFILE_TASK: &str =
+    include_str!("../spec/open-factory-profile/schema/benchmark-task.schema.json");
+const PROFILE_SKILL: &str = include_str!("../spec/open-factory-profile/schema/skill.schema.json");
 
 /// One schema failure: where in the instance, and what failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +80,8 @@ fn registry() -> &'static Registry<'static> {
             ("open-factory-profile-0.1.schema.json", PROFILE_KEYS),
             ("factory.schema.json", PROFILE_FACTORY),
             ("worker.schema.json", PROFILE_WORKER),
+            ("benchmark-task.schema.json", PROFILE_TASK),
+            ("skill.schema.json", PROFILE_SKILL),
         ] {
             resources.push((format!("{PROFILE_BASE}{name}"), json(text)));
         }
@@ -100,6 +108,8 @@ pub(crate) fn compile(schema: &Value) -> Result<Validator, String> {
 struct Validators {
     factory: Validator,
     worker: Validator,
+    task: Validator,
+    skill: Validator,
 }
 
 fn validators() -> &'static Validators {
@@ -107,6 +117,8 @@ fn validators() -> &'static Validators {
     CELL.get_or_init(|| Validators {
         factory: compile(&json(PROFILE_FACTORY)).expect("factory schema compiles"),
         worker: compile(&json(PROFILE_WORKER)).expect("worker schema compiles"),
+        task: compile(&json(PROFILE_TASK)).expect("benchmark task schema compiles"),
+        skill: compile(&json(PROFILE_SKILL)).expect("skill schema compiles"),
     })
 }
 
@@ -118,6 +130,16 @@ pub(crate) fn validate_factory(document: &Value) -> Vec<SchemaError> {
 /// Validate a worker's frontmatter against the profile's worker schema.
 pub(crate) fn validate_worker(frontmatter: &Value) -> Vec<SchemaError> {
     run(&validators().worker, frontmatter)
+}
+
+/// Validate a benchmark task file against the profile's benchmark-task schema.
+pub(crate) fn validate_task(task: &Value) -> Vec<SchemaError> {
+    run(&validators().task, task)
+}
+
+/// Validate a `SKILL.md` frontmatter against the profile's skill schema.
+pub(crate) fn validate_skill(frontmatter: &Value) -> Vec<SchemaError> {
+    run(&validators().skill, frontmatter)
 }
 
 fn run(validator: &Validator, instance: &Value) -> Vec<SchemaError> {

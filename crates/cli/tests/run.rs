@@ -1559,7 +1559,7 @@ fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() 
     );
     let body = gh[0]["body"].as_str().unwrap();
     assert!(
-        body.starts_with("merge done\n\nTicket: PRICE-7\n"),
+        body.starts_with("merge done\n\n## Run\n\nTicket: PRICE-7\n"),
         "{body}"
     );
     for part in [
@@ -1652,7 +1652,7 @@ fn a_run_that_only_wrote_tickets_pushes_nothing() {
     assert_eq!(published["result"], json!(result));
     let text = fs::read_to_string(&result).unwrap();
     assert!(
-        text.starts_with(&format!("ticket done\n\nRun: {run}\n")),
+        text.starts_with(&format!("ticket done\n\n## Run\n\nRun: {run}\n")),
         "the tickets are in the result, first: {text}"
     );
     // The review of a run that pushed nothing goes with its branch.
@@ -1767,4 +1767,32 @@ fn a_person_closes_a_thread_and_a_waiting_run_keeps_waiting() {
     let over = env.run(&["run", "close", "--run", &run, "c-1", "resolved", "Again."]);
     assert_eq!(over.code, 2, "{}", over.stderr);
     assert!(over.stderr.contains("is over"), "{}", over.stderr);
+}
+
+#[test]
+fn a_resume_at_a_gate_says_what_it_waits_at() {
+    let env = Env::new("resume-at-gate");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [done("tickets written")],
+    }));
+    let run = env.start(&[]);
+    let driver = env.spawn("drive", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    driver.kill();
+    let resumed = env.spawn("resume", &run, &[]);
+    wait_for("the resumed event", || {
+        (!env.of(&run, "resumed").is_empty()).then_some(())
+    });
+    let id = gate["id"].as_str().unwrap();
+    env.answer(id, "approved", None);
+    let resumed = resumed.wait();
+    assert_eq!(resumed.code, 0, "{}\n{}", resumed.stdout, resumed.stderr);
+    assert!(
+        resumed.stdout.contains(&format!(
+            " resumed: nothing to start: waiting at {id} (gate approve of ticket)\n"
+        )),
+        "{}",
+        resumed.stdout
+    );
 }

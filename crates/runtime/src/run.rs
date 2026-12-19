@@ -24,6 +24,8 @@ pub struct NewRun<'a> {
     pub factory_ref: &'a str,
     /// The run's input: the idea, or the content of the input file.
     pub input: &'a str,
+    /// The input file as given, when the input came from one.
+    pub input_file: Option<&'a str>,
     /// The ticket key, for tracing.
     pub ticket: Option<&'a str>,
     /// The run's branch.
@@ -113,6 +115,7 @@ pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store,
             ticket: new.ticket.map(str::to_string),
             branch: new.branch.to_string(),
             input: new.input.to_string(),
+            input_file: new.input_file.map(str::to_string),
         },
     }])?;
     store.write_state(&store.state()?)?;
@@ -155,7 +158,7 @@ pub fn answer(
 }
 
 /// `run close`, after its ORF `status` event was appended: records the close for the driver,
-/// which turns it into a `thread-closed` event at its next look. Refused for a finished run,
+/// which turns it into a `thread-closed` event at its next look, before it publishes. Refused for a finished run,
 /// whose review was published as it was. Returns the close's number.
 pub fn close(
     store: &Store,
@@ -164,6 +167,7 @@ pub fn close(
     reason: &str,
     source: &AnswerSource,
 ) -> Result<String, Error> {
+    let _guard = store.guard()?;
     let state = store.state()?;
     if state.status.finished() {
         return Err(Error::Refused(format!(

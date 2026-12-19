@@ -78,6 +78,13 @@ impl Store {
         &self.dir
     }
 
+    /// Holds off every other holder until dropped. The driver holds it while it appends a step,
+    /// `run close` while it checks the run is not over and records the close: so a close is
+    /// either recorded before the step that ends the run, or refused.
+    pub(crate) fn guard(&self) -> Result<File, Error> {
+        exclusive(&self.dir)
+    }
+
     /// `worktree/`: the run's git worktree.
     pub fn worktree(&self) -> PathBuf {
         self.dir.join("worktree")

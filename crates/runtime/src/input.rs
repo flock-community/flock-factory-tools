@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::event::CheckPurpose;
 use crate::machine::{review_command, target_name};
+use crate::review;
 use crate::seam::Answered;
 use crate::state::{Cause, ItemKind, RunState};
 
@@ -36,6 +37,7 @@ pub fn stage_input(state: &RunState, stage: &Stage, round: u64, causes: &[Cause]
 /// nobody can be asked, so a denied command must not read as "no shell".
 pub fn stage_ending(stage: &Stage, round: u64, launch: u64, shell: bool) -> String {
     let mut text = String::new();
+    section(&mut text, "After you end", &after_end(stage));
     let mut end = String::from(
         "End with the runtime's result: `status: done` and a `summary` of what you did and of \
          anything you could not do.",
@@ -67,10 +69,42 @@ pub fn stage_ending(stage: &Stage, round: u64, launch: u64, shell: bool) -> Stri
              - A denied command says nothing about the next one: try the plain command before \
              you conclude the shell is off.\n\
              - Set no time limits: the runtime has its own.\n\
-             - Delete a file you may write with `factory work rm <path>`; `rm` is denied.",
+             - Delete a file you may write with `factory work rm <path>`; `rm` is denied.\n\
+             - You are in the run's worktree: use paths relative to it, and never `git -C`, \
+             which is denied whatever the path.\n\
+             - Your only `factory` commands are `factory review append` and `factory work rm`. \
+             There is no `--help`, `show` or `list`: the review is in this input.",
         );
     }
     text
+}
+
+/// What the runtime judges once the stage's worker has ended, so the worker neither runs nor
+/// reports on it: a summary written before a check has run can only guess its result.
+fn after_end(stage: &Stage) -> String {
+    let mut runs: Vec<String> = stage
+        .check
+        .iter()
+        .flat_map(|check| &check.checks)
+        .map(|check| format!("- `{}`", review::label(check)))
+        .collect();
+    if stage.review {
+        runs.insert(
+            0,
+            "- that you recorded a review in this start, and that a `REJECT` comes with an open \
+             blocking thread of yours"
+                .to_string(),
+        );
+    }
+    if runs.is_empty() {
+        return "The runtime runs no check when this stage ends.".into();
+    }
+    format!(
+        "When you end, the runtime checks your work:\n\n{}\n\nThe runtime runs these itself \
+         and records the results. Don't run them to report on them, and don't write in your \
+         summary whether they passed: you can't know yet.",
+        runs.join("\n")
+    )
 }
 
 /// The input of a session that goes on after its questions were answered.
@@ -106,7 +140,11 @@ pub fn choice_input(
             factory.blueprint.stage(name).map(|stage| &stage.to)
         }
         None => {
-            let _ = writeln!(text, "The run starts and several edges hold.");
+            let _ = writeln!(
+                text,
+                "The run starts and several edges hold. {}",
+                how_started(state)
+            );
             Some(&factory.blueprint.start)
         }
     };
@@ -132,6 +170,18 @@ pub fn choice_input(
         section(&mut text, "What sent the run here", &render_causes(notes));
     }
     text
+}
+
+/// How the run was started, for a choice among the start's edges.
+fn how_started(state: &RunState) -> String {
+    let from = match &state.input_file {
+        Some(file) => format!("from the file `{file}`"),
+        None => "from an idea".to_string(),
+    };
+    match &state.ticket {
+        Some(ticket) => format!("It was started {from}, with the ticket key `{ticket}`."),
+        None => format!("It was started {from}, without a ticket key."),
+    }
 }
 
 /// What sent the run to a stage, as the worker and the human at an escalation read it.
@@ -264,7 +314,10 @@ fn checks_so_far(state: &RunState) -> String {
     if state.checks.is_empty() {
         return "No check has run yet.".into();
     }
-    let mut text = String::from("The last result of every check that has run in this run:\n\n");
+    let mut text = String::from(
+        "The last result of every check that has run in this run. The runtime ran them, after \
+         the stage they belong to; they are the record, not something to run again:\n\n",
+    );
     for ran in &state.checks {
         let stage = ran.stage.as_deref().unwrap_or("start");
         let edge = match ran.purpose {

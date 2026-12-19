@@ -14,6 +14,7 @@ pub(crate) fn label(check: &Check) -> String {
         Check::NoOpenBlocking => "orf: no-open-blocking".to_string(),
         Check::NoOwnOpenBlocking => "orf: no-own-open-blocking".to_string(),
         Check::TagBelow { id, value } => format!("orf: tag-below {id} {value}"),
+        Check::HasTag { id } => format!("orf: has-tag {id}"),
     }
 }
 
@@ -75,8 +76,28 @@ pub(crate) fn judge(check: &Check, view: &Value, worker: Option<&str>) -> (bool,
                 .collect();
             (failures.is_empty(), lines.join("\n"))
         }
+        Check::HasTag { id } => {
+            if orf::has_tag(view, id) {
+                return (true, String::new());
+            }
+            (
+                false,
+                format!(
+                    "The tag `{id}` has no value on the diff or on an open thread root. Write \
+                     it with a value from 0 to 1 and why, for example on the diff:\n\n    {}",
+                    tag_command(id)
+                ),
+            )
+        }
         Check::Run { .. } => (false, "not a review check".to_string()),
     }
+}
+
+/// The command that tags the diff, in the single quotes a shell call needs.
+fn tag_command(id: &str) -> String {
+    format!(
+        "factory review append '{{\"type\":\"tag\",\"target\":\"diff\",\"tag\":{{\"id\":\"{id}\",\"value\":0.5,\"reason\":\"Why this value.\"}}}}'"
+    )
 }
 
 /// What `worker` left in the log after its first `mark` lines (DESIGN §3 rule 9): the verdicts

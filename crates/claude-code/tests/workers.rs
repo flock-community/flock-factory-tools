@@ -284,14 +284,17 @@ fn the_prompt_lists_the_workers_skills_and_that_it_never_commits() {
          - `domain-modeling`: engineering/domain-modeling, first\n\
          - `grill-with-docs`: engineering/grill-with-docs, first\n\
          - `ticket-with-examples`: Structure of a flock-factory ticket. Use when writing or revising a Jira ticket for the factory.\n\
-         - `to-tickets`: engineering/to-tickets, first\n\n\
+         - `to-tickets`: engineering/to-tickets, first\n\
+         - `write-orf`: How to record review results, risk grades and assumptions as Open Review Format events. Use whenever you comment on, grade or resolve anything in a diff.\n\n\
          Never commit, push or open a pull request: the runtime commits your work after you stop.\n"
     ));
     // How a stage ends is in its input, which knows the stage.
     assert!(!prompt.contains("How you end"));
     assert!(!prompt.contains("status:"));
+    // A worker without skills of its own still lists the shared ones.
     let foreman = read(&repo, ".factory/workers/foreman/prompt.md");
-    assert!(!foreman.contains("## Your skills"));
-    // Shared skills are in .claude/skills/ for everyone and listed in no prompt.
-    assert!(!prompt.contains("write-orf"));
+    assert!(
+        foreman.contains("## Your skills\n\n- `write-orf`: "),
+        "{foreman}"
+    );
 }

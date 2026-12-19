@@ -32,7 +32,7 @@ fn sources_name_the_pinned_commits() {
         source("open-factory-profile"),
         (
             "https://github.com/flock-community/open-factory-profile".into(),
-            "42e1fb8273141494cae07add1bc919738fab2d8a".into()
+            "fc82997387f34b7d1c7a82b853b6dd4163e9cc6e".into()
         )
     );
 }
@@ -59,13 +59,13 @@ fn file_refs(path: &Path) -> Vec<String> {
     out
 }
 
-/// Every OFS file the profile's factory and worker schemas reach, following `$ref`s.
+/// Every OFS file the profile's schemas reach, following `$ref`s.
 #[test]
 fn exactly_the_reachable_ofs_schemas_are_vendored() {
     let (_, commit) = source("open-factory-spec");
     let ofs_prefix =
         format!("https://raw.githubusercontent.com/warpdotdev/open-factory-spec/{commit}/schemas/");
-    let mut pending: Vec<PathBuf> = ["factory", "worker"]
+    let mut pending: Vec<PathBuf> = ["factory", "worker", "benchmark-task", "skill"]
         .iter()
         .map(|n| spec().join(format!("open-factory-profile/schema/{n}.schema.json")))
         .collect();

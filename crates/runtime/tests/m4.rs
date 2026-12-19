@@ -388,7 +388,7 @@ fn every_stage_start_gets_the_review_so_far() {
 
     let prepare = &w.launcher.stage("prepare")[0].input;
     assert!(
-        prepare.contains("## Review so far\n\nNothing in the review yet: no tags on the diff and no open threads.\n\n## How you end\n"),
+        prepare.contains("## Review so far\n\nNothing in the review yet: no tags on the diff and no open threads.\n\n## After you end\n"),
         "{prepare}"
     );
     let qa = &w.launcher.stage("qa-run")[0].input;
@@ -478,7 +478,7 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
     let body = &request.body;
     // The last stage's summary comes first: for this factory, the pull request's description.
     assert!(
-        body.starts_with("merge done\n\nTicket: PRICE-7\nRun: run-1\n"),
+        body.starts_with("merge done\n\n## Run\n\nTicket: PRICE-7\nRun: run-1\n"),
         "{body}"
     );
     assert!(!body.contains("### `merge`"), "{body}");
@@ -528,7 +528,7 @@ fn the_result_has_every_summary_in_full_and_an_empty_branch_is_removed() {
 
     let result = fs::read_to_string(w.store.dir().join("result.md")).unwrap();
     assert!(
-        result.starts_with(&format!("{tickets}\n\nRun: run-1\n")),
+        result.starts_with(&format!("{tickets}\n\n## Run\n\nRun: run-1\n")),
         "{result}"
     );
     assert!(!result.contains("## Stages"), "no other stage: {result}");
@@ -608,7 +608,7 @@ fn a_failed_run_has_its_result_keeps_its_worktree_and_pushes_nothing() {
     // The last stage that ended is `verify-build`; its summary comes first.
     assert!(
         result.starts_with(
-            "verify-build done\n\nRun: run-1\nFailed: stopped by a human at escalation"
+            "verify-build done\n\n## Run\n\nRun: run-1\nFailed: stopped by a human at escalation"
         ),
         "{result}"
     );
@@ -643,6 +643,7 @@ fn a_pull_request_without_answers_has_no_answers_section() {
         ticket: None,
         branch: "factory/run-1".into(),
         input: "An idea.".into(),
+        input_file: None,
     };
     let state = runtime::rebuild([&created]).unwrap();
     let (_, body) = runtime::pull_request(&state, &[], "");

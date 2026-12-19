@@ -385,21 +385,25 @@ impl<'a> Driver<'a> {
                 event,
             })
             .collect();
-        self.store.append(&records)?;
-        for record in &records {
-            self.state.apply(&record.event);
+        {
+            let _guard = self.store.guard()?;
+            self.store.append(&records)?;
+            for record in &records {
+                self.state.apply(&record.event);
+            }
+            self.store.write_state(&self.state)?;
         }
         if let Some(observer) = self.observer.as_mut() {
             records.iter().for_each(observer);
         }
-        self.store.write_state(&self.state)?;
         Ok(records.len())
     }
 
     /// Threads `run close` closed and answers `run answer` wrote since the last look; the
-    /// answers in the order their items opened.
+    /// answers in the order their items opened. A close recorded just before the step that
+    /// ended the run is still taken, until the result is published.
     fn ingest(&mut self) -> Result<(), Error> {
-        if self.state.status.finished() {
+        if self.state.published {
             return Ok(());
         }
         // Before the answers: a stage an answer starts must see the threads closed with it.
@@ -414,6 +418,9 @@ impl<'a> Driver<'a> {
                 reason: file.reason,
                 source: file.source,
             }))?;
+        }
+        if self.state.status.finished() {
+            return Ok(());
         }
         let open: Vec<String> = self.state.open_items().map(|i| i.id.clone()).collect();
         for id in open {

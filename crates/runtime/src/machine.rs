@@ -7,7 +7,7 @@
 
 use profile::{Check, Edges, Factory, Stage, Target, When};
 
-use crate::event::{CheckPurpose, CheckResult, Event, StartMode};
+use crate::event::{CheckPurpose, CheckResult, Event, StartMode, WaitingAt};
 use crate::input::{answers_input, choice_input, render_causes, stage_input};
 use crate::seam::{LaunchResult, Publication, Resume, WorkerProgram};
 use crate::state::{
@@ -637,7 +637,8 @@ fn classify(stage: &Stage, result: &LaunchResult) -> Outcome {
 
 /// DESIGN §3 rule 9: why the worker of an `x-review` stage that ended `done` has failed, if it
 /// has. The reason is read in the stage's next start, a new round (rule 3), so its command
-/// carries that round's review id.
+/// carries that round's review id and says so. One line: the drive log and `run status` show a
+/// reason on one line, and so does the worker's input.
 pub fn review_missing(stage: &Stage, next_round: u64, left: Option<&ReviewLeft>) -> Option<String> {
     let (round, launch) = (next_round, 1);
     let worker = &stage.worker;
@@ -645,19 +646,19 @@ pub fn review_missing(stage: &Stage, next_round: u64, left: Option<&ReviewLeft>)
     match left.verdicts.last().map(String::as_str) {
         None => Some(format!(
             "`{}` has `x-review`, and its worker `{worker}` ended without recording a review: \
-             the review log holds no `review` event from `{worker}` in this start. Before you \
-             end, record your verdict (APPROVE, REJECT or COMMENT) with this one command:\n\n\
-             {}",
+             the review log holds no `review` event from `{worker}` in this start. In round \
+             {round}, before you end, record your verdict (APPROVE, REJECT or COMMENT) with \
+             this one command: `{}`",
             stage.name,
             review_command(worker, round, launch, "APPROVE")
         )),
         Some("REJECT") if left.blocking.is_empty() => Some(format!(
             "`{}` has `x-review`, and its worker `{worker}` recorded `REJECT` with no open \
              blocking thread of its own: a `REJECT` needs at least one open thread with \
-             `blocking: true` by `{worker}`, so the next round finds what must change. Append \
-             one for each thing that must change, then the verdict:\n\n\
-             factory review append '{{\"type\":\"comment\",\"comment\":{{\"id\":\"{}-1\",\"kind\":\"issue\",\"blocking\":true,\"body\":\"What must change, and where.\"}}}}'\n\
-             {}",
+             `blocking: true` by `{worker}`, so the next round finds what must change. In round \
+             {round}, append one thread for each thing that must change, then the verdict: \
+             `factory review append '{{\"type\":\"comment\",\"comment\":{{\"id\":\"{}-1\",\"kind\":\"issue\",\"blocking\":true,\"body\":\"What must change, and where.\"}}}}'`, \
+             then `{}`",
             stage.name,
             review_id(worker, round, launch),
             review_command(worker, round, launch, "REJECT")
@@ -831,10 +832,12 @@ impl Turn<'_> {
             ) if !self.state.status.finished() => {
                 self.answered(id, answer, notes, source)?;
             }
-            (Fact::Closed(closed), _) if !self.state.status.finished() => {
+            // A close `run close` wrote before the run ended may reach the driver only after
+            // the step that ended it; until the result is published it still belongs in it.
+            (Fact::Closed(closed), _) if !self.state.published => {
                 self.emit(Event::ThreadClosed(closed));
             }
-            (Fact::Closed(_), _) => return unexpected("a closed thread, the run being over,"),
+            (Fact::Closed(_), _) => return unexpected("a closed thread, the run being published,"),
             (Fact::Published(publication), Next::Publish) => {
                 self.emit(Event::Published { publication });
             }
@@ -856,7 +859,17 @@ impl Turn<'_> {
                     let lost = state.uncommitted && state.queue.contains(&Some(name.to_string()));
                     lost || matches!(state.stage(name).phase, Phase::Running | Phase::Stopped)
                 });
-                self.emit(Event::Resumed { stages });
+                let waiting = self
+                    .state
+                    .open_items()
+                    .map(|item| WaitingAt {
+                        item: item.id.clone(),
+                        kind: item.kind,
+                        stage: item.stage.clone(),
+                        gate: item.gate.clone(),
+                    })
+                    .collect();
+                self.emit(Event::Resumed { stages, waiting });
             }
             (Fact::Began { .. }, _) => return unexpected("the run's start"),
             (Fact::Launched(_), _) => return unexpected("a launch"),
@@ -1141,6 +1154,7 @@ impl Turn<'_> {
                     let holds = match &edge.x_when {
                         None => true,
                         Some(When::Check(_)) => results.next().is_some_and(|result| result.passed),
+                        Some(When::Ticket(wanted)) => self.state.ticket.is_some() == *wanted,
                         Some(When::Gate { gate, answer }) => {
                             origin.as_deref().is_some_and(|stage| {
                                 self.state

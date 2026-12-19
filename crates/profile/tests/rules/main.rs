@@ -190,6 +190,96 @@ fn case(rule: Rule) -> Case {
             );
             ("factory.yaml", Some(177))
         }
+        Rule::Foreman => {
+            edit(
+                &dir,
+                "workers/foreman/worker.md",
+                "workerRole: foreman",
+                "workerRole: custom",
+            );
+            ("factory.yaml", Some(72))
+        }
+        Rule::ParallelSingleEdge => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "      to: qa-run\n",
+                "      x-parallel: true\n      to: qa-run\n",
+            );
+            ("factory.yaml", Some(129))
+        }
+        Rule::EndUnreachable => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "{ stage: end,    when: \"The gate answered 'approved'.\"",
+                "{ stage: prepare, when: \"The gate answered 'approved'.\"",
+            );
+            edit(
+                &dir,
+                "factory.yaml",
+                "{ stage: end,   when: \"The gate answered 'merge'.\"",
+                "{ stage: build, when: \"The gate answered 'merge'.\"",
+            );
+            ("factory.yaml", Some(73))
+        }
+        Rule::UnreachableStage => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "    merge:\n      worker: foreman\n",
+                "    orphan:\n      worker: foreman\n      prompt: Nothing leads here.\n      to: end\n\n    merge:\n      worker: foreman\n",
+            );
+            ("factory.yaml", Some(166))
+        }
+        Rule::LessCheckingWithoutXWhen => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "          when: \"Otherwise.\"\n",
+                "          when: \"Otherwise.\"\n        - { stage: merge, when: \"A trivial change.\" }\n",
+            );
+            ("factory.yaml", Some(144))
+        }
+        Rule::MissingRunner => {
+            remove(&dir, "runners/linux-docker.yaml");
+            ("factory.yaml", Some(26))
+        }
+        Rule::MissingBenchmarkSuite => {
+            edit(&dir, "factory.yaml", "suite: core", "suite: smoke");
+            ("factory.yaml", Some(68))
+        }
+        Rule::MissingBenchmarkTask => {
+            remove(&dir, "benchmarks/core/tasks/unknown-store.yaml");
+            ("benchmarks/core/suite.yaml", Some(4))
+        }
+        Rule::BenchmarkTaskSchema => {
+            edit(
+                &dir,
+                "benchmarks/core/tasks/unknown-store.yaml",
+                "x-hidden-tests:",
+                "x-hidden-test:",
+            );
+            ("benchmarks/core/tasks/unknown-store.yaml", Some(10))
+        }
+        Rule::SkillSchema => {
+            edit(
+                &dir,
+                "skills/write-orf/SKILL.md",
+                "version: \"1.0.0\"",
+                "version: \"1.0\"",
+            );
+            ("skills/write-orf/SKILL.md", Some(5))
+        }
+        Rule::UnknownStage => {
+            edit(
+                &dir,
+                "automations/define-on-idea/automation.md",
+                "stage: ticket",
+                "stage: tickets",
+            );
+            ("automations/define-on-idea/automation.md", Some(3))
+        }
     };
     let loaded = profile::load(&dir);
     assert!(
@@ -261,4 +351,15 @@ rule_tests! {
     unknown_gate_answer => UnknownGateAnswer,
     gate_answer_without_edge => GateAnswerWithoutEdge,
     edge_without_gate_answer => EdgeWithoutGateAnswer,
+    foreman => Foreman,
+    parallel_single_edge => ParallelSingleEdge,
+    end_unreachable => EndUnreachable,
+    unreachable_stage => UnreachableStage,
+    less_checking_without_x_when => LessCheckingWithoutXWhen,
+    missing_runner => MissingRunner,
+    missing_benchmark_suite => MissingBenchmarkSuite,
+    missing_benchmark_task => MissingBenchmarkTask,
+    benchmark_task_schema => BenchmarkTaskSchema,
+    skill_schema => SkillSchema,
+    unknown_stage => UnknownStage,
 }

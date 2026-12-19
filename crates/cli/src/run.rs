@@ -15,7 +15,7 @@ use runtime::{
     AnswerSource, AnyPath, CheckPurpose, DriveOptions, Driver, Error, Event, GitPublisher,
     GitWorkspace, Item, ItemKind, Launcher, NewRun, Outcome, ProgramLauncher, Progress,
     PsProcesses, RandomIds, Record, RefReview, Seams, ShellCommands, StartMode, Status, Store,
-    SystemClock, WORKER_TIMEOUT, WriteRules,
+    SystemClock, WORKER_TIMEOUT, WaitingAt, WriteRules,
 };
 use time::OffsetDateTime;
 
@@ -352,10 +352,13 @@ fn start(
     }
     let factory = load(factory_dir, 1)?;
     let factory_dir = fs::canonicalize(factory_dir).map_err(|e| Fail::usage(e.to_string()))?;
-    let text = match (idea, input) {
-        (Some(idea), _) => idea,
-        (None, Some(file)) => fs::read_to_string(&file)
-            .map_err(|e| Fail::usage(format!("{}: {e}", file.display())))?,
+    let (text, input_file) = match (idea, input) {
+        (Some(idea), _) => (idea, None),
+        (None, Some(file)) => (
+            fs::read_to_string(&file)
+                .map_err(|e| Fail::usage(format!("{}: {e}", file.display())))?,
+            Some(file.display().to_string()),
+        ),
         (None, None) => return Err(Fail::usage("give --idea or --input")),
     };
     synced_for_start(&repo, &factory)?;
@@ -390,6 +393,7 @@ fn start(
             factory: &factory,
             factory_ref: &factory_dir.to_string_lossy(),
             input: &text,
+            input_file: input_file.as_deref(),
             ticket,
             branch: &branch,
         };
@@ -962,7 +966,7 @@ pub(crate) fn describe(record: &Record) -> String {
             };
             format!("work-rejected {}: {why}", stages.join(", "))
         }
-        Event::Resumed { stages } => format!("resumed {}", stages.join(", ")),
+        Event::Resumed { stages, waiting } => resumed(stages, waiting),
         Event::DriveStarted { resume, options } => {
             let how = if *resume { "resume" } else { "drive" };
             let mut limits = Vec::new();
@@ -1090,6 +1094,29 @@ pub(crate) fn describe(record: &Record) -> String {
     };
     // One line per event, whatever a reason or summary holds.
     format!("{} {}", record.at, detail.replace('\n', " / "))
+}
+
+/// What a resume starts again; one that starts nothing says what the run waits at instead.
+fn resumed(stages: &[String], waiting: &[WaitingAt]) -> String {
+    if !stages.is_empty() {
+        return format!("resumed {}", stages.join(", "));
+    }
+    if waiting.is_empty() {
+        return "resumed: nothing was running".to_string();
+    }
+    let at: Vec<String> = waiting
+        .iter()
+        .map(|w| {
+            let stage = node(&w.stage);
+            let what = match (w.kind, &w.gate) {
+                (ItemKind::Gate, Some(gate)) => format!("gate {gate} of {stage}"),
+                (ItemKind::Question, _) => format!("a question of {stage}"),
+                _ => format!("the escalation of {stage}"),
+            };
+            format!("{} ({what})", w.item)
+        })
+        .collect();
+    format!("resumed: nothing to start: waiting at {}", at.join(", "))
 }
 
 /// Characters of an answer's notes on its `item-answered` line; the events keep them whole.

@@ -11,7 +11,7 @@ pub mod schema;
 pub mod view;
 
 pub use append::{AppendError, Appended, append, check_append};
-pub use check::{Failure, no_open_blocking, tag_below};
+pub use check::{Failure, has_tag, no_open_blocking, tag_below};
 pub use diff::{DiffFile, UnifiedDiff, check_anchors, parse_unified_diff};
 pub use event::{instant, parse_log, same_json};
 pub use fold::{FoldOptions, Folded, State, fold, fold_state, to_pretty};

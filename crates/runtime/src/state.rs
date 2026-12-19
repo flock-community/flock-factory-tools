@@ -55,12 +55,15 @@ pub struct RunState {
     pub id: String,
     /// The factory this run belongs to.
     pub factory: FactoryRef,
-    /// The ticket key, kept for tracing only.
+    /// The ticket key: kept for tracing, and what an edge's `x-when: { ticket }` looks at.
     pub ticket: Option<String>,
     /// The run's branch.
     pub branch: String,
     /// The run's input text.
     pub input: String,
+    /// The file the input was read from; `None` for an idea.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_file: Option<String>,
     /// Where the run is.
     pub status: Status,
     /// Why the run failed.
@@ -638,7 +641,7 @@ impl RunState {
                 self.failure = Some(reason.clone());
             }
         }
-        if let Event::Interrupted { stages, .. } | Event::Resumed { stages } = event {
+        if let Event::Interrupted { stages, .. } | Event::Resumed { stages, .. } = event {
             let phase = match event {
                 Event::Interrupted { .. } => Phase::Stopped,
                 _ => Phase::Restart,
@@ -739,6 +742,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         ticket,
         branch,
         input,
+        input_file,
     } = events.next()?
     else {
         return None;
@@ -749,6 +753,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         ticket: ticket.clone(),
         branch: branch.clone(),
         input: input.clone(),
+        input_file: input_file.clone(),
         status: Status::Created,
         failure: None,
         base: None,

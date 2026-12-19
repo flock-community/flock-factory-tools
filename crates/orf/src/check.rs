@@ -1,4 +1,5 @@
-//! Gate checks over a view: open blocking threads and tag thresholds (Open Factory Profile §2).
+//! Gate checks over a view: open blocking threads, tag thresholds and tag presence (Open
+//! Factory Profile §2).
 
 use std::fmt;
 
@@ -71,6 +72,15 @@ pub fn tag_below(view: &Value, id: &str, value: f64) -> Vec<Failure> {
             value: found,
         })
         .collect()
+}
+
+/// Whether the tag with exactly this `id` has at least one value, on the diff or on an open
+/// thread root: the same values [`tag_below`] reads.
+pub fn has_tag(view: &Value, id: &str) -> bool {
+    !matches!(
+        tag_below(view, id, f64::INFINITY).as_slice(),
+        [Failure::NoValue { .. }]
+    )
 }
 
 fn open_roots(view: &Value) -> impl Iterator<Item = &Value> {

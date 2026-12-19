@@ -169,13 +169,11 @@ pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result
         let settings = worker::settings(factory, worker);
         let launch = worker::launch(worker, &settings);
         let listed: Vec<worker::Listed> = plan
-            .by_worker
-            .get(&worker.name)
+            .listed(&worker.name)
             .into_iter()
-            .flatten()
             .map(|name| worker::Listed {
-                name: name.clone(),
-                description: plan.skills[name].description(),
+                description: plan.skills[&name].description(),
+                name,
             })
             .collect();
         files.insert(format!("{dir}/settings.json"), canonical_json(&settings));

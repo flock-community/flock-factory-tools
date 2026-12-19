@@ -658,6 +658,7 @@ impl World {
                 factory: &factory,
                 factory_ref: "examples/flock-factory",
                 input: INPUT,
+                input_file: None,
                 ticket,
                 branch: "factory/run-1",
             },

@@ -31,6 +31,7 @@ A **check** is evaluated by the runtime, never by a worker. One of:
 | `{ orf: "no-open-blocking" }` | The run's review has no thread root with `blocking: true` and status `open`. No `status` is `open`; no `blocking` is not blocking |
 | `{ orf: "no-own-open-blocking" }` | The same, counting only thread roots whose author is this stage's worker. For a stage that comes before another reviewer's next turn: only a thread's author closes it, so a check that counts everyone's threads there can never pass |
 | `{ orf: { tagBelow: { id: "<tag>", value: <0–1> } } }` | The tag has at least one value, and every value of that tag, on the diff and on open thread roots, is below `value`: strictly less, from every `by`, for exactly that tag id. A tag without a value doesn't count |
+| `{ orf: { hasTag: "<tag>" } }` | The tag has at least one value, on the diff or on an open thread root. For a stage whose job is to grade: without it a worker that wrote nothing passes unnoticed |
 
 The output of a failed `run` check (last 200 lines) and the failing ORF threads are passed as input to the stage that handles the failure.
 
@@ -48,6 +49,8 @@ The output of a failed `run` check (last 200 lines) and the failing ORF threads 
 Every stage is one run of its worker, started by the runtime. That also holds for a stage whose worker is the blueprint's `worker`: OFS would run it inside that worker's session, but under this profile a session never spans stages, so the flow between stages stays with the runtime.
 
 A stage or gate name MUST NOT start with `x-`.
+
+`end` MUST be reachable from `start`. Every stage MUST be reachable, over edges and `onFail`, from `start` or from a stage that an automation or a benchmark suite enters directly. OFS permits a stage nothing leads to; under this profile it is an error, because it is a guard or a step the author believes is there.
 
 ### Review stages
 
@@ -80,9 +83,9 @@ When `x-max-rounds` is exceeded, or a stage ends with no [eligible](#4-edge-key)
 
 ## 4. Edge key
 
-`x-when` on an entry of a conditional `to` list is a [check](#2-checks) or a [gate answer](#gates). The edge is **eligible** only when it passes. The runtime follows a single eligible edge without asking a worker. Among several, the blueprint's worker chooses by their natural-language `when`; the runtime refuses a choice that isn't eligible.
+`x-when` on an entry of a conditional `to` list is a [check](#2-checks), a [gate answer](#gates), or `{ ticket: true }` / `{ ticket: false }`: the run was started with, or without, a ticket key. The last one lets the blueprint's `start` tell an approved ticket from an idea without asking a worker. The edge is **eligible** only when it passes. The runtime follows a single eligible edge without asking a worker. Among several, the blueprint's worker chooses by their natural-language `when`; the runtime refuses a choice that isn't eligible.
 
-An edge that leads to **less** checking than a sibling edge (light review instead of full review, skipping QA) MUST have `x-when`. Edges toward more work don't need one.
+An edge that leads to **less** checking than a sibling edge (light review instead of full review, skipping QA) MUST have `x-when`. Edges toward more work don't need one. Less is counted: the number of stages with `x-check`, `x-review` or a gate on the shortest path from the edge's target to `end`, the target included and `onFail` not followed. Among several shortest paths the one with the fewest such stages counts. An edge with a lower count than a sibling's needs `x-when`. Exempt are the edges of the blueprint's `start`, which choose what the run is for, and those of an `x-parallel` stage, which are all followed.
 
 ## 5. Review results (ORF)
 

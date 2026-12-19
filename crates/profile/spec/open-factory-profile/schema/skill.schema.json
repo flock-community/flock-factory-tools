@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/flock-community/open-factory-profile/main/schema/skill.schema.json",
+  "title": "SKILL.md frontmatter of a local skill — Agent Skills with Open Factory Profile 0.1 versioning",
+  "type": "object",
+  "required": [
+    "name",
+    "description",
+    "metadata"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "metadata": {
+      "$ref": "open-factory-profile-0.1.schema.json#/$defs/skill-metadata"
+    }
+  }
+}

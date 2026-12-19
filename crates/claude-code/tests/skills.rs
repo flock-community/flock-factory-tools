@@ -65,13 +65,13 @@ fn a_local_skill_wins_over_a_downloaded_one() {
     write(
         &sources.factory,
         "skills/tdd/SKILL.md",
-        "---\nname: tdd\ndescription: \"Our own TDD\"\n---\nlocal\n",
+        "---\nname: tdd\ndescription: \"Our own TDD\"\nmetadata:\n  version: \"1.0.0\"\n---\nlocal\n",
     );
     let repo = temp("repo");
     sync(&load(&sources.factory), &repo, &options(sources.repos)).unwrap();
     assert_eq!(
         read(&repo, ".claude/skills/tdd/SKILL.md"),
-        "---\nname: tdd\ndescription: \"Our own TDD\"\n---\nlocal\n"
+        "---\nname: tdd\ndescription: \"Our own TDD\"\nmetadata:\n  version: \"1.0.0\"\n---\nlocal\n"
     );
     assert!(!repo.join(".claude/skills/tdd/reference").exists());
     // The source put it in the builder's prompt; the local version's description is shown.
@@ -221,4 +221,22 @@ fn an_unknown_repo_form_is_refused_by_the_default_locator() {
     ] {
         assert!(claude_code::github(repo).is_err(), "{repo}");
     }
+}
+
+#[test]
+fn every_prompt_lists_the_shared_skills_after_the_workers_own() {
+    let sources = fixture_with_sources();
+    let repo = temp("repo");
+    sync(&load(&sources.factory), &repo, &options(sources.repos)).unwrap();
+    let write_orf = "- `write-orf`: How to record review results, risk grades and assumptions as Open Review Format events.";
+    let builder = read(&repo, ".factory/workers/builder/prompt.md");
+    let own = builder.find("- `tdd`").expect("its own skill");
+    let shared = builder.find(write_orf).expect("the shared skill");
+    assert!(own < shared, "{builder}");
+    // A worker with no skill of its own still has the shared ones.
+    let verifier = read(&repo, ".factory/workers/verifier/prompt.md");
+    assert!(verifier.contains("## Your skills\n\n"), "{verifier}");
+    assert!(verifier.contains(write_orf), "{verifier}");
+    // Listed once, though it is everyone's.
+    assert_eq!(builder.matches("`write-orf`").count(), 1, "{builder}");
 }

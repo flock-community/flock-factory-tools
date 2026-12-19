@@ -175,6 +175,7 @@ impl Sim {
             ticket: None,
             branch: "factory/run-1".into(),
             input: "An idea.".into(),
+            input_file: None,
         };
         Sim {
             state: rebuild([&created]).unwrap(),

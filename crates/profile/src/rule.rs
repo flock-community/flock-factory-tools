@@ -24,7 +24,7 @@ impl Severity {
 // One table defines the enum, `ALL`, `code` and `severity`, so a variant cannot go missing.
 macro_rules! rules {
     ($($(#[doc = $doc:literal])+ $variant:ident => $code:literal, $severity:ident;)+) => {
-        /// Every rule the M2 loader can report.
+        /// Every rule the loader can report.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Rule {
             $(
@@ -58,7 +58,8 @@ rules! {
     /// `unsupported-yaml`: valid YAML a factory does not need: anchors, aliases, tags,
     /// several documents, non-string keys, `.inf`/`.nan`.
     UnsupportedYaml => "unsupported-yaml", Error;
-    /// `invalid-frontmatter`: a `worker.md` without its `---` fences, or not UTF-8.
+    /// `invalid-frontmatter`: a `worker.md`, `automation.md` or `SKILL.md` without its `---`
+    /// fences, or not UTF-8.
     InvalidFrontmatter => "invalid-frontmatter", Error;
     /// `unsupported-schema-version`: `schemaVersion` is missing or not `0.2.0`.
     UnsupportedSchemaVersion => "unsupported-schema-version", Error;
@@ -70,7 +71,8 @@ rules! {
     WorkerSchema => "worker-schema", Error;
     /// `unsupported-feature`: valid OFS this runtime cannot honour, rejected rather than ignored.
     UnsupportedFeature => "unsupported-feature", Error;
-    /// `missing-worker`: a stage or the blueprint names a worker without `workers/<name>/worker.md`.
+    /// `missing-worker`: a stage, the blueprint, an automation, a benchmark suite or
+    /// `x-learning.proposer` names a worker without `workers/<name>/worker.md`.
     MissingWorker => "missing-worker", Error;
     /// `missing-prompt-file`: a stage's prompt file does not exist or cannot be read.
     MissingPromptFile => "missing-prompt-file", Error;
@@ -96,6 +98,31 @@ rules! {
     GateAnswerWithoutEdge => "gate-answer-without-edge", Error;
     /// `edge-without-gate-answer`: in a stage with a gate, a conditional edge follows no answer.
     EdgeWithoutGateAnswer => "edge-without-gate-answer", Error;
+    /// `foreman`: `blueprint.worker` does not name the one worker with `workerRole: foreman`
+    /// (OFS §5.2, §5.3), or a second worker has that role.
+    Foreman => "foreman", Error;
+    /// `parallel-single-edge`: a stage with `x-parallel: true` has fewer than two edges.
+    ParallelSingleEdge => "parallel-single-edge", Error;
+    /// `end-unreachable`: no path over edges and `onFail` leads from `start` to `end`.
+    EndUnreachable => "end-unreachable", Error;
+    /// `unreachable-stage`: no path over edges and `onFail` leads to this stage from `start` or
+    /// from a stage an automation or a benchmark suite enters.
+    UnreachableStage => "unreachable-stage", Error;
+    /// `less-checking-without-x-when`: an edge leads to less checking than a sibling edge, counted
+    /// as Open Factory Profile §4 says, and has no `x-when`.
+    LessCheckingWithoutXWhen => "less-checking-without-x-when", Error;
+    /// `missing-runner`: a runner is named without `runners/<name>.yaml`.
+    MissingRunner => "missing-runner", Error;
+    /// `missing-benchmark-suite`: `x-learning.accept.suite` names no suite's `name`.
+    MissingBenchmarkSuite => "missing-benchmark-suite", Error;
+    /// `missing-benchmark-task`: a suite lists a task without `tasks/<task>.yaml` next to it.
+    MissingBenchmarkTask => "missing-benchmark-task", Error;
+    /// `benchmark-task-schema`: a benchmark task fails the profile's benchmark-task schema.
+    BenchmarkTaskSchema => "benchmark-task-schema", Error;
+    /// `skill-schema`: a `SKILL.md` frontmatter fails the profile's skill schema.
+    SkillSchema => "skill-schema", Error;
+    /// `unknown-stage`: an automation or benchmark suite targets a stage the blueprint lacks.
+    UnknownStage => "unknown-stage", Error;
 }
 
 /// One finding: which rule, where, and a one-sentence explanation.
@@ -176,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn every_m2_rule_is_an_error() {
+    fn every_rule_is_an_error() {
         assert!(Rule::ALL.iter().all(|r| r.severity() == Severity::Error));
     }
 

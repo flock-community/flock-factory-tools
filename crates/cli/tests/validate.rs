@@ -164,3 +164,30 @@ fn an_absolute_path_in_a_rule_exits_1() {
         "`permissions.deny[0]` `Edit(/etc/**)`: a path pattern must be relative to the workspace root: no leading `/`, `//` or `~`, no `..`",
     );
 }
+
+#[test]
+fn the_real_flock_factory_tree_exits_0() {
+    let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../flock-factory");
+    if !tree.join("factory.yaml").exists() {
+        eprintln!("note: ../flock-factory not found, skipping");
+        return;
+    }
+    let out = validate(&[&tree]);
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+    assert!(out.stdout.starts_with("flock-factory "), "{}", out.stdout);
+}
+
+#[test]
+fn a_rule_on_the_files_around_the_blueprint_exits_1() {
+    let dir = scratch("runner");
+    copy_tree(&example(), &dir);
+    fs::remove_file(dir.join("runners/linux-docker.yaml")).unwrap();
+    let out = validate(&[&dir]);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert_eq!(out.stdout, "");
+    assert_eq!(
+        out.stderr,
+        "error[missing-runner] factory.yaml:26 /workerDefaults/runner: \
+         runner `linux-docker` has no runners/linux-docker.yaml\n"
+    );
+}

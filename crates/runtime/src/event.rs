@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::seam::{Denial, Publication};
-use crate::state::{AnswerSource, Cause, ClosedThread, DriveOptions, FactoryRef, Item, Outcome};
+use crate::state::{
+    AnswerSource, Cause, ClosedThread, DriveOptions, FactoryRef, Item, ItemKind, Outcome,
+};
 
 /// One line of `events.jsonl`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -40,13 +42,27 @@ pub enum CheckPurpose {
 /// One evaluated check.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct CheckResult {
-    /// `run: <command>`, `orf: no-open-blocking`, `orf: no-own-open-blocking` or
-    /// `orf: tag-below <id> <value>`.
+    /// `run: <command>`, `orf: no-open-blocking`, `orf: no-own-open-blocking`,
+    /// `orf: tag-below <id> <value>` or `orf: has-tag <id>`.
     pub check: String,
     /// Whether it passed.
     pub passed: bool,
     /// For a failure: the last 200 lines of output, the open blocking threads, or the tags.
     pub detail: String,
+}
+
+/// An open gate, question or escalation, as a resume found it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct WaitingAt {
+    /// The item's id.
+    pub item: String,
+    /// What it is.
+    pub kind: ItemKind,
+    /// Its stage; `None` at the run's start.
+    pub stage: Option<String>,
+    /// The gate's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<String>,
 }
 
 /// What happened. `stage: null` is the run's start (`blueprint.start`).
@@ -65,6 +81,9 @@ pub enum Event {
         branch: String,
         /// The run's input.
         input: String,
+        /// The file the input was read from; `None` for an idea.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_file: Option<String>,
     },
     /// The first drive: the review got its first `diff` event.
     RunStarted {
@@ -149,6 +168,9 @@ pub enum Event {
     Resumed {
         /// The stages whose work was thrown away.
         stages: Vec<String>,
+        /// What waits for a human, so a resume that starts nothing says why.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        waiting: Vec<WaitingAt>,
     },
     /// The quiet point's check failed: these stages fail, and nothing of their work is kept.
     WorkRejected {

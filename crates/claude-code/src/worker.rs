@@ -125,7 +125,8 @@ pub(crate) struct Listed {
     pub description: String,
 }
 
-/// `prompt.md`: the worker's prompt, its own skills, and that it never commits.
+/// `prompt.md`: the worker's prompt, its own skills and the shared ones, and that it never
+/// commits.
 pub(crate) fn prompt(worker: &Worker, skills: &[Listed]) -> String {
     let mut text = worker.prompt.trim().to_string();
     text.push_str("\n\n");

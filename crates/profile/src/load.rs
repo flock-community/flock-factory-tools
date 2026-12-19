@@ -1,6 +1,6 @@
-//! Reading a factory tree and applying the M2 rules.
+//! Reading a factory tree and applying the M2 and M5 rules.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Component, Path};
@@ -28,6 +28,7 @@ pub fn load(dir: &Path) -> Loaded {
     let mut cx = Cx {
         root: dir,
         diagnostics: Vec::new(),
+        worker_docs: BTreeMap::new(),
     };
     let factory = cx.factory();
     rule::sort(&mut cx.diagnostics);
@@ -50,6 +51,8 @@ struct Source<'a> {
 struct Cx<'a> {
     root: &'a Path,
     diagnostics: Vec<Diagnostic>,
+    /// Each loaded worker's frontmatter, kept for the lines of later findings about it.
+    worker_docs: BTreeMap<String, Document>,
 }
 
 impl Cx<'_> {
@@ -104,8 +107,23 @@ impl Cx<'_> {
         };
         let defaults = value.get("workerDefaults").cloned().unwrap_or(Value::Null);
         let (workers, present) = self.workers(valid.then_some((&defaults, &default_hooks)));
+        let entries = if valid {
+            self.files(&source, &workers, &present)
+        } else {
+            BTreeSet::new()
+        };
         let blueprint = if valid {
-            self.blueprint(&source, &present)
+            let before = self.errors();
+            let blueprint = self.blueprint(&source, &present);
+            if let Some(bp) = &blueprint {
+                // Counting paths over a graph with a broken edge or a dropped stage would only
+                // repeat that error as unreachable stages.
+                if self.errors() == before {
+                    self.flow(&source, bp, &entries);
+                }
+                self.foreman(&source, &bp.worker, &workers);
+            }
+            blueprint
         } else {
             None
         };
@@ -343,12 +361,12 @@ impl Cx<'_> {
         (workers, names)
     }
 
-    fn worker(&mut self, name: &str, defaults: Option<(&Value, &Vec<HookDir>)>) -> Option<Worker> {
-        let file = format!("workers/{name}/worker.md");
-        let Ok(text) = fs::read(self.root.join(&file)).map(String::from_utf8) else {
+    /// A Markdown file with frontmatter (OFS §3): the frontmatter, `{}` when empty, and the body.
+    fn markdown(&mut self, file: &str) -> Option<(Document, String)> {
+        let Ok(text) = fs::read(self.root.join(file)).map(String::from_utf8) else {
             self.report(
                 Rule::InvalidFrontmatter,
-                &file,
+                file,
                 None,
                 "",
                 "cannot be read".into(),
@@ -358,7 +376,7 @@ impl Cx<'_> {
         let Ok(text) = text else {
             self.report(
                 Rule::InvalidFrontmatter,
-                &file,
+                file,
                 None,
                 "",
                 "is not UTF-8".into(),
@@ -369,14 +387,41 @@ impl Cx<'_> {
         let front = match yaml::split_frontmatter(&text) {
             Ok(front) => front,
             Err(message) => {
-                self.report(Rule::InvalidFrontmatter, &file, Some(1), "", message);
+                self.report(Rule::InvalidFrontmatter, file, Some(1), "", message);
                 return None;
             }
         };
-        let mut doc = self.yaml(&file, front.yaml, front.first_line)?;
+        let mut doc = self.yaml(file, front.yaml, front.first_line)?;
         if doc.value.is_null() {
             doc.value = Value::Object(Map::new());
         }
+        Some((doc, front.body.to_string()))
+    }
+
+    /// A YAML file of the tree (OFS §3).
+    fn yaml_file(&mut self, file: &str) -> Option<Document> {
+        match fs::read(self.root.join(file)).map(String::from_utf8) {
+            Ok(Ok(text)) => self.yaml(file, &yaml::normalize_newlines(&text), 1),
+            Ok(Err(_)) => {
+                self.report(Rule::InvalidYaml, file, None, "", "is not UTF-8".into());
+                None
+            }
+            Err(e) => {
+                self.report(
+                    Rule::InvalidYaml,
+                    file,
+                    None,
+                    "",
+                    format!("cannot be read: {e}"),
+                );
+                None
+            }
+        }
+    }
+
+    fn worker(&mut self, name: &str, defaults: Option<(&Value, &Vec<HookDir>)>) -> Option<Worker> {
+        let file = format!("workers/{name}/worker.md");
+        let (doc, body) = self.markdown(&file)?;
         let source = Source {
             file: file.clone(),
             doc: &doc,
@@ -404,7 +449,7 @@ impl Cx<'_> {
             .map(|list| self.hook_list(&source, "/hooks", Some(list)));
         let (defaults, default_hooks) = defaults?;
         let inherit = |key: &str| fm.get(key).or_else(|| defaults.get(key)).cloned();
-        Some(Worker {
+        let worker = Worker {
             name: name.to_string(),
             version: str_at(fm, "/x-version"),
             role: fm
@@ -413,12 +458,14 @@ impl Cx<'_> {
                 .unwrap_or("custom")
                 .to_string(),
             frontmatter: fm.clone(),
-            prompt: front.body.to_string(),
+            prompt: body,
             hooks: own_hooks.unwrap_or_else(|| default_hooks.clone()),
             harness: harness(defaults, fm),
             mcp_servers: inherit("mcpServers"),
             secrets: inherit("secrets"),
-        })
+        };
+        self.worker_docs.insert(name.to_string(), doc);
+        Some(worker)
     }
 
     // --- blueprint ---
@@ -726,6 +773,12 @@ impl Cx<'_> {
                     &format!("{at}/x-when"),
                     format!("{owner} has a gate, so this edge must follow one of its answers, not a check"),
                 ),
+                Some(When::Ticket(_)) if !gates.is_empty() => self.at(
+                    Rule::EdgeWithoutGateAnswer,
+                    source,
+                    &format!("{at}/x-when"),
+                    format!("{owner} has a gate, so this edge must follow one of its answers, not the ticket key"),
+                ),
                 None if !gates.is_empty() => self.at(
                     Rule::EdgeWithoutGateAnswer,
                     source,
@@ -780,6 +833,344 @@ impl Cx<'_> {
                 }
             }
         }
+    }
+
+    // --- M5: foreman, flow, files around the blueprint ---
+
+    /// OFS §5.2: exactly one worker has `workerRole: foreman`; §5.3: the root scope's worker is it.
+    /// A worker that failed to load is left out: its own error comes first.
+    fn foreman(&mut self, source: &Source<'_>, named: &str, workers: &BTreeMap<String, Worker>) {
+        let Some(worker) = workers.get(named) else {
+            return;
+        };
+        let foremen: Vec<&str> = workers
+            .values()
+            .filter(|w| w.role == "foreman")
+            .map(|w| w.name.as_str())
+            .collect();
+        if worker.role != "foreman" {
+            let found = match foremen.as_slice() {
+                [] => "no worker has `workerRole: foreman`".to_string(),
+                [one] => {
+                    format!("the foreman is `{one}`, the one worker with `workerRole: foreman`")
+                }
+                many => format!(
+                    "`{}` all have `workerRole: foreman`, and a factory has exactly one",
+                    many.join("`, `")
+                ),
+            };
+            self.at(
+                Rule::Foreman,
+                source,
+                "/blueprint/worker",
+                format!("`blueprint.worker` names `{named}`, but {found}"),
+            );
+            return;
+        }
+        for other in foremen.into_iter().filter(|f| *f != named) {
+            let file = format!("workers/{other}/worker.md");
+            let line = self
+                .worker_docs
+                .get(other)
+                .and_then(|d| d.line("/workerRole"));
+            self.report(
+                Rule::Foreman,
+                &file,
+                line,
+                "/workerRole",
+                format!("a second foreman: a factory has exactly one, and `blueprint.worker` names `{named}`"),
+            );
+        }
+    }
+
+    /// `entries`: the stages an automation or a benchmark suite starts at (PROFILE §3).
+    fn flow(&mut self, source: &Source<'_>, bp: &Blueprint, entries: &BTreeSet<String>) {
+        for stage in bp.stages.iter().filter(|s| s.parallel) {
+            let edges = stage.to.targets().len();
+            if edges < 2 {
+                self.at(
+                    Rule::ParallelSingleEdge,
+                    source,
+                    &format!("/blueprint/stages/{}/x-parallel", escape(&stage.name)),
+                    format!("stage `{}` follows all its edges at once, but has {edges}; give it at least two or drop x-parallel", stage.name),
+                );
+            }
+        }
+
+        let (_, end) = reachable(bp, &BTreeSet::new());
+        let (reached, _) = reachable(bp, entries);
+        if !end {
+            self.at(
+                Rule::EndUnreachable,
+                source,
+                "/blueprint/start",
+                "`end` cannot be reached from `start` over edges and onFail".into(),
+            );
+        }
+        for stage in &bp.stages {
+            if !reached.contains(stage.name.as_str()) {
+                self.at(
+                    Rule::UnreachableStage,
+                    source,
+                    &format!("/blueprint/stages/{}", escape(&stage.name)),
+                    format!(
+                        "stage `{}` cannot be reached over edges and onFail from `start` or from a stage an automation or a benchmark suite enters",
+                        stage.name
+                    ),
+                );
+            }
+        }
+
+        let counts = checking_to_end(bp);
+        let count = |target: &Target| match target {
+            Target::End => Some(0),
+            Target::Stage(name) => counts.get(name.as_str()).copied(),
+        };
+        // A parallel stage follows every edge, so none of them can skip anything.
+        for stage in bp.stages.iter().filter(|s| !s.parallel) {
+            let Edges::When(list) = &stage.to else {
+                continue;
+            };
+            let Some((most, most_target)) = list
+                .iter()
+                .filter_map(|e| count(&e.target).map(|c| (c, &e.target)))
+                .max_by_key(|(c, _)| *c)
+            else {
+                continue;
+            };
+            for (i, edge) in list.iter().enumerate() {
+                let Some(c) = count(&edge.target) else {
+                    continue;
+                };
+                if c < most && edge.x_when.is_none() {
+                    self.at(
+                        Rule::LessCheckingWithoutXWhen,
+                        source,
+                        &format!("/blueprint/stages/{}/to/{i}", escape(&stage.name)),
+                        format!(
+                            "this edge reaches `end` past {c} checked stage(s), the edge to `{}` past {most}; an edge to less checking needs x-when",
+                            target_name(most_target)
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Runners, benchmarks, skills and automations: what `factory.yaml` and these files name
+    /// must exist, and tasks and skills pass their schemas. Returns the stages automations and
+    /// suites enter.
+    fn files(
+        &mut self,
+        source: &Source<'_>,
+        workers: &BTreeMap<String, Worker>,
+        present: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        let mut entered = BTreeSet::new();
+        let value = &source.doc.value;
+        let runners: BTreeSet<String> = entries(&self.root.join("runners"))
+            .into_iter()
+            .filter_map(|f| f.strip_suffix(".yaml").map(str::to_string))
+            .collect();
+        // Without an inline blueprint the stages are unknown, and that is already an error.
+        let stages: Option<BTreeSet<String>> = value
+            .get("blueprint")
+            .filter(|bp| bp.get("extends").is_none())
+            .map(|bp| {
+                bp.get("stages")
+                    .and_then(Value::as_object)
+                    .map(|m| m.keys().cloned().collect())
+                    .unwrap_or_default()
+            });
+
+        for pointer in ["/workerDefaults/runner", "/scorerDefaults/runner"] {
+            self.runner_ref(source, pointer, &runners);
+        }
+        for name in workers.keys() {
+            if let Some(doc) = self.worker_docs.remove(name) {
+                let worker_source = Source {
+                    file: format!("workers/{name}/worker.md"),
+                    doc: &doc,
+                };
+                self.runner_ref(&worker_source, "/runner", &runners);
+                self.worker_docs.insert(name.clone(), doc);
+            }
+        }
+        if let Some(proposer) = value
+            .pointer("/x-learning/proposer")
+            .and_then(Value::as_str)
+            && !present.contains(proposer)
+        {
+            self.at(
+                Rule::MissingWorker,
+                source,
+                "/x-learning/proposer",
+                format!("worker `{proposer}` has no workers/{proposer}/worker.md"),
+            );
+        }
+
+        for name in entries(&self.root.join("automations")) {
+            let file = format!("automations/{name}/automation.md");
+            if !self.root.join(&file).is_file() {
+                continue;
+            }
+            let Some((doc, _)) = self.markdown(&file) else {
+                continue;
+            };
+            let automation = Source { file, doc: &doc };
+            entered.extend(self.targets(&automation, stages.as_ref(), present));
+            self.runner_ref(&automation, "/runner", &runners);
+        }
+
+        let mut suites = BTreeSet::new();
+        let mut unreadable = false;
+        for slug in entries(&self.root.join("benchmarks")) {
+            let file = format!("benchmarks/{slug}/suite.yaml");
+            let doc = if self.root.join(&file).is_file() {
+                let doc = self.yaml_file(&file);
+                unreadable |= doc.is_none();
+                doc
+            } else {
+                None
+            };
+            if let Some(doc) = doc {
+                let suite = Source { file, doc: &doc };
+                if let Some(name) = doc.value.get("name").and_then(Value::as_str) {
+                    suites.insert(name.to_string());
+                }
+                entered.extend(self.targets(&suite, stages.as_ref(), present));
+                for (i, task) in doc
+                    .value
+                    .get("tasks")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    let Some(task) = task.as_str() else { continue };
+                    if !self
+                        .root
+                        .join(format!("benchmarks/{slug}/tasks/{task}.yaml"))
+                        .is_file()
+                    {
+                        self.at(
+                            Rule::MissingBenchmarkTask,
+                            &suite,
+                            &format!("/tasks/{i}"),
+                            format!("task `{task}` has no benchmarks/{slug}/tasks/{task}.yaml"),
+                        );
+                    }
+                }
+            }
+            for task in entries(&self.root.join(format!("benchmarks/{slug}/tasks"))) {
+                if !task.ends_with(".yaml") {
+                    continue;
+                }
+                let file = format!("benchmarks/{slug}/tasks/{task}");
+                let Some(doc) = self.yaml_file(&file) else {
+                    continue;
+                };
+                let task_source = Source { file, doc: &doc };
+                for e in schema::validate_task(&doc.value) {
+                    self.at(
+                        Rule::BenchmarkTaskSchema,
+                        &task_source,
+                        &e.pointer,
+                        e.message,
+                    );
+                }
+            }
+        }
+        if let Some(suite) = value
+            .pointer("/x-learning/accept/suite")
+            .and_then(Value::as_str)
+            && !suites.contains(suite)
+            && !unreadable
+        {
+            self.at(
+                Rule::MissingBenchmarkSuite,
+                source,
+                "/x-learning/accept/suite",
+                format!("no benchmarks/<slug>/suite.yaml has `name: {suite}`"),
+            );
+        }
+
+        let mut skills: Vec<String> = entries(&self.root.join("skills"))
+            .into_iter()
+            .map(|s| format!("skills/{s}/SKILL.md"))
+            .collect();
+        for worker in entries(&self.root.join("workers")) {
+            skills.extend(
+                entries(&self.root.join(format!("workers/{worker}/skills")))
+                    .into_iter()
+                    .map(|s| format!("workers/{worker}/skills/{s}/SKILL.md")),
+            );
+        }
+        for file in skills {
+            if !self.root.join(&file).is_file() {
+                continue;
+            }
+            let Some((doc, _)) = self.markdown(&file) else {
+                continue;
+            };
+            let skill = Source { file, doc: &doc };
+            for e in schema::validate_skill(&doc.value) {
+                self.at(Rule::SkillSchema, &skill, &e.pointer, e.message);
+            }
+        }
+        entered
+    }
+
+    fn runner_ref(&mut self, source: &Source<'_>, pointer: &str, runners: &BTreeSet<String>) {
+        if let Some(runner) = source.doc.value.pointer(pointer).and_then(Value::as_str)
+            && !runners.contains(runner)
+        {
+            self.at(
+                Rule::MissingRunner,
+                source,
+                pointer,
+                format!("runner `{runner}` has no runners/{runner}.yaml"),
+            );
+        }
+    }
+
+    /// The `stage` or `worker` an automation or a benchmark suite targets (OFS §5.4, §5.8).
+    /// Returns the stage it names.
+    fn targets(
+        &mut self,
+        source: &Source<'_>,
+        stages: Option<&BTreeSet<String>>,
+        workers: &BTreeSet<String>,
+    ) -> Option<String> {
+        let value = &source.doc.value;
+        if let Some(stage) = value.get("stage").and_then(Value::as_str)
+            && let Some(stages) = stages
+            && !stages.contains(stage)
+        {
+            self.at(
+                Rule::UnknownStage,
+                source,
+                "/stage",
+                format!("the blueprint has no stage `{stage}`"),
+            );
+        }
+        // A shared worker reference cannot be resolved offline; the runtime runs no automation
+        // or suite, so it is not refused here either.
+        if let Some(worker) = value.get("worker").and_then(Value::as_str)
+            && !worker.contains(['/', '@'])
+            && !workers.contains(worker)
+        {
+            self.at(
+                Rule::MissingWorker,
+                source,
+                "/worker",
+                format!("worker `{worker}` has no workers/{worker}/worker.md"),
+            );
+        }
+        value
+            .get("stage")
+            .and_then(Value::as_str)
+            .map(str::to_string)
     }
 }
 
@@ -846,6 +1237,9 @@ fn strings(list: Option<&Value>) -> Vec<String> {
 }
 
 fn when(value: &Value) -> When {
+    if let Some(ticket) = value.get("ticket") {
+        return When::Ticket(ticket.as_bool().unwrap_or_default());
+    }
     match value.get("gate") {
         Some(gate) => When::Gate {
             gate: gate.as_str().unwrap_or_default().to_string(),
@@ -860,6 +1254,11 @@ fn check(value: &Value) -> Check {
         return Check::Run {
             command: command.to_string(),
             timeout: value.get("timeout").and_then(Value::as_u64),
+        };
+    }
+    if let Some(id) = value.pointer("/orf/hasTag") {
+        return Check::HasTag {
+            id: id.as_str().unwrap_or_default().to_string(),
         };
     }
     match value.pointer("/orf/tagBelow") {
@@ -913,4 +1312,93 @@ fn harness(defaults: &Value, worker: &Value) -> Harness {
         }
     }
     base
+}
+
+/// Names in `dir`, sorted; none when it does not exist.
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .collect();
+    names.sort();
+    names
+}
+
+fn target_name(target: &Target) -> &str {
+    match target {
+        Target::End => "end",
+        Target::Stage(name) => name,
+    }
+}
+
+/// The stages a path over edges and `onFail` reaches from `start` and from `entries`, and whether
+/// it reaches `end`.
+fn reachable<'a>(bp: &'a Blueprint, entries: &'a BTreeSet<String>) -> (BTreeSet<&'a str>, bool) {
+    let mut stages = BTreeSet::new();
+    let mut end = false;
+    let mut queue: VecDeque<&str> = entries.iter().map(String::as_str).collect();
+    fn follow<'a>(edges: &'a Edges, queue: &mut VecDeque<&'a str>) -> bool {
+        let mut end = false;
+        for target in edges.targets() {
+            match target {
+                Target::End => end = true,
+                Target::Stage(name) => queue.push_back(name),
+            }
+        }
+        end
+    }
+    follow(&bp.start, &mut queue);
+    while let Some(name) = queue.pop_front() {
+        let Some(stage) = bp.stage(name) else {
+            continue;
+        };
+        if !stages.insert(stage.name.as_str()) {
+            continue;
+        }
+        end |= follow(&stage.to, &mut queue);
+        if let Some(check) = &stage.check {
+            queue.push_back(&check.on_fail);
+        }
+    }
+    (stages, end)
+}
+
+/// Per stage that can reach `end` over edges (not `onFail`): the stages with `x-check`,
+/// `x-review` or a gate on its shortest path there, itself included (PROFILE §4). When several
+/// paths are shortest, the one with the least checking counts.
+fn checking_to_end(bp: &Blueprint) -> BTreeMap<&str, usize> {
+    let checked = |s: &Stage| usize::from(s.check.is_some() || s.review || !s.gates.is_empty());
+    // Walking back from `end` one edge at a time finds every stage at its shortest distance, and
+    // a stage found at that distance only ever follows stages already counted.
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut frontier: Vec<Target> = vec![Target::End];
+    while !frontier.is_empty() {
+        let mut next: BTreeMap<&str, usize> = BTreeMap::new();
+        for stage in &bp.stages {
+            if counts.contains_key(stage.name.as_str()) {
+                continue;
+            }
+            let best = stage
+                .to
+                .targets()
+                .into_iter()
+                .filter(|t| frontier.contains(t))
+                .map(|t| match t {
+                    Target::End => 0,
+                    Target::Stage(name) => counts[name.as_str()],
+                })
+                .min();
+            if let Some(best) = best {
+                next.insert(stage.name.as_str(), best + checked(stage));
+            }
+        }
+        frontier = next
+            .keys()
+            .map(|n| Target::Stage((*n).to_string()))
+            .collect();
+        counts.extend(next);
+    }
+    counts
 }

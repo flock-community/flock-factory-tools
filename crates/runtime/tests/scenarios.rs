@@ -1489,6 +1489,7 @@ fn a_second_run_for_a_ticket_is_refused_while_the_first_is_unfinished() {
             factory: &w.factory,
             factory_ref: "examples/flock-factory",
             input: INPUT,
+            input_file: None,
             ticket,
             branch: "factory/other",
         };

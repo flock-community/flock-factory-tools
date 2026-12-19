@@ -14,7 +14,7 @@ use crate::Options;
 use crate::error::{Error, io};
 use crate::lock::sha256_hex;
 
-/// Where a skill belongs: listed in no prompt, or in one worker's.
+/// Where a skill belongs: listed in every worker's prompt, or in one worker's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Scope {
     Shared,
@@ -56,10 +56,25 @@ impl Source {
     }
 }
 
-/// The skills that will be written, and which names each worker's prompt lists.
+/// The skills that will be written, and which names each worker's prompt lists: its own, then
+/// the shared ones.
 pub(crate) struct Plan {
     pub skills: BTreeMap<String, Skill>,
     pub by_worker: BTreeMap<String, Vec<String>>,
+    pub shared: Vec<String>,
+}
+
+impl Plan {
+    /// The names a worker's prompt lists, its own first, each once.
+    pub fn listed(&self, worker: &str) -> Vec<String> {
+        let mut names: Vec<String> = self.by_worker.get(worker).cloned().unwrap_or_default();
+        for name in &self.shared {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
 }
 
 /// Checks `x-skill-sources`, which the loader passes on unchecked.
@@ -229,6 +244,7 @@ pub(crate) fn plan(
 ) -> Result<Plan, Error> {
     let mut skills = BTreeMap::new();
     let mut by_worker: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut shared = Vec::new();
     for source in sources {
         let tree = fetch(source, options, fetched)?;
         // Profile §6: the source's skill root is `skills/` when present, else the repo root.
@@ -247,11 +263,12 @@ pub(crate) fn plan(
             }
             let skill = read_skill(&dir)
                 .map_err(|p| Error::Source(format!("{}: {include}: {p}", source.label())))?;
-            if let Scope::Worker(worker) = &source.scope {
-                by_worker
+            match &source.scope {
+                Scope::Worker(worker) => by_worker
                     .entry(worker.clone())
                     .or_default()
-                    .push(skill.name.clone());
+                    .push(skill.name.clone()),
+                Scope::Shared => shared.push(skill.name.clone()),
             }
             skills.insert(skill.name.clone(), skill);
         }
@@ -259,19 +276,24 @@ pub(crate) fn plan(
     // A local skill with the same name wins (profile §6); a downloaded skill's place in a worker's
     // prompt stays, because the source put it there.
     for (scope, skill) in local {
-        if let Scope::Worker(worker) = &scope {
-            by_worker
+        match &scope {
+            Scope::Worker(worker) => by_worker
                 .entry(worker.clone())
                 .or_default()
-                .push(skill.name.clone());
+                .push(skill.name.clone()),
+            Scope::Shared => shared.push(skill.name.clone()),
         }
         skills.insert(skill.name.clone(), skill);
     }
-    for names in by_worker.values_mut() {
+    for names in by_worker.values_mut().chain([&mut shared]) {
         names.sort();
         names.dedup();
     }
-    Ok(Plan { skills, by_worker })
+    Ok(Plan {
+        skills,
+        by_worker,
+        shared,
+    })
 }
 
 fn place_name(scope: &Scope) -> String {

@@ -1509,3 +1509,88 @@ fn a_second_gate_needs_its_own_edges() {
         ]
     );
 }
+
+#[test]
+fn has_tag_is_its_own_check() {
+    let dir = fixture("has-tag");
+    edit(
+        &dir,
+        "factory.yaml",
+        "      outputs: A risk tag per hunk and one on the diff, in ORF.\n",
+        "      outputs: A risk tag per hunk and one on the diff, in ORF.\n      x-check:\n        checks: [{ orf: { hasTag: risk } }]\n",
+    );
+    let factory = clean(&dir);
+    let check = factory
+        .blueprint
+        .stage("risk")
+        .unwrap()
+        .check
+        .clone()
+        .unwrap();
+    assert_eq!(check.checks, [Check::HasTag { id: "risk".into() }]);
+    assert_eq!(check.on_fail, "risk");
+}
+
+#[test]
+fn an_empty_has_tag_is_refused() {
+    let dir = fixture("has-tag-empty");
+    edit(
+        &dir,
+        "factory.yaml",
+        "checks: [{ run: \"./gradlew check\", timeout: 1800 }]",
+        "checks: [{ orf: { hasTag: \"\" } }]",
+    );
+    let d = single(&dir);
+    assert_eq!(d.rule, Rule::FactorySchema, "{d}");
+}
+
+const START_EDGES: &str = "      - { stage: ticket,  when: \"The run starts from an idea or a request.\" }\n      - { stage: prepare, when: \"The run starts from an approved ticket.\" }\n";
+
+#[test]
+fn a_ticket_condition_is_a_third_form_of_x_when() {
+    let dir = fixture("ticket-when");
+    edit(
+        &dir,
+        "factory.yaml",
+        START_EDGES,
+        "      - { stage: ticket,  when: \"No ticket key.\", x-when: { ticket: false } }\n      - { stage: prepare, when: \"A ticket key.\",  x-when: { ticket: true } }\n",
+    );
+    let factory = clean(&dir);
+    let Edges::When(start) = &factory.blueprint.start else {
+        panic!("start is a list")
+    };
+    assert_eq!(start[0].x_when, Some(When::Ticket(false)));
+    assert_eq!(start[1].x_when, Some(When::Ticket(true)));
+}
+
+#[test]
+fn a_ticket_condition_must_be_a_boolean() {
+    let dir = fixture("ticket-string");
+    edit(
+        &dir,
+        "factory.yaml",
+        START_EDGES,
+        "      - { stage: ticket,  when: \"No ticket key.\", x-when: { ticket: \"no\" } }\n      - { stage: prepare, when: \"A ticket key.\" }\n",
+    );
+    let d = single(&dir);
+    assert_eq!(d.rule, Rule::FactorySchema, "{d}");
+}
+
+#[test]
+fn a_ticket_condition_after_a_gate_follows_no_answer() {
+    let dir = fixture("ticket-after-gate");
+    edit(
+        &dir,
+        "factory.yaml",
+        "x-when: { gate: merge, answer: merge } }\n",
+        "x-when: { gate: merge, answer: merge } }\n        - { stage: end, when: \"A ticket run.\", x-when: { ticket: true } }\n",
+    );
+    assert_eq!(
+        found(&dir),
+        [(
+            Rule::EdgeWithoutGateAnswer,
+            Some(177),
+            "/blueprint/stages/merge/to/2/x-when".into()
+        )]
+    );
+}
