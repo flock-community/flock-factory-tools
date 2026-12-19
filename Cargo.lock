@@ -282,6 +282,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "doctor"
+version = "0.1.0"
+dependencies = [
+ "claude-code",
+ "profile",
+ "runtime",
+ "serde_json",
+]
+
+[[package]]
 name = "email_address"
 version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -303,6 +313,7 @@ dependencies = [
  "clap",
  "claude-code",
  "ctrlc",
+ "doctor",
  "orf",
  "orf-cli",
  "profile",

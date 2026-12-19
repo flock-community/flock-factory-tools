@@ -1,0 +1,1 @@
+{ "permissions": { "allow": ["Edit(src/**)", "Edit(build.txt)", "Bash(./check.sh:*)"], "deny": ["Edit(src/acceptanceTest/**)"] } }

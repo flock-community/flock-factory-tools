@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use orf_cli::OrfCommand;
 
+mod doctor;
 mod hook;
 mod review;
 mod run;
@@ -48,6 +49,30 @@ enum Command {
         /// The product repository [default: the git repository you are in].
         product_repo: Option<PathBuf>,
     },
+    /// Check what a product repository needs before its first run.
+    ///
+    /// Exit codes: 0 every item ok (skips allowed); 1 an item failed; 2 not a git repository or
+    /// no factory to check against.
+    Doctor {
+        /// The product repository [default: the git repository you are in].
+        repo: Option<PathBuf>,
+        /// The directory holding `factory.yaml` [default: the one the repository was synced with].
+        #[arg(long)]
+        factory: Option<PathBuf>,
+        /// Skip what needs the network: branch protection.
+        #[arg(long)]
+        offline: bool,
+        /// Don't run the factory's `run` checks; still check that their programs exist.
+        #[arg(long)]
+        no_run: bool,
+    },
+    /// Write the files doctor looks for that are missing, from templates; never overwrites.
+    ///
+    /// Exit codes: 0 done; 2 not a git repository or a file can't be written.
+    Init {
+        /// The product repository [default: the git repository you are in].
+        repo: Option<PathBuf>,
+    },
     /// Claude Code hooks of the control room, run by Claude Code with the hook's JSON on stdin.
     Hook {
         #[command(subcommand)]
@@ -77,6 +102,13 @@ fn main() -> ExitCode {
             factory,
             product_repo,
         } => sync::run(&factory, product_repo),
+        Command::Doctor {
+            repo,
+            factory,
+            offline,
+            no_run,
+        } => doctor::doctor(repo, factory, offline, no_run),
+        Command::Init { repo } => doctor::init(repo),
     }
 }
 

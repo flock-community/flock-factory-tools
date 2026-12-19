@@ -1,0 +1,4 @@
+# Who must review a change to a path. GitHub asks them for a review on every pull request that
+# touches it; with branch protection requiring code owner reviews, nobody merges without them.
+# One line per path: a pattern, then one or more @user or @org/team. The last matching line wins.
+# Replace @your-team with real owners and remove the leading `# `.

@@ -1,0 +1,39 @@
+schemaVersion: "0.2.0"
+name: doctor-factory
+description: A small factory for the `factory doctor` and `factory init` tests.
+x-profile: "open-factory-profile@0.1"
+x-version: "1.0.0"
+
+repositories:
+  - { owner: example, name: doctor-factory }
+
+hooks:
+  - format: claude-code
+    path: hooks/claude-code/guard
+    repository: { owner: example, name: doctor-factory }
+
+workerDefaults:
+  harness: { type: claude-code, model: haiku }
+
+blueprint:
+  worker: foreman
+  start:
+    to: build
+  stages:
+    build:
+      worker: builder
+      prompt: Implement the ticket under `src/`.
+      to: acceptance
+    acceptance:
+      worker: qa
+      prompt: Write acceptance tests under `src/acceptanceTest/`.
+      to: verify
+    verify:
+      worker: foreman
+      prompt: Summarise what changed.
+      x-check:
+        checks: [{ run: "./check.sh", timeout: 60 }, { run: "test -f README.md" }]
+        onFail: build
+      to:
+        - { stage: end, when: "The checks still pass.", x-when: { run: "./check.sh" } }
+        - { stage: build, when: "Otherwise." }

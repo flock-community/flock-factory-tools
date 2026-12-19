@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/orf", "crates/orf-cli", "crates/profile", "crates/runtime", "crates/claude-code", "crates/cli"]
+members = ["crates/orf", "crates/orf-cli", "crates/profile", "crates/runtime", "crates/claude-code", "crates/doctor", "crates/cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -23,6 +23,7 @@ orf-cli = { path = "crates/orf-cli" }
 profile = { path = "crates/profile" }
 runtime = { path = "crates/runtime" }
 claude-code = { path = "crates/claude-code" }
+doctor = { path = "crates/doctor" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
