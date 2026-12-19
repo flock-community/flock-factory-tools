@@ -10,8 +10,8 @@ use crate::error::Error;
 use crate::event::{CheckPurpose, Event, Record};
 use crate::machine::check_answer;
 use crate::seam::Clock;
-use crate::state::{AnswerSource, FactoryRef, Item, RunState};
-use crate::store::{AnswerFile, Store, exclusive};
+use crate::state::{AnswerSource, ClosedThread, FactoryRef, Item, RunState};
+use crate::store::{AnswerFile, CloseFile, Store, exclusive};
 
 /// A run to create.
 #[derive(Debug, Clone, Copy)]
@@ -152,6 +152,48 @@ pub fn answer(
         notes: notes.map(str::to_string),
         source: Some(source.clone()),
     })
+}
+
+/// `run close`, after its ORF `status` event was appended: records the close for the driver,
+/// which turns it into a `thread-closed` event at its next look. Refused for a finished run,
+/// whose review was published as it was. Returns the close's number.
+pub fn close(
+    store: &Store,
+    thread: &str,
+    status: &str,
+    reason: &str,
+    source: &AnswerSource,
+) -> Result<String, Error> {
+    let state = store.state()?;
+    if state.status.finished() {
+        return Err(Error::Refused(format!(
+            "run {} is over; its review was published as it was",
+            state.id
+        )));
+    }
+    store.write_close(&CloseFile {
+        thread: thread.to_string(),
+        status: status.to_string(),
+        reason: reason.to_string(),
+        source: source.clone(),
+    })
+}
+
+/// Closes `run close` recorded that no driver has seen yet.
+pub fn pending_closes(store: &Store) -> Result<Vec<ClosedThread>, Error> {
+    let state = store.state()?;
+    Ok(store
+        .closes()?
+        .into_iter()
+        .filter(|(id, _)| !state.closed.iter().any(|closed| &closed.id == id))
+        .map(|(id, file)| ClosedThread {
+            id,
+            thread: file.thread,
+            status: file.status,
+            reason: file.reason,
+            source: file.source,
+        })
+        .collect())
 }
 
 /// `run status`: the state, the history and the failed checks. The open review threads come

@@ -27,7 +27,7 @@ pub use launcher::{
 };
 pub use lock::{SyncLock, read_lock, verify, verify_worker};
 pub use pattern::{WritePolicy, matches};
-pub use worker::RUNTIME_DENY;
+pub use worker::{RUNTIME_DENY, WORK_RM_ALLOW};
 
 use error::io;
 

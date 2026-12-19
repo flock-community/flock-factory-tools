@@ -29,6 +29,15 @@ pub(crate) struct AnswerFile {
     pub source: Option<AnswerSource>,
 }
 
+/// `closed/<n>.json`: a review thread a person closed, written once by `run close`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CloseFile {
+    pub thread: String,
+    pub status: String,
+    pub reason: String,
+    pub source: AnswerSource,
+}
+
 /// `lock`, and a worker's `pid` file.
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub(crate) struct LockFile {
@@ -208,6 +217,60 @@ impl Store {
         Ok(found)
     }
 
+    /// Every `closed/<n>.json`, by number.
+    pub(crate) fn closes(&self) -> Result<Vec<(String, CloseFile)>, Error> {
+        let dir = self.dir.join("closed");
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(io_error(&dir)(error)),
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(io_error(&dir))?.path();
+            let Some(number) = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(".json"))
+                .and_then(|n| n.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            let text = fs::read_to_string(&path).map_err(io_error(&path))?;
+            let file = serde_json::from_str(&text).map_err(|error| Error::Corrupt {
+                path: path.clone(),
+                message: error.to_string(),
+            })?;
+            found.push((number, file));
+        }
+        found.sort_by_key(|(number, _)| *number);
+        Ok(found
+            .into_iter()
+            .map(|(number, file)| (number.to_string(), file))
+            .collect())
+    }
+
+    /// Writes the next `closed/<n>.json`, whole, and returns its number.
+    pub(crate) fn write_close(&self, close: &CloseFile) -> Result<String, Error> {
+        let text = serde_json::to_string(close).map_err(io::Error::from);
+        let dir = self.dir.join("closed");
+        let text = text.map_err(io_error(&dir))? + "\n";
+        let mut number = self.closes()?.len() + 1;
+        loop {
+            let path = dir.join(format!("{number}.json"));
+            let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+            self.write(&temp, &text)?;
+            // Like `create_new`: two closes at once get two numbers.
+            let linked = fs::hard_link(&temp, &path);
+            let _ = fs::remove_file(&temp);
+            match linked {
+                Ok(()) => return Ok(number.to_string()),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => number += 1,
+                Err(error) => return Err(io_error(&path)(error)),
+            }
+        }
+    }
+
     pub(crate) fn has_answer(&self, id: &str) -> bool {
         self.answer_file(id).exists()
     }
@@ -251,6 +314,28 @@ impl Store {
             }
             Err(error) => Err(io_error(&path)(error)),
         }
+    }
+
+    /// The process in `lock` when it is gone, or its process id now belongs to a process with
+    /// another start time: the lock `drive` refuses and `resume` takes over. `None` without a
+    /// lock, or while its process drives.
+    pub fn stale_driver(&self, processes: &dyn Processes) -> Result<Option<u32>, Error> {
+        let path = self.dir.join("lock");
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error(&path)(error)),
+        };
+        let Ok(held) = serde_json::from_str::<LockFile>(&text) else {
+            return Ok(Some(0));
+        };
+        let started = processes
+            .start_time(held.pid)
+            .map_err(|source| Error::Seam {
+                seam: "process table",
+                source,
+            })?;
+        Ok((started != Some(held.started)).then_some(held.pid))
     }
 
     /// Takes `lock` for this process. Refused while the process in it is alive with the start

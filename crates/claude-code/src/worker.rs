@@ -41,6 +41,10 @@ pub const RUNTIME_DENY: &[&str] = &[
     "Edit(.claude/**)",
 ];
 
+/// Allowed to every worker with a shell (DESIGN §4, "Deleting"): no worker is allowed `rm`, so
+/// without it a probe or scratch file nobody could delete was committed.
+pub const WORK_RM_ALLOW: &str = "Bash(factory work rm:*)";
+
 /// What holds for every worker in every stage. How a stage ends is in its input: only the
 /// runtime knows whether that stage may ask questions or must leave a review.
 const ENDING: &str =
@@ -68,6 +72,9 @@ pub(crate) fn settings(factory: &Factory, worker: &Worker) -> Value {
                 }
             }
         }
+    }
+    if allow.iter().any(|rule| tool_name(rule) == "Bash") {
+        push_unique(&mut allow, [WORK_RM_ALLOW.to_string()]);
     }
     push_unique(&mut deny, RUNTIME_DENY.iter().map(|r| r.to_string()));
     json!({ "hooks": hooks, "permissions": { "allow": allow, "deny": deny } })

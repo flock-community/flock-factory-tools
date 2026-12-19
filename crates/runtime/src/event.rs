@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::seam::{Denial, Publication};
-use crate::state::{AnswerSource, Cause, FactoryRef, Item, Outcome};
+use crate::state::{AnswerSource, Cause, ClosedThread, DriveOptions, FactoryRef, Item, Outcome};
 
 /// One line of `events.jsonl`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -40,7 +40,8 @@ pub enum CheckPurpose {
 /// One evaluated check.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct CheckResult {
-    /// `run: <command>`, `orf: no-open-blocking` or `orf: tag-below <id> <value>`.
+    /// `run: <command>`, `orf: no-open-blocking`, `orf: no-own-open-blocking` or
+    /// `orf: tag-below <id> <value>`.
     pub check: String,
     /// Whether it passed.
     pub passed: bool,
@@ -127,6 +128,14 @@ pub enum Event {
         #[serde(default)]
         requested: bool,
     },
+    /// A drive or resume took the run, with these options.
+    DriveStarted {
+        /// `resume` rather than `drive`.
+        resume: bool,
+        /// What it was given, or took from the drive before.
+        #[serde(flatten)]
+        options: DriveOptions,
+    },
     /// A drive or resume took the run, with workers run by this program.
     WorkerProgram {
         /// The program, as found on the `PATH`.
@@ -194,6 +203,9 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<AnswerSource>,
     },
+    /// A person closed a review thread with `run close`; its ORF `status` event is in the log.
+    /// Nothing waiting starts again for it.
+    ThreadClosed(ClosedThread),
     /// An escalation answer allows one more round: the stage starts again, or the start
     /// chooses again.
     StartAllowed {

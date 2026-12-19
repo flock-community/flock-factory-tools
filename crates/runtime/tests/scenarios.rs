@@ -230,6 +230,73 @@ fn an_open_blocking_thread_sends_the_run_back_with_the_thread() {
     assert_eq!(runtime::open_threads(w.review.as_ref()).unwrap().len(), 0);
 }
 
+/// The fixture with `qa-run` checking only `check`: a reviewer's blocking thread is open when
+/// QA's check runs, before the reviewer's next turn.
+fn qa_checks(name: &str, check: profile::Check, own: bool) -> World {
+    let mut factory = fixture();
+    let qa = factory
+        .blueprint
+        .stages
+        .iter_mut()
+        .find(|stage| stage.name == "qa-run")
+        .unwrap();
+    qa.check.as_mut().unwrap().checks = vec![check];
+    let w = World::with(name, factory, None);
+    w.deliver(0.8);
+    let review = w.review.clone();
+    w.launcher.then("qa-run", move |_| {
+        review.blocking("rev-1", "reviewer", "The cache is never invalidated.");
+        if own {
+            review.blocking("bug-1", "qa", "The price is negative.");
+        }
+        done("qa ran")
+    });
+    let review = w.review.clone();
+    w.launcher.then("review-full", move |_| {
+        review.resolve("rev-1", "reviewer");
+        done("the cache is fine after all")
+    });
+    w
+}
+
+#[test]
+fn no_own_open_blocking_counts_only_the_stage_workers_threads() {
+    let w = qa_checks("own-blocking", profile::Check::NoOwnOpenBlocking, false);
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+    assert_eq!(w.round("qa-run"), 1);
+    assert_eq!(w.launcher.stage("build").len(), 1);
+    let checks = w.of("checks-evaluated");
+    let qa = checks.iter().find(|e| e["stage"] == "qa-run").unwrap();
+    assert_eq!(qa["results"][0]["check"], "orf: no-own-open-blocking");
+    assert_eq!(qa["results"][0]["passed"], true);
+
+    let w = qa_checks("own-blocking-own", profile::Check::NoOwnOpenBlocking, true);
+    w.drive();
+    let failed = w.of("stage-failed");
+    assert_eq!(failed[0]["stage"], "qa-run");
+    let detail = failed[0]["causes"][0]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("bug-1") && !detail.contains("rev-1"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn no_open_blocking_counts_another_workers_thread() {
+    let w = qa_checks("all-blocking", profile::Check::NoOpenBlocking, false);
+    w.drive();
+    let failed = w.of("stage-failed");
+    assert_eq!(failed[0]["stage"], "qa-run");
+    assert_eq!(failed[0]["to"], "build");
+    assert!(
+        failed[0]["causes"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("rev-1")
+    );
+}
+
 #[test]
 fn every_kind_of_worker_failure_starts_the_stage_again() {
     let kinds: Vec<(&str, LaunchResult, &str)> = vec![
@@ -662,6 +729,107 @@ fn the_join_waits_for_a_branch_that_fails_and_runs_again() {
     assert_eq!(w.round("verify-build"), 1);
 }
 
+// ---- what every input holds
+
+fn section<'a>(input: &'a str, title: &str) -> Option<&'a str> {
+    let (_, rest) = input.split_once(&format!("\n## {title}\n\n"))?;
+    Some(rest.split("\n## ").next().unwrap_or(rest))
+}
+
+#[test]
+fn every_later_input_lists_the_checks_that_ran_and_what_a_person_said() {
+    let (w, gate) = exhausted("inputs-said");
+    w.answer(
+        &gate,
+        "rework",
+        Some("Mock the store repository.\nAnd keep the cache."),
+    );
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+
+    let qa = w.launcher.stage("qa-run").pop().unwrap();
+    let checks = section(&qa.input, "Checks so far").expect("the checks");
+    assert!(
+        checks.contains("- `verify-build`, round 4: `run: ./gradlew check` passed"),
+        "{checks}"
+    );
+    assert!(
+        !checks.contains("round 3"),
+        "only the last result: {checks}"
+    );
+    let said = section(&qa.input, "A person said").expect("what a person said");
+    assert!(said.contains("rework"), "{said}");
+    assert!(
+        said.contains("Mock the store repository.\n  And keep the cache."),
+        "the notes in full: {said}"
+    );
+    let first = &w.launcher.stage("build")[0];
+    assert!(section(&first.input, "A person said").is_none());
+    assert!(
+        section(&first.input, "Checks so far")
+            .unwrap()
+            .contains("No check has run yet.")
+    );
+
+    let merge = w.launcher.stage("merge").pop().unwrap();
+    let checks = section(&merge.input, "Checks so far").unwrap();
+    assert!(
+        checks.contains("`qa-run`, round 1: `orf: no-open-blocking` passed"),
+        "{checks}"
+    );
+    assert!(
+        checks.contains("`qa-run`, round 1, edge condition: `orf: tag-below risk 0.3` failed"),
+        "{checks}"
+    );
+}
+
+#[test]
+fn a_worker_without_a_shell_is_told_nothing_of_one() {
+    let w = World::new("no-shell");
+    w.deliver(0.8);
+    w.launcher.without_shell("risk");
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let risk = &w.launcher.stage("risk")[0].input;
+    assert!(!risk.contains("## The shell"), "{risk}");
+    assert!(!risk.contains("## The change so far"), "{risk}");
+    assert!(!risk.contains("git diff"), "{risk}");
+    let qa = &w.launcher.stage("qa-run")[0].input;
+    let shell = section(qa, "The shell").expect("the shell");
+    assert!(
+        shell
+            .contains("Delete a file you may write with `factory work rm <path>`; `rm` is denied."),
+        "{shell}"
+    );
+    assert!(
+        section(qa, "The change so far")
+            .unwrap()
+            .contains("git diff")
+    );
+}
+
+#[test]
+fn stages_started_together_are_told_they_share_the_worktree() {
+    let w = World::new("alongside");
+    w.deliver(0.8);
+    assert_eq!(w.drive(), Progress::Waiting);
+    let build = &w.launcher.stage("build")[0].input;
+    assert!(
+        build.contains(
+            "You run alongside `acceptance-tests` in the same worktree: files they write may \
+             appear or change while you work. Leave them alone."
+        ),
+        "{build}"
+    );
+    let tests = &w.launcher.stage("acceptance-tests")[0].input;
+    assert!(
+        tests.contains("You run alongside `build` in the same worktree"),
+        "{tests}"
+    );
+    let risk = &w.launcher.stage("risk")[0].input;
+    assert!(!risk.contains("You run alongside"), "{risk}");
+}
+
 // ---- round limit
 
 /// `./gradlew check` fails three times, so `build` would start a fourth time.
@@ -696,7 +864,11 @@ fn past_the_round_limit_continue_allows_one_more_start() {
     assert_eq!(build.len(), 4);
     assert_eq!(build[3].round, 4);
     assert!(build[3].input.contains("failure 3"));
-    assert!(!build[3].input.contains("not passed on"));
+    // Only `rework` sends its note as what sent the run here; every answer is in what a
+    // person said.
+    let (sent, said) = build[3].input.split_once("## A person said").unwrap();
+    assert!(!sent.contains("not passed on"));
+    assert!(said.contains("not passed on"), "{said}");
     assert_eq!(w.round("verify-build"), 4);
     assert_eq!(w.state().granted, 1);
 }

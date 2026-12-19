@@ -1,5 +1,7 @@
 //! `factory validate` end to end: the real binary, its output and its exit codes.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -41,10 +43,10 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("cli-validate-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+/// A path under cargo's temp dir that does not exist yet, removed when dropped.
+fn scratch(name: &str) -> common::Scratch {
+    let dir = common::Scratch::new("cli-validate", name);
+    fs::remove_dir(&dir).unwrap();
     dir
 }
 

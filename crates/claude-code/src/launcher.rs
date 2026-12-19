@@ -156,6 +156,16 @@ impl ClaudeLauncher {
 }
 
 impl Launcher for ClaudeLauncher {
+    /// DESIGN §4: only a worker whose tools include `Bash` has a shell. A worker whose files
+    /// can't be read is not launched at all, so the answer then matters little.
+    fn shell(&self, worker: &str) -> bool {
+        read_json(&worker_dir(&self.product_repo, worker).join("worker.json")).is_ok_and(|launch| {
+            launch["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool == "Bash"))
+        })
+    }
+
     fn program(&self) -> Option<WorkerProgram> {
         self.installed.as_ref().map(|installed| WorkerProgram {
             program: self.program.to_string_lossy().into_owned(),

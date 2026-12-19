@@ -1,9 +1,10 @@
 //! `factory orf …` end to end: the real binary, its output and its exit codes.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use serde_json::{Value, json};
@@ -44,16 +45,21 @@ fn read(path: &str) -> String {
     fs::read_to_string(path).unwrap()
 }
 
-fn scratch(name: &str) -> PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "cli-{name}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> common::Scratch {
+    common::Scratch::new("cli", name)
+}
+
+/// A log file in a scratch directory of its own, which goes when the log does.
+struct Log {
+    _dir: common::Scratch,
+    file: PathBuf,
+}
+
+impl std::ops::Deref for Log {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.file
+    }
 }
 
 fn path(p: &Path) -> &str {
@@ -84,13 +90,14 @@ fn comment_event(eid: &str, id: &str, actor: Value, extra: Value) -> Value {
 }
 
 /// A log file in a fresh directory holding these lines verbatim.
-fn log_with(name: &str, text: &str) -> PathBuf {
-    let log = scratch(name).join("r.review.jsonl");
-    fs::write(&log, text).unwrap();
-    log
+fn log_with(name: &str, text: &str) -> Log {
+    let dir = scratch(name);
+    let file = dir.join("r.review.jsonl");
+    fs::write(&file, text).unwrap();
+    Log { _dir: dir, file }
 }
 
-fn invalid_log() -> PathBuf {
+fn invalid_log() -> Log {
     let c1 = comment_event("e2", "c1", human(), json!({}));
     let again = comment_event("e3", "c1", human(), json!({}));
     log_with(
@@ -99,7 +106,7 @@ fn invalid_log() -> PathBuf {
     )
 }
 
-fn incomplete_log() -> PathBuf {
+fn incomplete_log() -> Log {
     log_with(
         "incomplete",
         &line(&comment_event("e2", "c1", human(), json!({}))),
@@ -182,7 +189,8 @@ fn view_exits_1_on_errors_without_printing_a_view() {
 
 #[test]
 fn view_exits_2_on_usage_and_io_problems() {
-    let missing = scratch("missing").join("absent.review.jsonl");
+    let dir = scratch("missing");
+    let missing = dir.join("absent.review.jsonl");
     for args in [
         vec!["view", path(&missing)],
         vec!["view"],
@@ -197,7 +205,8 @@ fn view_exits_2_on_usage_and_io_problems() {
         assert_eq!(out.code, 2, "{args:?}: {}", out.stderr);
         assert_eq!(out.stdout, "", "{args:?}");
     }
-    let bad_diff = scratch("baddiff").join("bad.diff");
+    let bad_dir = scratch("baddiff");
+    let bad_diff = bad_dir.join("bad.diff");
     fs::write(&bad_diff, "--- a/x.kt\n+++ b/x.kt\n@@ not a hunk header\n").unwrap();
     let out = factory_orf(&[
         "view",
@@ -277,7 +286,8 @@ fn check_exits_1_on_an_invalid_log() {
 #[test]
 fn check_exits_2_on_usage_and_io_problems() {
     let full = example("full.review.jsonl");
-    let missing = scratch("missing").join("absent.review.jsonl");
+    let dir = scratch("missing");
+    let missing = dir.join("absent.review.jsonl");
     for args in [
         vec!["check", path(&missing), "no-open-blocking"],
         vec!["check", &full],
@@ -487,10 +497,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 #[test]
 fn factory_orf_passes_ref_logs_through() {
-    // In the system temp directory: `target/` sits inside a repository in a checkout.
-    let repo = std::env::temp_dir().join(format!("factory-orf-ref-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&repo);
-    fs::create_dir_all(&repo).unwrap();
+    let repo = common::Scratch::new("factory-orf", "ref");
     git(&repo, &["init", "-q"]);
     let dir = path(&repo);
     let text = read(&example("full.review.jsonl"));
@@ -539,5 +546,4 @@ fn factory_orf_passes_ref_logs_through() {
     ] {
         assert_eq!(factory_orf(&args).code, 2, "{args:?}");
     }
-    let _ = fs::remove_dir_all(&repo);
 }

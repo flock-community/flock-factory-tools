@@ -12,6 +12,7 @@ pub(crate) fn label(check: &Check) -> String {
     match check {
         Check::Run { command, .. } => format!("run: {command}"),
         Check::NoOpenBlocking => "orf: no-open-blocking".to_string(),
+        Check::NoOwnOpenBlocking => "orf: no-own-open-blocking".to_string(),
         Check::TagBelow { id, value } => format!("orf: tag-below {id} {value}"),
     }
 }
@@ -40,19 +41,28 @@ pub(crate) fn view(text: &str) -> Result<Value, String> {
         .ok_or_else(|| "the review log has no diff event".to_string())
 }
 
-/// An ORF check on a view: whether it passes, and what fails it.
-pub(crate) fn judge(check: &Check, view: &Value) -> (bool, String) {
+/// An ORF check on a view: whether it passes, and what fails it. `worker` is the worker of
+/// the stage the check belongs to; `no-own-open-blocking` counts only its threads, and none
+/// where there is no such worker (the run's start).
+pub(crate) fn judge(check: &Check, view: &Value, worker: Option<&str>) -> (bool, String) {
     match check {
-        Check::NoOpenBlocking => {
+        Check::NoOpenBlocking | Check::NoOwnOpenBlocking => {
+            let own = matches!(check, Check::NoOwnOpenBlocking);
             let open = orf::no_open_blocking(view);
             let threads: Vec<String> = comments(view)
                 .filter(|comment| {
                     let id = comment["id"].as_str().unwrap_or_default();
                     open.iter().any(|open| open == id)
                 })
+                .filter(|comment| !own || worker.is_some_and(|w| comment["author"]["name"] == w))
                 .map(thread)
                 .collect();
-            (open.is_empty(), threads.join("\n"))
+            let passed = if own {
+                threads.is_empty()
+            } else {
+                open.is_empty()
+            };
+            (passed, threads.join("\n"))
         }
         Check::TagBelow { id, value } => {
             let failures = orf::tag_below(view, id, *value);

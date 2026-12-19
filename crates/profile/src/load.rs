@@ -867,6 +867,7 @@ fn check(value: &Value) -> Check {
             id: str_at(tag, "/id"),
             value: tag.get("value").and_then(Value::as_f64).unwrap_or_default(),
         },
+        None if value["orf"] == "no-own-open-blocking" => Check::NoOwnOpenBlocking,
         None => Check::NoOpenBlocking,
     }
 }

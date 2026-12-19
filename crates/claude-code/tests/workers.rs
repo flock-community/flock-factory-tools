@@ -171,6 +171,29 @@ fn a_second_sync_writes_the_same_bytes() {
 }
 
 #[test]
+fn only_a_worker_with_a_shell_may_delete_with_factory_work_rm() {
+    let dir = factory_without_sources();
+    write(
+        &dir,
+        "hooks/claude-code/builder/settings.json",
+        r#"{ "permissions": { "allow": ["Bash(./gradlew:*)"] } }"#,
+    );
+    let repo = temp("repo");
+    sync(&load(&dir), &repo, &no_sources()).unwrap();
+    let builder = json(&repo, ".factory/workers/builder/settings.json");
+    assert_eq!(
+        builder["permissions"]["allow"],
+        json!(["Bash(./gradlew:*)", "Bash(factory work rm:*)"])
+    );
+    let risk = json(&repo, ".factory/workers/risk/settings.json");
+    assert_eq!(risk["permissions"]["allow"], json!([]));
+    assert!(
+        !strings(&json(&repo, ".factory/workers/risk/worker.json")["tools"])
+            .contains(&"Bash".into())
+    );
+}
+
+#[test]
 fn allow_rules_add_up_and_every_deny_stays() {
     let dir = factory_without_sources();
     write(
@@ -201,7 +224,8 @@ fn allow_rules_add_up_and_every_deny_stays() {
             "Edit(src/**)",
             "WebFetch",
             "mcp__jira__search",
-            "Bash(./gradlew:*)"
+            "Bash(./gradlew:*)",
+            "Bash(factory work rm:*)"
         ])
     );
     let deny = strings(&builder["permissions"]["deny"]);
@@ -237,6 +261,9 @@ fn allow_rules_add_up_and_every_deny_stays() {
     assert_eq!(qa["write"], json!(["src/**"]));
     let qa_settings = json(&repo, ".factory/workers/qa/settings.json");
     assert!(!strings(&qa_settings["permissions"]["deny"]).contains(&"Bash(rm:*)".to_string()));
+    assert!(
+        strings(&qa_settings["permissions"]["allow"]).contains(&"Bash(factory work rm:*)".into())
+    );
 
     // The worker's allow can't undo the factory's deny: the write check refuses it as well.
     let policy =

@@ -27,8 +27,8 @@ pub enum HookCommand {
     /// Exit codes: 2 for a `/gate` line, with the outcome on stderr, so the prompt is blocked
     /// and no model turn runs; 0 anything else, also on a failure, which is one line on stderr.
     UserPrompt,
-    /// `PreToolUse`: denies a tool call that runs `factory run answer`, `drive` or `resume` or
-    /// `factory hook`, or writes under `.factory/` outside the caller's own run worktree.
+    /// `PreToolUse`: denies a tool call that runs `factory run answer`, `close`, `drive` or
+    /// `resume` or `factory hook`, or writes under `.factory/` outside the caller's own run worktree.
     ///
     /// Exit codes: 2 denied, with the reason on stderr; 0 anything else, also on a failure.
     PreTool,
@@ -522,7 +522,8 @@ fn resolved(path: &Path) -> PathBuf {
     }
 }
 
-/// The first `factory run answer|drive|resume` or `factory hook` the command line runs, if any.
+/// The first `factory run answer|close|drive|resume` or `factory hook` the command line runs, if
+/// any.
 /// Best effort: it reads the line as a shell would, split at `;`, `&&`, `||`, `|`, `&`,
 /// newlines, parentheses, braces, `$(…)` and backticks, looks past variable assignments, `env`
 /// and other prefix commands, into `sh -c`/`bash -c` scripts and `eval`, and takes any path to
@@ -565,7 +566,7 @@ fn forbidden_command(words: &[String], depth: usize) -> Option<String> {
                     .filter(|a| !a.starts_with('-'))
                     .collect();
                 return match args.as_slice() {
-                    ["run", sub @ ("answer" | "drive" | "resume"), ..] => {
+                    ["run", sub @ ("answer" | "close" | "drive" | "resume"), ..] => {
                         Some(format!("factory run {sub}"))
                     }
                     ["hook", ..] => Some("factory hook".to_string()),

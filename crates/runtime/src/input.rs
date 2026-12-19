@@ -5,9 +5,10 @@ use std::fmt::Write;
 use profile::{Edges, Factory, Stage};
 use serde_json::Value;
 
+use crate::event::CheckPurpose;
 use crate::machine::{review_command, target_name};
 use crate::seam::Answered;
-use crate::state::{Cause, RunState};
+use crate::state::{Cause, ItemKind, RunState};
 
 /// A stage worker's input: the stage prompt, the run's input, the summaries of the stages
 /// before it, and what sent the run here.
@@ -31,9 +32,9 @@ pub fn stage_input(state: &RunState, stage: &Stage, round: u64, causes: &[Cause]
 }
 
 /// What every stage input ends with, after the review: how to end, the review an `x-review`
-/// stage must record, and the shell's rules. A worker runs where nobody can be asked, so a
-/// denied command must not read as "no shell".
-pub fn stage_ending(stage: &Stage, round: u64, launch: u64) -> String {
+/// stage must record, and, for a worker with a shell, the shell's rules. A worker runs where
+/// nobody can be asked, so a denied command must not read as "no shell".
+pub fn stage_ending(stage: &Stage, round: u64, launch: u64, shell: bool) -> String {
     let mut text = String::new();
     let mut end = String::from(
         "End with the runtime's result: `status: done` and a `summary` of what you did and of \
@@ -56,16 +57,19 @@ pub fn stage_ending(stage: &Stage, round: u64, launch: u64) -> String {
         );
         section(&mut text, "Your review", &body);
     }
-    section(
-        &mut text,
-        "The shell",
-        "Nobody can be asked to allow a command here.\n\n\
-         - One plain command per call. A chain (`&&`, `;`, `|` into another program) or a wrapper \
-         (`timeout`, a subshell, `env`) is denied when any part of it isn't allowed.\n\
-         - A denied command says nothing about the next one: try the plain command before you \
-         conclude the shell is off.\n\
-         - Set no time limits: the runtime has its own.",
-    );
+    if shell {
+        section(
+            &mut text,
+            "The shell",
+            "Nobody can be asked to allow a command here.\n\n\
+             - One plain command per call. A chain (`&&`, `;`, `|` into another program) or a \
+             wrapper (`timeout`, a subshell, `env`) is denied when any part of it isn't allowed.\n\
+             - A denied command says nothing about the next one: try the plain command before \
+             you conclude the shell is off.\n\
+             - Set no time limits: the runtime has its own.\n\
+             - Delete a file you may write with `factory work rm <path>`; `rm` is denied.",
+        );
+    }
     text
 }
 
@@ -207,22 +211,114 @@ fn context(text: &mut String, state: &RunState) {
             .collect();
         section(text, "Earlier stages", &list);
     }
-    match (&state.base, &state.head) {
-        (Some(base), Some(head)) if base != head => section(
-            text,
-            "The change so far",
-            &format!(
-                "The run started from commit `{base}`. Everything it changed: \
-                 `git diff {base}..HEAD`; one file: `git diff {base}..HEAD -- <path>`."
+}
+
+/// What every worker's input holds about the run as it stands, after what the stage itself is
+/// given: how to see the change (only for a worker with a shell, which can run `git diff`),
+/// the checks that ran, what a person said, and the stages running alongside in the same
+/// worktree.
+pub fn run_context(state: &RunState, shell: bool, alongside: &[String]) -> String {
+    let mut text = String::new();
+    if shell {
+        match (&state.base, &state.head) {
+            (Some(base), Some(head)) if base != head => section(
+                &mut text,
+                "The change so far",
+                &format!(
+                    "The run started from commit `{base}`. Everything it changed: \
+                     `git diff {base}..HEAD`; one file: `git diff {base}..HEAD -- <path>`."
+                ),
             ),
-        ),
-        (Some(base), _) => section(
-            text,
-            "The change so far",
-            &format!("Nothing has changed yet: the run's branch is at its base commit `{base}`."),
-        ),
-        _ => {}
+            (Some(base), _) => section(
+                &mut text,
+                "The change so far",
+                &format!(
+                    "Nothing has changed yet: the run's branch is at its base commit `{base}`."
+                ),
+            ),
+            _ => {}
+        }
     }
+    section(&mut text, "Checks so far", &checks_so_far(state));
+    let said = person_said(state);
+    if !said.is_empty() {
+        section(&mut text, "A person said", &said);
+    }
+    if !alongside.is_empty() {
+        let names: Vec<String> = alongside.iter().map(|name| format!("`{name}`")).collect();
+        section(
+            &mut text,
+            "Working alongside",
+            &format!(
+                "You run alongside {} in the same worktree: files they write may appear or \
+                 change while you work. Leave them alone.",
+                names.join(", ")
+            ),
+        );
+    }
+    text
+}
+
+/// The last result of every check that has run, so a stage that summarises needn't run any.
+fn checks_so_far(state: &RunState) -> String {
+    if state.checks.is_empty() {
+        return "No check has run yet.".into();
+    }
+    let mut text = String::from("The last result of every check that has run in this run:\n\n");
+    for ran in &state.checks {
+        let stage = ran.stage.as_deref().unwrap_or("start");
+        let edge = match ran.purpose {
+            CheckPurpose::Checks => "",
+            CheckPurpose::Edges => ", edge condition",
+        };
+        let verdict = if ran.passed { "passed" } else { "failed" };
+        let _ = writeln!(
+            text,
+            "- `{stage}`, round {}{edge}: `{}` {verdict}",
+            ran.round, ran.check
+        );
+    }
+    text
+}
+
+/// Every answer a person gave in this run, with the notes in full, and every review thread a
+/// person closed: not only the stage an answer sends the run to must know it.
+fn person_said(state: &RunState) -> String {
+    let mut text = String::new();
+    for item in &state.items {
+        let Some(answer) = &item.answer else { continue };
+        let stage = item.stage.as_deref().unwrap_or("start");
+        let what = match item.kind {
+            ItemKind::Gate => format!(
+                "Gate `{}` of `{stage}`, round {}",
+                item.gate.as_deref().unwrap_or("?"),
+                item.round
+            ),
+            ItemKind::Question => format!(
+                "Question of `{stage}`, round {}: {}",
+                item.round,
+                item.prompt.trim()
+            ),
+            ItemKind::Escalation => format!("Escalation of `{stage}`, round {}", item.round),
+        };
+        let _ = writeln!(text, "- {what}: answered `{}`", answer.answer.trim());
+        if let Some(notes) = answer.notes.as_deref().filter(|n| !n.trim().is_empty()) {
+            let _ = writeln!(text, "  Notes:");
+            for line in notes.trim().lines() {
+                let _ = writeln!(text, "  {line}");
+            }
+        }
+    }
+    for closed in &state.closed {
+        let _ = writeln!(
+            text,
+            "- Closed review thread `{}` as `{}`: {}",
+            closed.thread,
+            closed.status,
+            closed.reason.trim()
+        );
+    }
+    text
 }
 
 fn section(text: &mut String, title: &str, body: &str) {

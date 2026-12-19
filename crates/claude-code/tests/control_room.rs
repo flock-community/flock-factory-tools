@@ -41,6 +41,8 @@ fn a_fresh_repository_gets_both_hooks_and_both_commands() {
     );
     let root = std::fs::canonicalize(&dir).unwrap().display().to_string();
     let factory = read(&repo, ".claude/commands/factory.md");
+    // Typed by a person only: workers don't see the commands as skills.
+    assert!(factory.starts_with("---\ndisable-model-invocation: true\n"));
     // No path: the same file on every machine; `run start` takes the synced factory.
     assert!(factory.contains("`factory run start --idea <input>`"));
     assert!(factory.contains("`factory run start --input <file>`"));
@@ -48,6 +50,7 @@ fn a_fresh_repository_gets_both_hooks_and_both_commands() {
     assert!(factory.contains("    factory run drive\n"));
     assert!(factory.contains("`factory run status` and `factory run questions`"));
     let gate = read(&repo, ".claude/commands/gate.md");
+    assert!(gate.starts_with("---\ndisable-model-invocation: true\n"));
     // The hook answers `/gate` and blocks the prompt; the command only exists for its hint.
     assert!(gate.contains("argument-hint: \"<id> <answer> [notes]\""));
     assert!(gate.contains("the factory's `UserPromptSubmit` hook did not run"));

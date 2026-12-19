@@ -476,8 +476,13 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
         request.body
     );
     let body = &request.body;
+    // The last stage's summary comes first: for this factory, the pull request's description.
+    assert!(
+        body.starts_with("merge done\n\nTicket: PRICE-7\nRun: run-1\n"),
+        "{body}"
+    );
+    assert!(!body.contains("### `merge`"), "{body}");
     for part in [
-        "Ticket: PRICE-7\nRun: run-1\n",
         "## Stages\n\n",
         "### `build`, round 2\n\nbuild done\n",
         "### `review-full`, round 1\n\napproved with a nit\n",
@@ -523,11 +528,10 @@ fn the_result_has_every_summary_in_full_and_an_empty_branch_is_removed() {
 
     let result = fs::read_to_string(w.store.dir().join("result.md")).unwrap();
     assert!(
-        result.contains(&format!(
-            "## Stages\n\n### `ticket`, round 1\n\n{tickets}\n"
-        )),
+        result.starts_with(&format!("{tickets}\n\nRun: run-1\n")),
         "{result}"
     );
+    assert!(!result.contains("## Stages"), "no other stage: {result}");
     assert_eq!(w.workspace.finished(), [true], "the empty branch goes too");
     let event = &w.of("published")[0];
     assert_eq!(
@@ -570,8 +574,8 @@ fn the_pull_request_lists_every_answer_with_its_source_in_order() {
         .collect();
     let expected = format!(
         "\n## Answers\n\n\
-         - `{}`, question of `ticket`: Dutch / stores — notes: {}… — {}, from control-room session {session}\n\
-         - `{}`, question of `ticket`: EUR — {}, source not recorded\n\
+         - `{}`, question of `ticket`, round 1, \"Which stores?\": Dutch / stores — notes: {}… — {}, from control-room session {session}\n\
+         - `{}`, question of `ticket`, round 1, \"Which currency?\": EUR — {}, source not recorded\n\
          - `{}`, gate `approve` of `ticket`, round 1: approved — notes: Looks right. — {}, from a terminal\n\
          \n## Review\n",
         open[0].id,
@@ -584,6 +588,47 @@ fn the_pull_request_lists_every_answer_with_its_source_in_order() {
     );
     let body = &w.publisher.calls()[0].body;
     assert!(body.contains(&expected), "{expected}\n---\n{body}");
+}
+
+#[test]
+fn a_failed_run_has_its_result_keeps_its_worktree_and_pushes_nothing() {
+    let w = World::new("failed-result");
+    w.deliver(0.8);
+    for n in 1..=3 {
+        w.commands
+            .then("./gradlew check", false, &format!("failure {n}\n"));
+    }
+    w.launcher.then("build", |_| done("tried the cache"));
+    assert_eq!(w.drive(), Progress::Waiting);
+    let escalation = w.only(ItemKind::Escalation);
+    w.answer(&escalation.id, "stop", Some("The ticket is wrong."));
+    assert_eq!(w.drive(), Progress::Failed);
+
+    let result = fs::read_to_string(w.store.dir().join("result.md")).unwrap();
+    // The last stage that ended is `verify-build`; its summary comes first.
+    assert!(
+        result.starts_with(
+            "verify-build done\n\nRun: run-1\nFailed: stopped by a human at escalation"
+        ),
+        "{result}"
+    );
+    assert!(
+        result.contains("### `build`, round 3\n\nbuild done\n"),
+        "{result}"
+    );
+    assert!(
+        result.contains("- `verify-build`, round 3: `run: ./gradlew check` failed\n"),
+        "{result}"
+    );
+    assert!(
+        result.contains(&format!(
+            "- `{}`, escalation of `build`, round 3: stop — notes: The ticket is wrong.",
+            escalation.id
+        )),
+        "{result}"
+    );
+    assert!(w.publisher.calls().is_empty(), "nothing is pushed");
+    assert!(w.workspace.finished().is_empty(), "the worktree stays");
 }
 
 #[test]

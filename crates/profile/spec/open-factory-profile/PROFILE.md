@@ -29,6 +29,7 @@ A **check** is evaluated by the runtime, never by a worker. One of:
 |---|---|
 | `{ run: "<command>" }` | The command exits 0 in the run's workspace. `timeout` (seconds) MAY be set |
 | `{ orf: "no-open-blocking" }` | The run's review has no thread root with `blocking: true` and status `open`. No `status` is `open`; no `blocking` is not blocking |
+| `{ orf: "no-own-open-blocking" }` | The same, counting only thread roots whose author is this stage's worker. For a stage that comes before another reviewer's next turn: only a thread's author closes it, so a check that counts everyone's threads there can never pass |
 | `{ orf: { tagBelow: { id: "<tag>", value: <0–1> } } }` | The tag has at least one value, and every value of that tag, on the diff and on open thread roots, is below `value`: strictly less, from every `by`, for exactly that tag id. A tag without a value doesn't count |
 
 The output of a failed `run` check (last 200 lines) and the failing ORF threads are passed as input to the stage that handles the failure.

@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 use clap::{Args, Subcommand};
 use profile::Factory;
 use runtime::{
-    AnswerSource, AnyPath, CheckPurpose, Driver, Error, Event, GitPublisher, GitWorkspace, Item,
-    ItemKind, Launcher, NewRun, Outcome, ProgramLauncher, Progress, PsProcesses, RandomIds, Record,
-    RefReview, Seams, ShellCommands, StartMode, Status, Store, SystemClock, WriteRules,
+    AnswerSource, AnyPath, CheckPurpose, DriveOptions, Driver, Error, Event, GitPublisher,
+    GitWorkspace, Item, ItemKind, Launcher, NewRun, Outcome, ProgramLauncher, Progress,
+    PsProcesses, RandomIds, Record, RefReview, Seams, ShellCommands, StartMode, Status, Store,
+    SystemClock, WORKER_TIMEOUT, WriteRules,
 };
 use time::OffsetDateTime;
 
@@ -76,11 +77,36 @@ pub enum RunCommand {
         /// Notes for the next stage.
         notes: Option<String>,
     },
+    /// Close a review thread as a person: for a finding that is wrong or settled.
+    ///
+    /// Appends an ORF `status` event as you (`git config user.name`, type `human`). A run that
+    /// waits keeps waiting: answer its gate as before. Exit codes: 0 closed; 1 refused by ORF's
+    /// writer rules; 2 another error, also inside a worker or a Claude Code tool call.
+    Close {
+        /// The thread root's comment id, as `run status` lists it.
+        thread: String,
+        /// How it ends.
+        status: Closing,
+        /// Why, for the review and the pull request.
+        reason: String,
+        /// The run [default: the only unfinished run].
+        #[arg(long)]
+        run: Option<String>,
+    },
     /// State, history, failed checks and open review threads.
     Status {
         /// The run [default: the only unfinished run].
         run: Option<String>,
     },
+}
+
+/// How `run close` ends a thread: ORF's statuses that close one.
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum Closing {
+    /// Settled: fixed, or answered.
+    Resolved,
+    /// Wrong, or not to be done.
+    Wontfix,
 }
 
 #[derive(Args, Debug)]
@@ -91,15 +117,45 @@ pub struct DriveArgs {
     /// stdout.
     #[arg(long, value_name = "PROGRAM")]
     launcher: Option<PathBuf>,
-    /// Seconds a worker may run before its process group is ended.
-    #[arg(long, value_name = "SECONDS", default_value_t = 3600.0)]
+    /// Seconds a worker may run before its process tree is ended [default: what the last drive
+    /// of this run was given, else 3600].
+    #[arg(long, value_name = "SECONDS")]
+    worker_timeout: Option<f64>,
+    /// Claude Code's `--max-turns` for each stage start [default: what the last drive of this
+    /// run was given, else 100].
+    #[arg(long, value_name = "N", conflicts_with = "launcher")]
+    max_turns: Option<u32>,
+    /// Claude Code's `--max-budget-usd` for each stage start [default: what the last drive of
+    /// this run was given, else 5].
+    #[arg(long, value_name = "USD", conflicts_with = "launcher")]
+    max_budget_usd: Option<f64>,
+}
+
+/// The limits a drive runs with: given, else the last drive's, else the defaults.
+struct Limits {
     worker_timeout: f64,
-    /// Claude Code's `--max-turns` for each stage start.
-    #[arg(long, value_name = "N", default_value_t = claude_code::MAX_TURNS, conflicts_with = "launcher")]
     max_turns: u32,
-    /// Claude Code's `--max-budget-usd` for each stage start.
-    #[arg(long, value_name = "USD", default_value_t = claude_code::MAX_BUDGET_USD, conflicts_with = "launcher")]
     max_budget_usd: f64,
+}
+
+impl DriveArgs {
+    fn limits(&self, last: Option<&DriveOptions>) -> Limits {
+        let last = last.cloned().unwrap_or_default();
+        Limits {
+            worker_timeout: self
+                .worker_timeout
+                .or(last.worker_timeout)
+                .unwrap_or(WORKER_TIMEOUT.as_secs_f64()),
+            max_turns: self
+                .max_turns
+                .or(last.max_turns)
+                .unwrap_or(claude_code::MAX_TURNS),
+            max_budget_usd: self
+                .max_budget_usd
+                .or(last.max_budget_usd)
+                .unwrap_or(claude_code::MAX_BUDGET_USD),
+        }
+    }
 }
 
 /// Why a command stopped, with its exit code.
@@ -138,6 +194,15 @@ pub fn run(command: RunCommand) -> ExitCode {
         RunCommand::Answer { id, answer, notes } => (
             "answer",
             human().and_then(|()| answer_item(&id, &answer, notes.as_deref())),
+        ),
+        RunCommand::Close {
+            thread,
+            status,
+            reason,
+            run,
+        } => (
+            "close",
+            human().and_then(|()| close_thread(run, &thread, status, &reason)),
         ),
         RunCommand::Status { run } => ("status", status(run)),
     };
@@ -399,11 +464,12 @@ type Workers = (Box<dyn Launcher>, Box<dyn WriteRules>);
 fn workers(
     command: &str,
     args: &DriveArgs,
+    limits: &Limits,
     repo: &Path,
     factory: &Factory,
     worktree: &Path,
 ) -> Result<Workers, Fail> {
-    let limit = Duration::from_secs_f64(args.worker_timeout);
+    let limit = Duration::from_secs_f64(limits.worker_timeout);
     if let Some(program) = &args.launcher {
         // Workers start in the worktree: a relative path must not be read from there.
         let program = if program.components().count() > 1 {
@@ -417,7 +483,8 @@ fn workers(
             Box::new(AnyPath),
         ));
     }
-    if !(args.max_budget_usd.is_finite() && args.max_budget_usd > 0.0) || args.max_turns == 0 {
+    if !(limits.max_budget_usd.is_finite() && limits.max_budget_usd > 0.0) || limits.max_turns == 0
+    {
         return Err(Fail::usage(
             "--max-turns and --max-budget-usd take positive numbers",
         ));
@@ -443,8 +510,8 @@ fn workers(
         claude_code::SyncedWriteRules::load(repo, factory.workers.keys().map(String::as_str))
             .map_err(|e| Fail::usage(e.to_string().trim_end()))?;
     let limits = claude_code::Limits {
-        max_turns: args.max_turns,
-        max_budget_usd: args.max_budget_usd,
+        max_turns: limits.max_turns,
+        max_budget_usd: limits.max_budget_usd,
     };
     let mut launcher =
         claude_code::ClaudeLauncher::new(CLAUDE, repo, limits, limit).with_installed(installed);
@@ -462,15 +529,16 @@ fn workers(
 const CLAUDE: &str = "claude";
 
 fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
-    if !(args.worker_timeout.is_finite() && args.worker_timeout > 0.0) {
-        return Err(Fail::usage(
-            "--worker-timeout takes a positive number of seconds",
-        ));
-    }
     let command = if resume { "resume" } else { "drive" };
     let repo = product()?;
     let store = resolve(&repo, args.run.clone())?;
     let state = store.state()?;
+    let limits = args.limits(state.options.as_ref());
+    if !(limits.worker_timeout.is_finite() && limits.worker_timeout > 0.0) {
+        return Err(Fail::usage(
+            "--worker-timeout takes a positive number of seconds",
+        ));
+    }
     // Before the sync and the worktree are looked at: a done run's worktree is gone.
     match state.status {
         Status::Done => {
@@ -492,7 +560,8 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
         _ => {}
     }
     let factory = load(Path::new(&state.factory.reference), 2)?;
-    let (launcher, write_rules) = workers(command, &args, &repo, &factory, &store.worktree())?;
+    let (launcher, write_rules) =
+        workers(command, &args, &limits, &repo, &factory, &store.worktree())?;
     let review = RefReview::new(&repo, &state.id).map_err(|e| Fail::usage(e.to_string()))?;
     let workspace = GitWorkspace::open(store.worktree(), &state.branch);
     let publisher = GitPublisher::new(&repo);
@@ -511,7 +580,17 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
     let flag = stop.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
         .map_err(|e| Fail::usage(format!("cannot handle Ctrl-C: {e}")))?;
+    let result_file = store.dir().join("result.md");
     let mut driver = Driver::open(&factory, store, seams)?;
+    driver.record_options(DriveOptions {
+        launcher: args
+            .launcher
+            .as_ref()
+            .map(|program| program.to_string_lossy().into_owned()),
+        worker_timeout: Some(limits.worker_timeout),
+        max_turns: Some(limits.max_turns),
+        max_budget_usd: Some(limits.max_budget_usd),
+    });
     driver.observe(|record| println!("{}", describe(record)));
     driver.stop_when(&stop);
     let mut wait = |_: &runtime::RunState| {
@@ -528,7 +607,13 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
     };
     Ok(match progress {
         Progress::Done => 0,
-        Progress::Failed => 1,
+        Progress::Failed => {
+            eprintln!(
+                "factory run: failed; the worktree stays, the result is in {}",
+                result_file.display()
+            );
+            1
+        }
         Progress::Interrupted => {
             let how = if stop.load(Ordering::SeqCst) {
                 "stopped"
@@ -576,13 +661,111 @@ fn answer_item(id: &str, answer: &str, notes: Option<&str>) -> Result<u8, Fail> 
     Ok(0)
 }
 
+fn close_thread(
+    run: Option<String>,
+    thread: &str,
+    closing: Closing,
+    reason: &str,
+) -> Result<u8, Fail> {
+    let repo = product()?;
+    let store = resolve(&repo, run)?;
+    let state = store.state()?;
+    if state.status.finished() {
+        return Err(Fail::usage(format!(
+            "run {} is over; its review was published as it was",
+            state.id
+        )));
+    }
+    if reason.trim().is_empty() {
+        return Err(Fail::usage("give a reason: it goes into the review"));
+    }
+    let name = git_user(&repo)?;
+    let status = match closing {
+        Closing::Resolved => "resolved",
+        Closing::Wontfix => "wontfix",
+    };
+    let log = orf::RefLog::new(&repo, &format!("refs/orf/{}", state.id))
+        .map_err(|e| Fail::usage(e.to_string()))?;
+    let text = log
+        .read()
+        .map_err(|e| Fail::usage(e.to_string()))?
+        .map(|snapshot| snapshot.text)
+        .unwrap_or_default();
+    let (events, _) = orf::parse_log(&text);
+    let mut number = events.len() + 1;
+    let eid = loop {
+        let eid = format!("{}:close:{thread}:{number}", state.id);
+        if !events.iter().any(|e| e["eid"] == eid.as_str()) {
+            break eid;
+        }
+        number += 1;
+    };
+    let event = serde_json::json!({
+        "eid": eid,
+        "type": "status",
+        "at": runtime::Clock::now(&SystemClock),
+        "actor": { "name": name, "type": "human" },
+        "comment": thread,
+        "status": status,
+        "status_reason": reason,
+    });
+    match log.append(&event) {
+        Ok(_) => {}
+        Err(orf::AppendError::Refused(diagnostics)) => {
+            let lines: Vec<String> = diagnostics.iter().map(ToString::to_string).collect();
+            return Err(Fail(1, format!("ORF refused it:\n{}", lines.join("\n"))));
+        }
+        Err(error) => return Err(Fail::usage(error.to_string())),
+    }
+    runtime::close(&store, thread, status, reason, &AnswerSource::Terminal)?;
+    println!("{thread}: {status}");
+    Ok(0)
+}
+
+/// The person closing a thread, as git knows them in the product repository.
+fn git_user(repo: &Path) -> Result<String, Fail> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["config", "user.name"])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Fail::usage(format!("cannot run git: {e}")))?;
+    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() || name.is_empty() {
+        return Err(Fail::usage(
+            "git has no user.name, which names you in the review; set it with `git config user.name \"Your Name\"`",
+        ));
+    }
+    Ok(name)
+}
+
 fn status(run: Option<String>) -> Result<u8, Fail> {
     let repo = product()?;
     let store = resolve_or_last(&repo, run)?;
     let report = runtime::status(&store)?;
     let run = &report.run;
     let mut out = String::new();
-    let _ = writeln!(out, "run {}: {}", run.id, json_word(&run.status));
+    let gone = if run.status.finished() {
+        None
+    } else {
+        store.stale_driver(&PsProcesses)?
+    };
+    match gone {
+        Some(pid) => {
+            let _ = writeln!(
+                out,
+                "run {}: {}, but its driver (process {pid}) is gone: use `factory run resume`",
+                run.id,
+                json_word(&run.status)
+            );
+        }
+        None => {
+            let _ = writeln!(out, "run {}: {}", run.id, json_word(&run.status));
+        }
+    }
     if let Some(failure) = &run.failure {
         let _ = writeln!(out, "  failure: {failure}");
     }
@@ -602,6 +785,16 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
     let _ = writeln!(out, "history:");
     for record in &report.history {
         let _ = writeln!(out, "  {}", describe(record));
+    }
+    for closed in runtime::pending_closes(&store)? {
+        let _ = writeln!(
+            out,
+            "  not yet seen by a driver: thread-closed {}: {} by a person ({}): {}",
+            closed.thread,
+            closed.status,
+            source_text(&Some(closed.source.clone())),
+            closed.reason.replace('\n', " / ")
+        );
     }
     let _ = writeln!(out, "summaries:");
     if run.summaries.is_empty() {
@@ -770,6 +963,25 @@ pub(crate) fn describe(record: &Record) -> String {
             format!("work-rejected {}: {why}", stages.join(", "))
         }
         Event::Resumed { stages } => format!("resumed {}", stages.join(", ")),
+        Event::DriveStarted { resume, options } => {
+            let how = if *resume { "resume" } else { "drive" };
+            let mut limits = Vec::new();
+            if let Some(program) = &options.launcher {
+                limits.push(format!("launcher {program}"));
+            }
+            if let Some(seconds) = options.worker_timeout {
+                limits.push(format!("worker timeout {seconds} s"));
+            }
+            if options.launcher.is_none() {
+                if let Some(turns) = options.max_turns {
+                    limits.push(format!("max {turns} turns"));
+                }
+                if let Some(usd) = options.max_budget_usd {
+                    limits.push(format!("max {usd} USD"));
+                }
+            }
+            format!("drive-started ({how}): {}", limits.join(", "))
+        }
         Event::WorkerProgram {
             program,
             version,
@@ -816,18 +1028,27 @@ pub(crate) fn describe(record: &Record) -> String {
             )
         }
         Event::ItemAnswered {
-            id, answer, source, ..
+            id,
+            answer,
+            notes,
+            source,
         } => {
-            let from = match source {
-                Some(AnswerSource::Terminal) => "from a terminal".to_string(),
-                Some(AnswerSource::ControlRoom { session }) => format!(
-                    "from control-room session {}",
-                    session.chars().take(8).collect::<String>()
+            let from = source_text(source);
+            match notes.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                Some(notes) => format!(
+                    "item-answered {id}: {answer} ({from}), notes: {}",
+                    cut(notes, NOTES_CHARS)
                 ),
-                None => "source not recorded".to_string(),
-            };
-            format!("item-answered {id}: {answer} ({from})")
+                None => format!("item-answered {id}: {answer} ({from})"),
+            }
         }
+        Event::ThreadClosed(closed) => format!(
+            "thread-closed {}: {} by a person ({}): {}",
+            closed.thread,
+            closed.status,
+            source_text(&Some(closed.source.clone())),
+            closed.reason
+        ),
         Event::StartAllowed { stage, .. } => format!("start-allowed {}", node(stage)),
         Event::ChoiceNeeded { stage, eligible } => {
             format!("choice-needed {}: {}", node(stage), eligible.join(", "))
@@ -869,6 +1090,28 @@ pub(crate) fn describe(record: &Record) -> String {
     };
     // One line per event, whatever a reason or summary holds.
     format!("{} {}", record.at, detail.replace('\n', " / "))
+}
+
+/// Characters of an answer's notes on its `item-answered` line; the events keep them whole.
+const NOTES_CHARS: usize = 200;
+
+fn cut(text: &str, chars: usize) -> String {
+    if text.chars().count() > chars {
+        text.chars().take(chars - 1).collect::<String>() + "…"
+    } else {
+        text.to_string()
+    }
+}
+
+fn source_text(source: &Option<AnswerSource>) -> String {
+    match source {
+        Some(AnswerSource::Terminal) => "from a terminal".to_string(),
+        Some(AnswerSource::ControlRoom { session }) => format!(
+            "from control-room session {}",
+            session.chars().take(8).collect::<String>()
+        ),
+        None => "source not recorded".to_string(),
+    }
 }
 
 fn short(commit: &str) -> &str {

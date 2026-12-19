@@ -1,5 +1,6 @@
-//! Process groups. Every worker and `run` check runs in a group of its own, so ending the group
-//! ends whatever it started, and a terminal's Ctrl-C reaches the driver only.
+//! Process groups and trees. Every worker and `run` check runs in a group of its own, so a
+//! terminal's Ctrl-C reaches the driver only. Ending a worker ends its whole tree: Claude Code
+//! runs shell commands in process groups of their own, which ending the worker's group misses.
 
 use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -53,11 +54,18 @@ pub(crate) fn finish(
 ) -> io::Result<(ExitStatus, bool)> {
     let mut status = wait(child, limit)?;
     let timed_out = status.is_none();
+    // While the child lives: once it is gone, what it started belongs to init.
+    let tree = if timed_out {
+        descendants(child.id())?
+    } else {
+        Vec::new()
+    };
     if let Some(grace) = interrupt.filter(|_| timed_out) {
         signal(child.id(), "INT", false)?;
         status = wait(child, grace)?;
     }
     end_group(child.id(), Some(child))?;
+    end_processes(&tree)?;
     let status = match status {
         Some(status) => status,
         None => child.wait()?,
@@ -103,6 +111,88 @@ pub(crate) fn end_group(group: u32, mut leader: Option<&mut Child>) -> io::Resul
         child.wait()?;
     }
     Ok(())
+}
+
+/// Ends a worker the runtime didn't start in this process, or no longer waits for: its
+/// descendants are collected first, then its group is ended, then every descendant that is
+/// still alive, with the group it leads.
+pub(crate) fn end_tree(root: u32) -> io::Result<()> {
+    let tree = descendants(root)?;
+    end_group(root, None)?;
+    end_processes(&tree)
+}
+
+/// Every process below `root`, as `ps` shows their parents now, with whether each leads its
+/// own process group.
+fn descendants(root: u32) -> io::Result<Vec<(u32, bool)>> {
+    let output = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,pgid="])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()?;
+    let table: Vec<(u32, u32, u32)> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().map(|f| f.parse::<u32>().ok());
+            Some((fields.next()??, fields.next()??, fields.next()??))
+        })
+        .collect();
+    let mut found: Vec<(u32, bool)> = Vec::new();
+    let mut parents = vec![root];
+    while let Some(parent) = parents.pop() {
+        for &(pid, ppid, pgid) in &table {
+            if ppid == parent && pid != root && !found.iter().any(|(seen, _)| *seen == pid) {
+                found.push((pid, pgid == pid));
+                parents.push(pid);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// TERM to each process and to the group of each that leads one, KILL to what is still alive
+/// after the grace period.
+fn end_processes(tree: &[(u32, bool)]) -> io::Result<()> {
+    if tree.is_empty() {
+        return Ok(());
+    }
+    for &(pid, leads) in tree {
+        if leads {
+            signal(pid, "TERM", true)?;
+        }
+        signal(pid, "TERM", false)?;
+    }
+    let deadline = Instant::now() + GRACE;
+    loop {
+        let mut alive = false;
+        for &(pid, _) in tree {
+            alive |= process_alive(pid)?;
+        }
+        if !alive {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        sleep(POLL);
+    }
+    for &(pid, leads) in tree {
+        if leads {
+            signal(pid, "KILL", true)?;
+        }
+        signal(pid, "KILL", false)?;
+    }
+    Ok(())
+}
+
+fn process_alive(pid: u32) -> io::Result<bool> {
+    let output = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()?;
+    let stat = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok(!stat.is_empty() && !stat.starts_with('Z'))
 }
 
 /// Signals a whole group, or one process, with the `kill` program: std signals only its own

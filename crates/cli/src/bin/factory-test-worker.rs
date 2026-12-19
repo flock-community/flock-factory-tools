@@ -13,7 +13,8 @@
 //! `write` (`{path: content}` in the worktree, `null` removes), `shell` (`sh -c` in the
 //! worktree), `orf` (events appended with `factory review append`, as a file, on stdin and
 //! inline in turn), `factory` (argument lists run as `factory …`), `child` (start `sleep 60` in
-//! the worker's group and write its pid to this path), `sleep_ms`, then `stdout` (printed as
+//! the worker's group and write its pid to this path), `session_child` (the same with `setsid`,
+//! outside the worker's group), `sleep_ms`, then `stdout` (printed as
 //! is) or `result` (printed as JSON; `session_id` defaults to the request's session), and
 //! `exit` (default 0). A stage without plays ends `done`; a choice without one exits 1. What
 //! `orf`, `factory` and `shell` got back is appended to `calls` under `orf:<key>`,
@@ -359,6 +360,20 @@ impl<'a> Play<'a> {
         if let Some(pid_file) = play["child"].as_str() {
             let child = Command::new("sleep")
                 .arg("60")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            let temp = format!("{pid_file}.tmp");
+            fs::write(&temp, child.id().to_string()).map_err(|e| e.to_string())?;
+            fs::rename(&temp, pid_file).map_err(|e| e.to_string())?;
+        }
+        if let Some(pid_file) = play["session_child"].as_str() {
+            // As Claude Code runs a shell command: in a process group, here a session, of its
+            // own, so ending the worker's group misses it.
+            let child = Command::new("setsid")
+                .args(["sleep", "60"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

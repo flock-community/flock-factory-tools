@@ -9,8 +9,10 @@ pub const CONTROL_HOOKS: [(&str, &str); 2] = [
 ];
 
 /// `.claude/commands/factory.md`. It names no factory path, so it is the same on every machine:
-/// `run start` takes the factory this repository was last synced with.
+/// `run start` takes the factory this repository was last synced with. Closed to the model, as
+/// `gate.md` is, so a worker never sees either as a skill; a person still types them.
 pub(crate) const FACTORY_COMMAND: &str = r#"---
+disable-model-invocation: true
 description: Start a factory run from an idea or a file, or show what waits for you
 argument-hint: "[idea or file]"
 allowed-tools: Bash(factory run start:*), Bash(factory run status:*), Bash(factory run questions:*)
@@ -33,6 +35,7 @@ Do nothing else: the runtime runs the stages, not this session.
 
 /// `.claude/commands/gate.md`.
 pub(crate) const GATE_COMMAND: &str = r#"---
+disable-model-invocation: true
 description: Answer a gate or a question of a factory run
 argument-hint: "<id> <answer> [notes]"
 ---

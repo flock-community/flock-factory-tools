@@ -93,7 +93,7 @@ pub struct WorkerRun {
 /// Runs one worker process for `request` to its end: in the worktree, in a process group of
 /// its own, with `input` on stdin and its stderr appended to `stderr.log` in the worker's
 /// directory. While it runs, the request's `pid` file names it. Past `limit` it gets SIGINT,
-/// [`INTERRUPT_GRACE`] to print a result, and then its group is ended. Every launcher that
+/// [`INTERRUPT_GRACE`] to print a result, and then its tree is ended. Every launcher that
 /// starts a process goes through here, so `resume` and Ctrl-C find every worker the same way.
 pub fn run_worker(
     command: &mut Command,

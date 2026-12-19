@@ -105,6 +105,9 @@
                   "const": "no-open-blocking"
                 },
                 {
+                  "const": "no-own-open-blocking"
+                },
+                {
                   "type": "object",
                   "required": [
                     "tagBelow"

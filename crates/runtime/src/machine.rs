@@ -10,7 +10,10 @@ use profile::{Check, Edges, Factory, Stage, Target, When};
 use crate::event::{CheckPurpose, CheckResult, Event, StartMode};
 use crate::input::{answers_input, choice_input, render_causes, stage_input};
 use crate::seam::{LaunchResult, Publication, Resume, WorkerProgram};
-use crate::state::{AnswerSource, Cause, END, Item, ItemKind, Outcome, Phase, RunState, Status};
+use crate::state::{
+    AnswerSource, Cause, ClosedThread, DriveOptions, END, Item, ItemKind, Outcome, Phase, RunState,
+    Status,
+};
 
 /// DESIGN §3 rule 5: the foreman is asked three times at most.
 pub const CHOICE_ATTEMPTS: u32 = 3;
@@ -162,12 +165,21 @@ pub enum Fact {
         /// Where it was given, if the file says.
         source: Option<AnswerSource>,
     },
+    /// A close was found in `closed/`.
+    Closed(ClosedThread),
     /// The publisher was called.
     Published(Publication),
     /// `resume`: the worktree is back at the last commit.
     Resumed,
     /// A drive or resume took the run, with workers run by this program.
     Driving(WorkerProgram),
+    /// A drive or resume took the run with these options.
+    Options {
+        /// `resume` rather than `drive`.
+        resume: bool,
+        /// What it was given.
+        options: DriveOptions,
+    },
     /// Answer to [`Decision::Settle`].
     Settled,
 }
@@ -819,8 +831,16 @@ impl Turn<'_> {
             ) if !self.state.status.finished() => {
                 self.answered(id, answer, notes, source)?;
             }
+            (Fact::Closed(closed), _) if !self.state.status.finished() => {
+                self.emit(Event::ThreadClosed(closed));
+            }
+            (Fact::Closed(_), _) => return unexpected("a closed thread, the run being over,"),
             (Fact::Published(publication), Next::Publish) => {
                 self.emit(Event::Published { publication });
+            }
+            (Fact::Options { .. }, _) if self.state.status.finished() => {}
+            (Fact::Options { resume, options }, _) => {
+                self.emit(Event::DriveStarted { resume, options });
             }
             (Fact::Driving(_), _) if self.state.status.finished() => {}
             (Fact::Driving(program), _) => self.emit(Event::WorkerProgram {

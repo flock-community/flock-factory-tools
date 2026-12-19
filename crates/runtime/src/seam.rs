@@ -28,6 +28,12 @@ pub trait Launcher: Send + Sync {
     fn program(&self) -> Option<WorkerProgram> {
         None
     }
+
+    /// Whether `worker` has a shell, so its input may tell it to run commands. A plain
+    /// program can do anything.
+    fn shell(&self, _worker: &str) -> bool {
+        true
+    }
 }
 
 /// A launcher's program and the version it reported.
@@ -268,6 +274,10 @@ pub trait Review {
     fn read(&self) -> SeamResult<String>;
     /// Append one event, under ORF's writer rules.
     fn append(&self, event: &Value) -> SeamResult<()>;
+    /// Remove the log: the run ended with nothing beyond its base, so its branch goes too.
+    fn discard(&self) -> SeamResult<()> {
+        Ok(())
+    }
 }
 
 /// Runs `run` checks.
@@ -357,8 +367,10 @@ pub trait Processes {
     fn own_pid(&self) -> u32;
     /// When the process started, in any stable form; `None` when no such process exists.
     fn start_time(&self, pid: u32) -> SeamResult<Option<String>>;
-    /// Ends the process group that `pid` leads: a worker left behind by a driver that is gone.
-    fn end_group(&self, pid: u32) -> SeamResult<()>;
+    /// Ends the worker `pid` with its whole process tree: its descendants, collected first,
+    /// whatever group they are in, and the group it leads. A worker left behind by a driver
+    /// that is gone, or one the driver was asked to stop.
+    fn end_tree(&self, pid: u32) -> SeamResult<()>;
     /// The parent of a process; `None` when no such process exists.
     fn parent(&self, pid: u32) -> SeamResult<Option<u32>>;
 }
@@ -444,8 +456,8 @@ impl Processes for PsProcesses {
         Ok((output.status.success() && !started.is_empty()).then_some(started))
     }
 
-    fn end_group(&self, pid: u32) -> SeamResult<()> {
-        Ok(crate::process::end_group(pid, None)?)
+    fn end_tree(&self, pid: u32) -> SeamResult<()> {
+        Ok(crate::process::end_tree(pid)?)
     }
 
     fn parent(&self, pid: u32) -> SeamResult<Option<u32>> {

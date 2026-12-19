@@ -11,6 +11,7 @@ mod hook;
 mod review;
 mod run;
 mod sync;
+mod work;
 
 #[derive(Parser, Debug)]
 #[command(name = "factory", version)]
@@ -57,6 +58,11 @@ enum Command {
         #[command(subcommand)]
         command: review::ReviewCommand,
     },
+    /// For workers: change the run's worktree where your tools can't.
+    Work {
+        #[command(subcommand)]
+        command: work::WorkCommand,
+    },
 }
 
 fn main() -> ExitCode {
@@ -66,6 +72,7 @@ fn main() -> ExitCode {
         Command::Run { command } => run::run(command),
         Command::Hook { command } => hook::run(command),
         Command::Review { command } => review::run(command),
+        Command::Work { command } => work::run(command),
         Command::Sync {
             factory,
             product_repo,

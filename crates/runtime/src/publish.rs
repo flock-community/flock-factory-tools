@@ -20,9 +20,11 @@ const TITLE_CHARS: usize = 100;
 const NOTES_CHARS: usize = 200;
 
 /// The pull request's title and the run's result, `result.md`, which is the pull request's body.
-/// The title is the ticket key, when there is one, and the first line of the run's input; the
-/// body holds the ticket key, the run id, each stage's last summary in full, every check that ran
-/// with its result, every answer with where it came from, and a summary of the review.
+/// The title is the ticket key, when there is one, and the first line of the run's input. The
+/// body starts with the summary of the last stage that ended, which a factory can make the pull
+/// request's description; then the ticket key, the run id, why a failed run failed, every other
+/// stage's last summary in full, every check that ran with its result, every answer with its
+/// question and where it came from, the threads a person closed, and a summary of the review.
 pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (String, String) {
     let first = state
         .input
@@ -39,17 +41,29 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
     }
 
     let mut body = String::new();
+    let (last, others) = match state.summaries.split_last() {
+        Some((last, others)) => (Some(last), others),
+        None => (None, &[][..]),
+    };
+    if let Some(last) = last {
+        let _ = writeln!(body, "{}\n", last.summary.trim());
+    }
     if let Some(ticket) = &state.ticket {
         let _ = writeln!(body, "Ticket: {ticket}");
     }
     let _ = writeln!(body, "Run: {}", state.id);
+    if let Some(failure) = &state.failure {
+        let _ = writeln!(body, "Failed: {}", failure.trim().replace('\n', " / "));
+    }
 
-    body.push_str("\n## Stages\n\n");
-    if state.summaries.is_empty() {
-        body.push_str("None.\n");
+    if last.is_none() {
+        body.push_str("\n## Stages\n\nNone.\n");
+    }
+    if !others.is_empty() {
+        body.push_str("\n## Stages\n\n");
     }
     // Whole: a ticket run's tickets exist nowhere else.
-    for (index, summary) in state.summaries.iter().enumerate() {
+    for (index, summary) in others.iter().enumerate() {
         if index > 0 {
             body.push('\n');
         }
@@ -95,7 +109,8 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
 }
 
 /// DESIGN §4: nothing proves a person answered, so the pull request shows every answer and
-/// where it came from, for the person to spot one they didn't give before they merge.
+/// where it came from, for the person to spot one they didn't give before they merge; and every
+/// thread a person closed.
 fn answers(state: &RunState, records: &[Record]) -> String {
     let one_line = |text: &str| text.trim().replace('\n', " / ");
     let mut out = String::new();
@@ -119,7 +134,11 @@ fn answers(state: &RunState, records: &[Record]) -> String {
                 item.gate.as_deref().unwrap_or("?"),
                 item.round
             ),
-            ItemKind::Question => format!("question of `{stage}`"),
+            ItemKind::Question => format!(
+                "question of `{stage}`, round {}, \"{}\"",
+                item.round,
+                one_line(&item.prompt)
+            ),
             ItemKind::Escalation => format!("escalation of `{stage}`, round {}", item.round),
         };
         let notes = match notes.as_deref().map(one_line) {
@@ -146,6 +165,24 @@ fn answers(state: &RunState, records: &[Record]) -> String {
             one_line(answer),
             record.at
         );
+    }
+    for record in records {
+        if let Event::ThreadClosed(closed) = &record.event {
+            let source = match &closed.source {
+                AnswerSource::Terminal => "from a terminal".to_string(),
+                AnswerSource::ControlRoom { session } => {
+                    format!("from control-room session {session}")
+                }
+            };
+            let _ = writeln!(
+                out,
+                "- Thread `{}` closed as `{}` by a person, {source}: {} — {}",
+                closed.thread,
+                closed.status,
+                one_line(&closed.reason),
+                record.at
+            );
+        }
     }
     if out.is_empty() {
         return out;

@@ -319,11 +319,40 @@ fn ending_a_group_ends_every_process_in_it() {
     let started = PsProcesses.start_time(leader.id()).unwrap();
     assert!(started.is_some());
 
-    PsProcesses.end_group(leader.id()).unwrap();
+    PsProcesses.end_tree(leader.id()).unwrap();
     leader.wait().unwrap();
     assert!(!alive(inner));
     // A group that is gone is no error.
-    PsProcesses.end_group(leader.id()).unwrap();
+    PsProcesses.end_tree(leader.id()).unwrap();
+}
+
+#[test]
+fn ending_a_tree_ends_a_child_in_a_session_of_its_own() {
+    let dir = Repo::new("tree");
+    let pid_file = dir.0.join("inner.pid");
+    let mut leader = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "setsid sleep 30 & echo $! > {}; wait",
+            pid_file.display()
+        ))
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    wait_until("the inner process runs", || {
+        fs::read_to_string(&pid_file).is_ok_and(|t| t.ends_with('\n'))
+    });
+    let inner: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    PsProcesses.end_tree(leader.id()).unwrap();
+    leader.wait().unwrap();
+    assert!(
+        !alive(inner),
+        "a child outside the worker's group is ended too"
+    );
 }
 
 // ---- launcher

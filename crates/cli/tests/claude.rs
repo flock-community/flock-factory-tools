@@ -2,10 +2,11 @@
 //! through a link of that name: the flags it is given, how its result is read, and a run
 //! driven end to end from a synced fixture factory.
 
+mod common;
+
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -35,23 +36,13 @@ struct Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            let _ = fs::remove_dir_all(&self.root);
-        }
+        common::clean_up(&self.root);
     }
 }
 
 impl Env {
     fn new(name: &str) -> Env {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "factory-claude-{name}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = common::temp_root("factory-claude", name);
         let env = Env {
             repo: root.join("product"),
             bin: root.join("bin"),
@@ -147,7 +138,7 @@ impl Env {
         stdout
     }
 
-    fn spawn(&self, args: &[&str]) -> (Child, PathBuf, PathBuf) {
+    fn spawn(&self, args: &[&str]) -> (common::Spawned, PathBuf, PathBuf) {
         let (out, err) = (self.root.join("drive.out"), self.root.join("drive.err"));
         let child = self
             .command(env!("CARGO_BIN_EXE_factory"), &self.repo)
@@ -156,7 +147,7 @@ impl Env {
             .stderr(File::create(&err).unwrap())
             .spawn()
             .unwrap();
-        (child, out, err)
+        (common::Spawned(child), out, err)
     }
 
     /// `factory sync` of the fixture into the product repository, committed.
@@ -1026,6 +1017,20 @@ fn a_synced_run_goes_to_done_through_a_question_and_a_write_outside_the_rules() 
         assert_eq!(call["cwd"], json!(env.run_dir(&run).join("worktree")));
     }
 
+    // The writer has no shell, so it is told nothing of one; the builder has.
+    let told = writer[0]["stdin"].as_str().unwrap();
+    assert!(
+        !told.contains("## The shell") && !told.contains("git diff"),
+        "{told}"
+    );
+    let builder = env.calls("builder");
+    let told = builder[0]["stdin"].as_str().unwrap();
+    assert!(
+        told.contains("## The shell") && told.contains("factory work rm <path>"),
+        "{told}"
+    );
+    assert!(told.contains("git diff"), "{told}");
+
     // The write outside the builder's rules failed its stage and is gone.
     let rejected = env.of(&run, "work-rejected");
     assert_eq!(rejected.len(), 1, "{rejected:?}");
@@ -1089,5 +1094,167 @@ fn a_synced_run_goes_to_done_through_a_question_and_a_write_outside_the_rules() 
             "summaries:\n  define, round 1:\n    Wrote two tickets:\n    T-1: Show the price in euros.\n    T-2: Round to cents.\n"
         ),
         "{status}"
+    );
+}
+
+#[test]
+fn work_rm_deletes_only_what_the_worker_may_write_and_nothing_when_one_path_is_refused() {
+    let env = Env::new("work-rm");
+    fs::create_dir_all(env.repo.join("src")).unwrap();
+    fs::write(env.repo.join("src/old.txt"), "old\n").unwrap();
+    fs::write(env.repo.join("src/keep.txt"), "keep\n").unwrap();
+    env.git(&["add", "src"]);
+    env.git(&["commit", "-q", "-m", "sources"]);
+    env.synced();
+    env.plays(json!({
+        "choice:foreman": [{ "result": { "structured_output": { "choice": "build" } } }],
+        "builder": [{
+            "write": { "src/probe.txt": "probe\n" },
+            "shell": "ln -s ../.. src/up",
+            "factory": [
+                ["work", "rm", "src/keep.txt", "README.md"],
+                ["work", "rm", "../run.json"],
+                ["work", "rm", ".claude/settings.json"],
+                ["work", "rm", "src/up/run.json"],
+                ["work", "rm", "src/probe.txt", "src/old.txt", "src/up"]
+            ]
+        }],
+    }));
+    let fixture = fixture();
+    let run = env
+        .ok(&[
+            "run",
+            "start",
+            fixture.to_str().unwrap(),
+            "--idea",
+            "Tidy up.",
+        ])
+        .trim()
+        .to_string();
+    let (code, stdout, stderr) = env.factory(&["run", "drive", &run]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+
+    let calls = env.calls("factory:builder");
+    assert_eq!(calls.len(), 5, "{calls:?}");
+    let said = |n: usize| {
+        (
+            calls[n]["code"].as_i64().unwrap(),
+            calls[n]["stdout"].as_str().unwrap().to_string(),
+            calls[n]["stderr"].as_str().unwrap().to_string(),
+        )
+    };
+    let (code, _, stderr) = said(0);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("nothing was deleted"), "{stderr}");
+    assert!(
+        stderr.contains("README.md: no write rule of `builder` covers README.md"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("src/keep.txt:"), "{stderr}");
+    let (code, _, stderr) = said(1);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("outside the run's worktree"), "{stderr}");
+    let (code, _, stderr) = said(2);
+    assert_eq!(code, 1);
+    assert!(
+        stderr.contains(".claude is not a worker's to delete from"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = said(3);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("outside the run's worktree"), "{stderr}");
+    let (code, stdout, stderr) = said(4);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        "removed src/probe.txt\nremoved src/old.txt\nremoved src/up\n"
+    );
+    assert!(env.run_dir(&run).join("run.json").exists());
+
+    // The deletion is in the quiet point's commit; what was refused is still there.
+    let branch = format!("factory/{run}");
+    let files = env.git(&["ls-tree", "-r", "--name-only", &branch]);
+    assert!(
+        files.contains("src/keep.txt") && files.contains("README.md"),
+        "{files}"
+    );
+    assert!(
+        !files.contains("src/old.txt") && !files.contains("src/probe.txt"),
+        "{files}"
+    );
+    assert!(!files.contains("src/up"), "{files}");
+    let commit = env.git(&["show", "--name-status", "--format=%s", &branch]);
+    assert!(commit.contains("D\tsrc/old.txt"), "{commit}");
+
+    let (code, stdout, stderr) = env.factory(&["work", "rm", "README.md"]);
+    assert_eq!(code, 2, "{stdout}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(
+        stderr.starts_with("factory work rm: this command is for workers"),
+        "{stderr}"
+    );
+    assert!(env.repo.join("README.md").exists());
+}
+
+#[test]
+fn resume_without_limits_keeps_the_ones_the_last_drive_was_given() {
+    let env = Env::new("resume-limits");
+    env.synced();
+    env.plays(json!({
+        "choice:foreman": [{ "result": { "structured_output": { "choice": "build" } } }],
+        "builder": [{ "exit": 143, "stdout": "" }, {}],
+    }));
+    let fixture = fixture();
+    let run = env
+        .ok(&[
+            "run",
+            "start",
+            fixture.to_str().unwrap(),
+            "--idea",
+            "Euros.",
+        ])
+        .trim()
+        .to_string();
+    let limits = [
+        "--max-turns",
+        "20",
+        "--max-budget-usd",
+        "1.5",
+        "--worker-timeout",
+        "120",
+    ];
+    let mut args = vec!["run", "drive", run.as_str()];
+    args.extend(limits);
+    let (code, stdout, stderr) = env.factory(&args);
+    assert_eq!(code, 3, "{stdout}\n{stderr}");
+    assert_eq!(
+        stderr.trim(),
+        format!("factory run: interrupted; go on with `factory run resume {run}`")
+    );
+    let (code, stdout, stderr) = env.factory(&["run", "resume", &run]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+
+    let builder = env.calls("builder");
+    assert_eq!(builder.len(), 2);
+    for call in &builder {
+        let args = argv(call);
+        let at = args.iter().position(|a| a == "--max-turns").unwrap();
+        assert_eq!(
+            args[at..at + 4],
+            ["--max-turns", "20", "--max-budget-usd", "1.5"]
+        );
+    }
+    let drives = env.of(&run, "drive-started");
+    assert_eq!(drives.len(), 2, "{drives:?}");
+    for (drive, resume) in drives.iter().zip([false, true]) {
+        assert_eq!(drive["resume"], resume);
+        assert_eq!(drive["max_turns"], 20);
+        assert_eq!(drive["max_budget_usd"], 1.5);
+        assert_eq!(drive["worker_timeout"], 120.0);
+        assert!(drive.get("launcher").is_none());
+    }
+    assert!(
+        stdout.contains("drive-started (resume): worker timeout 120 s, max 20 turns, max 1.5 USD"),
+        "{stdout}"
     );
 }

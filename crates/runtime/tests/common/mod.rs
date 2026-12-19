@@ -162,7 +162,7 @@ impl Processes for FakeProcesses {
         Ok(self.0.lock().unwrap().get(&pid).cloned())
     }
 
-    fn end_group(&self, pid: u32) -> SeamResult<()> {
+    fn end_tree(&self, pid: u32) -> SeamResult<()> {
         self.1.lock().unwrap().push(pid);
         self.gone(pid);
         Ok(())
@@ -418,9 +418,15 @@ pub struct ScriptedLauncher {
     calls: Mutex<Vec<LaunchRequest>>,
     running: Arc<AtomicUsize>,
     most: Arc<AtomicUsize>,
+    no_shell: Mutex<BTreeSet<String>>,
 }
 
 impl ScriptedLauncher {
+    /// This worker has no shell, as a Claude Code worker whose tools leave out `Bash`.
+    pub fn without_shell(&self, worker: &str) {
+        self.no_shell.lock().unwrap().insert(worker.to_string());
+    }
+
     pub fn then(
         &self,
         stage: &str,
@@ -498,6 +504,10 @@ impl ScriptedLauncher {
 }
 
 impl Launcher for ScriptedLauncher {
+    fn shell(&self, worker: &str) -> bool {
+        !self.no_shell.lock().unwrap().contains(worker)
+    }
+
     fn launch(&self, request: &LaunchRequest) -> LaunchResult {
         self.calls.lock().unwrap().push(request.clone());
         let key = match &request.purpose {
@@ -681,6 +691,7 @@ impl World {
                 calls: Mutex::new(Vec::new()),
                 running: Arc::new(AtomicUsize::new(0)),
                 most: Arc::new(AtomicUsize::new(0)),
+                no_shell: Mutex::new(BTreeSet::new()),
             },
             clock,
             workspace,

@@ -620,6 +620,40 @@ fn several_checks_keep_their_order() {
     );
 }
 
+#[test]
+fn no_own_open_blocking_is_its_own_check() {
+    let dir = fixture("own-blocking");
+    edit(
+        &dir,
+        "factory.yaml",
+        "checks: [{ run: \"./gradlew check\", timeout: 1800 }]",
+        "checks: [{ orf: no-own-open-blocking }, { orf: no-open-blocking }]",
+    );
+    let factory = clean(&dir);
+    let check = factory
+        .blueprint
+        .stage("verify-build")
+        .unwrap()
+        .check
+        .clone();
+    assert_eq!(
+        check.unwrap().checks,
+        [Check::NoOwnOpenBlocking, Check::NoOpenBlocking]
+    );
+}
+
+#[test]
+fn an_unknown_orf_check_is_refused() {
+    let dir = fixture("unknown-orf");
+    edit(
+        &dir,
+        "factory.yaml",
+        "checks: [{ run: \"./gradlew check\", timeout: 1800 }]",
+        "checks: [{ orf: no-blocking-at-all }]",
+    );
+    assert!(profile::load(&dir).has_errors());
+}
+
 // --- line endings and frontmatter ---
 
 fn to_crlf(dir: &Path) {

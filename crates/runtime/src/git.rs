@@ -247,4 +247,9 @@ impl Review for RefReview {
         self.log.append(event)?;
         Ok(())
     }
+
+    fn discard(&self) -> SeamResult<()> {
+        git(self.log.repo(), &["update-ref", "-d", self.log.name()])?;
+        Ok(())
+    }
 }

@@ -2,11 +2,12 @@
 //! JSON Claude Code gives a hook, in a product repository with runs driven by the scripted
 //! worker program.
 
+mod common;
+
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -33,9 +34,7 @@ struct Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            let _ = fs::remove_dir_all(&self.root);
-        }
+        common::clean_up(&self.root);
     }
 }
 
@@ -73,15 +72,7 @@ fn quote(text: &str) -> String {
 
 impl Env {
     fn new(name: &str) -> Env {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "factory-hook-{name}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = common::temp_root("factory-hook", name);
         let env = Env {
             repo: root.join("product"),
             factory: root.join("factory"),
@@ -163,14 +154,16 @@ impl Env {
             .to_string()
     }
 
-    fn spawn_drive(&self, run: &str) -> Child {
-        self.command(env!("CARGO_BIN_EXE_factory"), &self.repo)
-            .args(["run", "drive", run, "--launcher"])
-            .arg(env!("CARGO_BIN_EXE_factory-test-worker"))
-            .stdout(File::create(self.root.join(format!("drive-{run}.out"))).unwrap())
-            .stderr(File::create(self.root.join(format!("drive-{run}.err"))).unwrap())
-            .spawn()
-            .unwrap()
+    fn spawn_drive(&self, run: &str) -> common::Spawned {
+        common::Spawned(
+            self.command(env!("CARGO_BIN_EXE_factory"), &self.repo)
+                .args(["run", "drive", run, "--launcher"])
+                .arg(env!("CARGO_BIN_EXE_factory-test-worker"))
+                .stdout(File::create(self.root.join(format!("drive-{run}.out"))).unwrap())
+                .stderr(File::create(self.root.join(format!("drive-{run}.err"))).unwrap())
+                .spawn()
+                .unwrap(),
+        )
     }
 
     fn questions(&self, run: &str) -> Vec<Value> {
@@ -291,7 +284,7 @@ impl Env {
     }
 }
 
-fn finish(mut driver: Child) -> i32 {
+fn finish(mut driver: common::Spawned) -> i32 {
     let start = Instant::now();
     loop {
         if let Some(status) = driver.try_wait().unwrap() {
@@ -626,6 +619,8 @@ fn pre_tool_denies_the_human_commands_in_every_form() {
         "nohup factory run drive > drive.log 2>&1 &",
         "(factory run resume)",
         "{ factory run drive; }",
+        "factory run close bug-1 wontfix 'Not a bug.'",
+        "env -u CLAUDECODE factory run close --run 20261218-153000 bug-1 resolved fixed",
     ];
     for command in denied {
         let out = env.tool(&env.repo, "Bash", json!({ "command": command }));

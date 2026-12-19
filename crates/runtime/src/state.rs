@@ -90,6 +90,64 @@ pub struct RunState {
     pub summaries: Vec<Summary>,
     /// Rounds past `x-max-rounds` that escalation answers allowed, for every stage alike.
     pub granted: u64,
+    /// Review threads a person closed with `run close`, in the order the driver saw them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<ClosedThread>,
+    /// The last result of every check that has run, in the order each first ran.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CheckRan>,
+    /// What the last `drive` or `resume` was given; `None` before the first one recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<DriveOptions>,
+}
+
+/// A review thread a person closed (`run close`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ClosedThread {
+    /// `closed/<id>.json`: the order `run close` was called in.
+    pub id: String,
+    /// The thread root's comment id.
+    pub thread: String,
+    /// `resolved` or `wontfix`.
+    pub status: String,
+    /// Why, as the ORF event's `status_reason`.
+    pub reason: String,
+    /// Where it was given.
+    pub source: AnswerSource,
+}
+
+/// A check's last result in this run, for every later worker's input.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct CheckRan {
+    /// The stage it belongs to; `None` for the edges of the run's start.
+    pub stage: Option<String>,
+    /// The stage's round when it last ran.
+    pub round: u64,
+    /// A stage's check, or one of its edges' conditions.
+    pub purpose: CheckPurpose,
+    /// As in [`crate::CheckResult::check`].
+    pub check: String,
+    /// Whether it passed.
+    pub passed: bool,
+}
+
+/// What a `drive` or `resume` was given, recorded so the next one without them keeps them
+/// (DESIGN §3, "There is no daemon").
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct DriveOptions {
+    /// The worker program of `--launcher`; `None` for Claude Code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launcher: Option<String>,
+    /// Seconds a worker may run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_timeout: Option<f64>,
+    /// Claude Code's `--max-turns`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<u32>,
+    /// Claude Code's `--max-budget-usd`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_budget_usd: Option<f64>,
 }
 
 /// One stage in one run.
@@ -394,6 +452,8 @@ impl RunState {
             | Event::Interrupted { .. }
             | Event::Resumed { .. }
             | Event::WorkerProgram { .. } => {}
+            Event::DriveStarted { options, .. } => self.options = Some(options.clone()),
+            Event::ThreadClosed(closed) => self.closed.push(closed.clone()),
             Event::ChoiceStarted { stage, .. } => self.node_mut(stage).choices += 1,
             Event::RunStarted { base, head } => {
                 self.base = Some(base.clone());
@@ -459,14 +519,33 @@ impl RunState {
                 }
             }
             Event::ChecksEvaluated {
-                stage: Some(stage),
-                purpose: CheckPurpose::Checks,
+                stage,
+                round,
+                purpose,
                 results,
-                ..
-            } if results.iter().all(|result| result.passed) => {
-                self.node_mut(&Some(stage.clone())).phase = Phase::Checked;
+            } => {
+                for result in results {
+                    let ran = CheckRan {
+                        stage: stage.clone(),
+                        round: *round,
+                        purpose: *purpose,
+                        check: result.check.clone(),
+                        passed: result.passed,
+                    };
+                    let same = |c: &CheckRan| {
+                        c.stage == ran.stage && c.purpose == ran.purpose && c.check == ran.check
+                    };
+                    match self.checks.iter_mut().find(|c| same(c)) {
+                        Some(earlier) => *earlier = ran,
+                        None => self.checks.push(ran),
+                    }
+                }
+                if let (Some(stage), CheckPurpose::Checks) = (stage, purpose)
+                    && results.iter().all(|result| result.passed)
+                {
+                    self.node_mut(&Some(stage.clone())).phase = Phase::Checked;
+                }
             }
-            Event::ChecksEvaluated { .. } => {}
             Event::StageFailed {
                 stage, to, causes, ..
             } => {
@@ -684,6 +763,9 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         items: Vec::new(),
         granted: 0,
         summaries: Vec::new(),
+        closed: Vec::new(),
+        checks: Vec::new(),
+        options: None,
     };
     for event in events {
         state.apply(event);

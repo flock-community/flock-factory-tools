@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::error::Error;
 use crate::event::{CheckResult, Record};
-use crate::input::{review_input, stage_ending};
+use crate::input::{review_input, run_context, stage_ending};
 use crate::machine::{self, Choice, Decision, Exit, Fact, Launch, Started};
 use crate::publish::pull_request;
 use crate::review;
@@ -22,7 +22,7 @@ use crate::seam::{
     Clock, CommandRequest, Commands, Ids, LaunchRequest, LaunchResult, Launcher, Processes,
     PublishRequest, Publisher, Purpose, Review, SeamError, Workspace, WriteRules,
 };
-use crate::state::{RunState, Status};
+use crate::state::{ClosedThread, DriveOptions, RunState, Status};
 use crate::store::{LockFile, Store};
 
 /// How often the driver looks at its stop flag while workers run.
@@ -79,6 +79,7 @@ pub struct Driver<'a> {
     state: RunState,
     observer: Option<Observer<'a>>,
     stop: Option<&'a AtomicBool>,
+    options: Option<DriveOptions>,
 }
 
 fn seam(seam: &'static str) -> impl FnOnce(SeamError) -> Error {
@@ -104,6 +105,7 @@ impl<'a> Driver<'a> {
             state,
             observer: None,
             stop: None,
+            options: None,
         })
     }
 
@@ -112,11 +114,16 @@ impl<'a> Driver<'a> {
         self.observer = Some(Box::new(observer));
     }
 
-    /// Once `flag` is set, the driver ends its running workers' process groups, records their
+    /// Once `flag` is set, the driver ends its running workers' process trees, records their
     /// batch as interrupted and returns [`Progress::Interrupted`] at the next step. A signal
     /// handler sets it; tests set it themselves.
     pub fn stop_when(&mut self, flag: &'a AtomicBool) {
         self.stop = Some(flag);
+    }
+
+    /// Records what this drive was given in the run's events, once it has the lock.
+    pub fn record_options(&mut self, options: DriveOptions) {
+        self.options = Some(options);
     }
 
     fn stopped(&self) -> bool {
@@ -182,6 +189,9 @@ impl<'a> Driver<'a> {
             .map_err(seam("workspace"))?;
             self.fact(Fact::Resumed)?;
         }
+        if let Some(options) = self.options.clone() {
+            self.fact(Fact::Options { resume, options })?;
+        }
         if let Some(program) = self.seams.launcher.program() {
             self.fact(Fact::Driving(program))?;
         }
@@ -194,7 +204,7 @@ impl<'a> Driver<'a> {
         }
     }
 
-    /// Ends the process group of every worker whose `pid` file is still there: its driver
+    /// Ends the process tree of every worker whose `pid` file is still there: its driver
     /// died before it. Only a process with the recorded start time is that worker.
     fn stop_leftover_workers(&self) -> Result<(), Error> {
         let processes = self.seams.processes;
@@ -206,7 +216,7 @@ impl<'a> Driver<'a> {
                     == Some(held.started)
             {
                 processes
-                    .end_group(held.pid)
+                    .end_tree(held.pid)
                     .map_err(seam("process table"))?;
             }
             std::fs::remove_file(&file).map_err(|source| Error::Io { path: file, source })?;
@@ -256,14 +266,25 @@ impl<'a> Driver<'a> {
                         .publish(&request)
                         .map_err(seam("publisher"))?;
                     // DESIGN §3 rule 11: the branch holds the work, so the worktree goes; a
-                    // branch with nothing beyond the base holds nothing and goes too. The work
+                    // branch with nothing beyond the base holds nothing and goes too, with the
+                    // review of nothing. The work
                     // is published by now, so a failure here is told, not fatal.
                     let empty = request.head == request.base;
-                    match seams.workspace.finish(empty) {
-                        Ok(()) if empty => publication
-                            .note
-                            .push_str("; the worktree and the empty branch were removed"),
+                    let finished = seams.workspace.finish(empty).and_then(|()| {
+                        if empty {
+                            seams.review.discard()
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    match finished {
+                        Ok(()) if empty => publication.note.push_str(
+                            "; the worktree, the empty branch and its review ref were removed",
+                        ),
                         Ok(()) => publication.note.push_str("; the worktree was removed"),
+                        Err(error) if empty => publication.note.push_str(&format!(
+                            "; the worktree, the empty branch or its review ref could not be removed: {error}"
+                        )),
                         Err(error) => publication
                             .note
                             .push_str(&format!("; the worktree could not be removed: {error}")),
@@ -272,7 +293,12 @@ impl<'a> Driver<'a> {
                     self.fact(Fact::Published(publication))?;
                 }
                 Decision::Finished(Status::Done) => return Ok(Progress::Done),
-                Decision::Finished(_) => return Ok(Progress::Failed),
+                Decision::Finished(_) => {
+                    // DESIGN §3 rule 11: a failed run has its result too; its worktree stays
+                    // and nothing is pushed.
+                    self.write_result()?;
+                    return Ok(Progress::Failed);
+                }
             }
         }
     }
@@ -320,11 +346,7 @@ impl<'a> Driver<'a> {
     /// The run's result, from its events and its review: `result.md`, written before the
     /// publisher sees it, which is also the pull request's body.
     fn publish_request(&self) -> Result<PublishRequest, Error> {
-        let records = self.store.events()?;
-        let review = self.seams.review.read().map_err(seam("review"))?;
-        let (title, body) = pull_request(&self.state, &records, &review);
-        let body_file = self.store.dir().join("result.md");
-        self.store.write(&body_file, &body)?;
+        let (title, body, body_file) = self.write_result()?;
         let head = self.state.head.clone().unwrap_or_default();
         Ok(PublishRequest {
             run: self.state.id.clone(),
@@ -336,6 +358,17 @@ impl<'a> Driver<'a> {
             body,
             body_file,
         })
+    }
+
+    /// Writes `result.md` from the run's events and its review; returns the pull request's
+    /// title, the body and the file.
+    fn write_result(&self) -> Result<(String, String, PathBuf), Error> {
+        let records = self.store.events()?;
+        let review = self.seams.review.read().map_err(seam("review"))?;
+        let (title, body) = pull_request(&self.state, &records, &review);
+        let body_file = self.store.dir().join("result.md");
+        self.store.write(&body_file, &body)?;
+        Ok((title, body, body_file))
     }
 
     /// Hands a fact to the machine and writes what follows from it: first the events, then
@@ -363,10 +396,24 @@ impl<'a> Driver<'a> {
         Ok(records.len())
     }
 
-    /// Answers that `run answer` wrote since the last look, in the order their items opened.
+    /// Threads `run close` closed and answers `run answer` wrote since the last look; the
+    /// answers in the order their items opened.
     fn ingest(&mut self) -> Result<(), Error> {
         if self.state.status.finished() {
             return Ok(());
+        }
+        // Before the answers: a stage an answer starts must see the threads closed with it.
+        for (id, file) in self.store.closes()? {
+            if self.state.closed.iter().any(|closed| closed.id == id) {
+                continue;
+            }
+            self.fact(Fact::Closed(ClosedThread {
+                id,
+                thread: file.thread,
+                status: file.status,
+                reason: file.reason,
+                source: file.source,
+            }))?;
         }
         let open: Vec<String> = self.state.open_items().map(|i| i.id.clone()).collect();
         for id in open {
@@ -429,19 +476,28 @@ impl<'a> Driver<'a> {
         let review = review_input(&log);
         // The log only grows, so what a worker appends during this start comes after this line.
         let mark = log.lines().count();
+        let launcher = self.seams.launcher;
         let requests: Vec<LaunchRequest> = batch
             .iter()
             .map(|launch| {
                 let stage = self.factory.blueprint.stage(&launch.stage);
+                let shell = launcher.shell(&launch.worker);
                 let ending = stage.map_or(String::new(), |stage| {
-                    stage_ending(stage, launch.round, launch.launch)
+                    stage_ending(stage, launch.round, launch.launch, shell)
                 });
+                // One batch runs in one worktree at once.
+                let alongside: Vec<String> = batch
+                    .iter()
+                    .filter(|other| other.stage != launch.stage)
+                    .map(|other| other.stage.clone())
+                    .collect();
+                let context = run_context(&self.state, shell, &alongside);
                 LaunchRequest {
                     purpose: Purpose::Stage,
                     stage: Some(launch.stage.clone()),
                     worker: launch.worker.clone(),
                     round: launch.round,
-                    input: format!("{}{review}{ending}", launch.input),
+                    input: format!("{}{context}{review}{ending}", launch.input),
                     dir: self.store.worker_dir(&launch.stage, launch.round),
                     worktree: self.store.worktree(),
                     session: match &launch.resume {
@@ -511,6 +567,7 @@ impl<'a> Driver<'a> {
             Some(stage) => self.store.worker_dir(stage, choice.round),
             None => self.store.dir().join("workers").join("start"),
         };
+        let shell = self.seams.launcher.shell(&choice.worker);
         let request = LaunchRequest {
             purpose: Purpose::Choice {
                 eligible: choice.eligible,
@@ -519,7 +576,12 @@ impl<'a> Driver<'a> {
             stage: choice.stage,
             worker: choice.worker,
             round: choice.round,
-            input: format!("{}{}", choice.input, self.review_input()?),
+            input: format!(
+                "{}{}{}",
+                choice.input,
+                run_context(&self.state, shell, &[]),
+                self.review_input()?
+            ),
             dir: dir.join(format!("choice-{}", choice.number)),
             worktree: self.store.worktree(),
             session: self.seams.ids.session_id(),
@@ -554,6 +616,10 @@ impl<'a> Driver<'a> {
         round: u64,
         checks: &[Check],
     ) -> Result<Vec<CheckResult>, Error> {
+        let worker = stage
+            .as_deref()
+            .and_then(|name| self.factory.blueprint.stage(name))
+            .map(|stage| stage.worker.as_str());
         // One reading of the review for all checks of a step: they judge the same commit.
         let mut view: Option<Result<Value, String>> = None;
         let mut results = Vec::new();
@@ -582,7 +648,7 @@ impl<'a> Driver<'a> {
                         view = Some(review::view(&text));
                     }
                     match view.as_ref() {
-                        Some(Ok(view)) => review::judge(orf_check, view),
+                        Some(Ok(view)) => review::judge(orf_check, view, worker),
                         Some(Err(invalid)) => (false, invalid.clone()),
                         None => (false, String::new()),
                     }
@@ -623,7 +689,7 @@ fn tail(output: &str) -> String {
 impl Driver<'_> {
     /// Runs the batch's workers at the same time and returns their results in the order they
     /// ended, and whether the driver was asked to stop meanwhile. Once it is, every worker
-    /// still running has its process group ended.
+    /// still running has its process tree ended.
     fn run_all(&self, requests: &[LaunchRequest]) -> (Vec<(usize, LaunchResult)>, bool) {
         let launcher = self.seams.launcher;
         if self.stop.is_none()
@@ -662,7 +728,7 @@ impl Driver<'_> {
         (results, self.stopped())
     }
 
-    /// Ends the process group of the worker its launcher recorded in `pid_file`, once. A
+    /// Ends the process tree of the worker its launcher recorded in `pid_file`, once. A
     /// worker whose launcher hasn't written the file yet is ended at a later look.
     fn end_worker(&self, pid_file: &Path, ended: &mut BTreeSet<u32>) {
         let processes = self.seams.processes;
@@ -676,8 +742,8 @@ impl Driver<'_> {
             return;
         }
         if processes.start_time(held.pid).ok().flatten() == Some(held.started) {
-            // A group that can't be ended now is tried again at the next look.
-            if processes.end_group(held.pid).is_ok() {
+            // A tree that can't be ended now is tried again at the next look.
+            if processes.end_tree(held.pid).is_ok() {
                 ended.insert(held.pid);
             }
         }

@@ -256,6 +256,8 @@ pub enum Check {
     },
     /// `{ orf: no-open-blocking }`.
     NoOpenBlocking,
+    /// `{ orf: no-own-open-blocking }`: only thread roots whose author is the stage's worker.
+    NoOwnOpenBlocking,
     /// `{ orf: { tagBelow: { id, value } } }`.
     TagBelow {
         /// The exact tag id.
