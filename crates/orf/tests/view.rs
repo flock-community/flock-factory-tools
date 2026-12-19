@@ -6,7 +6,7 @@ use std::path::Path;
 use orf::{Diagnostic, Rule, Severity, validate_view};
 use serde_json::{Value, json};
 
-const NAMES: [&str; 3] = ["minimal", "full", "rework"];
+const NAMES: [&str; 4] = ["minimal", "full", "rework", "graded"];
 const CORE: [&str; 6] = [
     "assumption",
     "untested",
@@ -104,9 +104,10 @@ fn example_views_have_no_errors() {
 }
 
 #[test]
-fn minimal_and_full_are_warning_free() {
+fn minimal_full_and_graded_are_warning_free() {
     assert_eq!(found(&example("minimal")), none());
     assert_eq!(found(&example("full")), none());
+    assert_eq!(found(&example("graded")), none());
 }
 
 #[test]

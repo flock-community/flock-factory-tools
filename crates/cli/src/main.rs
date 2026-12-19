@@ -12,6 +12,7 @@ mod hook;
 mod review;
 mod run;
 mod sync;
+mod view;
 mod work;
 
 #[derive(Parser, Debug)]
@@ -78,6 +79,19 @@ enum Command {
         #[command(subcommand)]
         command: hook::HookCommand,
     },
+    /// Show a run's review page: served on 127.0.0.1 until Ctrl-C, or written with `--out`.
+    ///
+    /// Exit codes: as for `factory orf serve`; 2 also when there is no such run.
+    View {
+        /// The run [default: the only unfinished run, or else the last one].
+        run: Option<String>,
+        /// Listen on this port [default: a free one].
+        #[arg(long, conflicts_with = "out")]
+        port: Option<u16>,
+        /// Write the page to this file (`-` for standard output) and exit.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
     /// For workers: write to the run's review as yourself.
     Review {
         #[command(subcommand)]
@@ -96,6 +110,7 @@ fn main() -> ExitCode {
         Command::Validate { dir } => validate(&dir),
         Command::Run { command } => run::run(command),
         Command::Hook { command } => hook::run(command),
+        Command::View { run, port, out } => view::view(run, port, out),
         Command::Review { command } => review::run(command),
         Command::Work { command } => work::run(command),
         Command::Sync {

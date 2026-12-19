@@ -679,7 +679,7 @@ fn an_unparsable_existing_log_is_refused() {
 
 #[test]
 fn replaying_each_example_in_file_order_reproduces_its_view() {
-    for name in ["minimal", "full", "rework"] {
+    for name in ["minimal", "full", "rework", "graded"] {
         let log = scratch(name).join(format!("{name}.review.jsonl"));
         for event in example_events(name) {
             assert_eq!(

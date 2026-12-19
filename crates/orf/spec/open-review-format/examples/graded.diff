@@ -1,0 +1,65 @@
+diff --git a/src/main/kotlin/PriceController.kt b/src/main/kotlin/PriceController.kt
+index 5555555..6666666 100644
+--- a/src/main/kotlin/PriceController.kt
++++ b/src/main/kotlin/PriceController.kt
+@@ -20,5 +20,7 @@ class PriceController(
+     @GetMapping("/stores/{storeId}/prices/{productId}")
+-    fun price(@PathVariable productId: String): PriceResponse =
+-        PriceResponse(service.priceFor(productId))
++    fun price(
++        @PathVariable storeId: String,
++        @PathVariable productId: String,
++    ): PriceResponse = PriceResponse(service.priceFor(productId, storeId))
+ 
+ }
+diff --git a/src/main/kotlin/PriceService.kt b/src/main/kotlin/PriceService.kt
+index 1111111..4444444 100644
+--- a/src/main/kotlin/PriceService.kt
++++ b/src/main/kotlin/PriceService.kt
+@@ -12,6 +12,7 @@ package flock.prices
+ import flock.money.Money
+ import flock.prices.PriceRepository
++import flock.stores.StoreRepository
+ import org.slf4j.Logger
+ 
+ class PriceNotFound(productId: String) : RuntimeException(productId)
+ 
+@@ -38,8 +39,13 @@ class PriceService(
+     private val repository: PriceRepository,
++    private val stores: StoreRepository,
+ ) {
+ 
+-    fun priceFor(productId: String): Money =
+-        repository.find(productId)
++    fun priceFor(productId: String, storeId: String): Money {
++        val store = stores.find(storeId) ?: throw UnknownStore(storeId)
++        val amount = repository.findAmount(productId, store.id)
++            ?: throw PriceNotFound(productId)
++        return Money(amount, store.currency)
++    }
+ 
+     companion object {
+         private val log = logger()
+diff --git a/src/main/resources/application.yaml b/src/main/resources/application.yaml
+index 7777777..8888888 100644
+--- a/src/main/resources/application.yaml
++++ b/src/main/resources/application.yaml
+@@ -4,3 +4,4 @@ server:
+ prices:
+   cache-seconds: 60
++  unknown-store-status: 404
+ logging:
+diff --git a/src/test/kotlin/PriceServiceTest.kt b/src/test/kotlin/PriceServiceTest.kt
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/src/test/kotlin/PriceServiceTest.kt
+@@ -0,0 +1,8 @@
++class PriceServiceTest {
++    private val service = PriceService(FakePrices(), FakeStores("nl-01"))
++
++    @Test
++    fun `unknown product throws PriceNotFound`() {
++        assertThrows<PriceNotFound> { service.priceFor("missing", "nl-01") }
++    }
++}

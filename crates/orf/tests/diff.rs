@@ -93,6 +93,13 @@ fn rework_example_view_matches_its_diff() {
 }
 
 #[test]
+fn graded_example_view_matches_its_diff() {
+    let view: Value = serde_json::from_str(&example("graded.review.json")).expect("json");
+    let diff = parse(&example("graded.diff"));
+    assert_eq!(check_anchors(&view, &diff), vec![]);
+}
+
+#[test]
 fn rework_empty_lines_are_context_on_both_sides() {
     let diff = parse(&example("rework.diff"));
     assert_eq!(diff.files.len(), 2);
@@ -128,7 +135,7 @@ fn rework_empty_lines_are_context_on_both_sides() {
 
 #[test]
 fn every_prefix_of_the_examples_parses_without_panic() {
-    for name in ["full.diff", "rework.diff"] {
+    for name in ["full.diff", "rework.diff", "graded.diff"] {
         let text = example(name);
         for cut in (0..=text.len()).filter(|i| text.is_char_boundary(*i)) {
             let _ = parse_unified_diff(&text[..cut]);

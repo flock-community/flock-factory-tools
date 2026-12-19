@@ -1,0 +1,276 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "repo": "flock/price-service",
+    "base": "a1b2c3d",
+    "head": "f0e1d2c",
+    "ticket": "PRICE-131"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "assumption",
+        "description": "Agent filled a gap the story didn't specify",
+        "defined_by": "coding-agent@0.3"
+      },
+      {
+        "id": "risk",
+        "description": "How carefully a person should read this change",
+        "defined_by": "risk-agent@1.0",
+        "bands": [
+          {
+            "min": 0.0,
+            "max": 0.3,
+            "meaning": "Skim"
+          },
+          {
+            "min": 0.3,
+            "max": 0.6,
+            "meaning": "Read"
+          },
+          {
+            "min": 0.6,
+            "max": 1.0,
+            "meaning": "Read carefully"
+          }
+        ]
+      }
+    ]
+  },
+  "reviews": [
+    {
+      "id": "r1",
+      "author": {
+        "name": "reviewer",
+        "type": "agent",
+        "role": "reviewer",
+        "model": "claude-opus-5-5",
+        "version": "2.1"
+      },
+      "head": "f0e1d2c",
+      "verdict": "REJECT",
+      "body": "One blocking issue: the new setting is never read.",
+      "submitted_at": "2026-12-19T09:20:00+01:00"
+    }
+  ],
+  "tags": [
+    {
+      "id": "risk",
+      "by": "risk-agent@1.0",
+      "value": 0.7,
+      "reason": "The highest hunk; it changes a public signature."
+    }
+  ],
+  "comments": [
+    {
+      "id": "c1",
+      "author": {
+        "name": "coding-agent",
+        "type": "agent",
+        "role": "coder",
+        "model": "claude-opus-5-5",
+        "version": "0.3"
+      },
+      "timestamp": "2026-12-19T09:02:00+01:00",
+      "kind": "attention",
+      "body": "Assumed an unknown store is an error, not an empty price.",
+      "path": "src/main/kotlin/PriceService.kt",
+      "side": "RIGHT",
+      "line": 44,
+      "selected_text": "val store = stores.find(storeId) ?: throw UnknownStore(storeId)",
+      "status": "resolved",
+      "tags": [
+        {
+          "id": "assumption",
+          "by": "coding-agent@0.3"
+        }
+      ],
+      "status_reason": "Confirmed with the product owner"
+    },
+    {
+      "id": "g1",
+      "author": {
+        "name": "risk-agent",
+        "type": "agent",
+        "role": "scorer",
+        "model": "claude-sonnet-5-5",
+        "version": "1.0"
+      },
+      "timestamp": "2026-12-19T09:10:00+01:00",
+      "body": "",
+      "path": "src/main/kotlin/PriceService.kt",
+      "side": "RIGHT",
+      "line": 14,
+      "selected_text": "import flock.stores.StoreRepository",
+      "tags": [
+        {
+          "id": "risk",
+          "by": "risk-agent@1.0",
+          "value": 0.05,
+          "reason": "An import, nothing else."
+        }
+      ]
+    },
+    {
+      "id": "g2",
+      "author": {
+        "name": "risk-agent",
+        "type": "agent",
+        "role": "scorer",
+        "model": "claude-sonnet-5-5",
+        "version": "1.0"
+      },
+      "timestamp": "2026-12-19T09:10:00+01:00",
+      "body": "Should an unknown store be a 404 or a 400 for the caller?",
+      "path": "src/main/kotlin/PriceService.kt",
+      "side": "RIGHT",
+      "start_side": "RIGHT",
+      "start_line": 43,
+      "line": 48,
+      "tags": [
+        {
+          "id": "risk",
+          "by": "risk-agent@1.0",
+          "value": 0.7,
+          "reason": "Changes a public signature and adds a lookup that can throw.",
+          "factors": {
+            "public-api": 0.8,
+            "error-path": 0.6
+          }
+        }
+      ]
+    },
+    {
+      "id": "g3",
+      "author": {
+        "name": "risk-agent",
+        "type": "agent",
+        "role": "scorer",
+        "model": "claude-sonnet-5-5",
+        "version": "1.0"
+      },
+      "timestamp": "2026-12-19T09:10:00+01:00",
+      "body": "Is storeId checked anywhere before it reaches the repository?",
+      "path": "src/main/kotlin/PriceController.kt",
+      "side": "RIGHT",
+      "start_side": "RIGHT",
+      "start_line": 21,
+      "line": 24,
+      "tags": [
+        {
+          "id": "risk",
+          "by": "risk-agent@1.0",
+          "value": 0.45,
+          "reason": "A path variable goes straight to the service."
+        }
+      ]
+    },
+    {
+      "id": "g4",
+      "author": {
+        "name": "risk-agent",
+        "type": "agent",
+        "role": "scorer",
+        "model": "claude-sonnet-5-5",
+        "version": "1.0"
+      },
+      "timestamp": "2026-12-19T09:10:00+01:00",
+      "body": "",
+      "path": "src/test/kotlin/PriceServiceTest.kt",
+      "side": "RIGHT",
+      "start_side": "RIGHT",
+      "start_line": 1,
+      "line": 8,
+      "tags": [
+        {
+          "id": "risk",
+          "by": "risk-agent@1.0",
+          "value": 0.1,
+          "reason": "A new test, no production code."
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "author": {
+        "name": "reviewer",
+        "type": "agent",
+        "role": "reviewer",
+        "model": "claude-opus-5-5",
+        "version": "2.1"
+      },
+      "timestamp": "2026-12-19T09:20:00+01:00",
+      "review_id": "r1",
+      "kind": "issue",
+      "blocking": true,
+      "body": "`unknown-store-status` is added here but nothing reads it: `UnknownStore` always becomes a 500.",
+      "path": "src/main/resources/application.yaml",
+      "side": "RIGHT",
+      "line": 6,
+      "selected_text": "  unknown-store-status: 404",
+      "status": "open"
+    },
+    {
+      "id": "c3",
+      "author": {
+        "name": "reviewer",
+        "type": "agent",
+        "role": "reviewer",
+        "model": "claude-opus-5-5",
+        "version": "2.1"
+      },
+      "timestamp": "2026-12-19T09:20:00+01:00",
+      "review_id": "r1",
+      "kind": "nitpick",
+      "blocking": false,
+      "body": "`stores` reads better as `storeRepository`, like `repository` next to it.",
+      "path": "src/main/kotlin/PriceService.kt",
+      "side": "RIGHT",
+      "line": 40,
+      "selected_text": "    private val stores: StoreRepository,",
+      "status": "open"
+    },
+    {
+      "id": "c4",
+      "author": {
+        "name": "reviewer",
+        "type": "agent",
+        "role": "reviewer",
+        "model": "claude-opus-5-5",
+        "version": "2.1"
+      },
+      "timestamp": "2026-12-19T09:20:00+01:00",
+      "review_id": "r1",
+      "kind": "note",
+      "body": "The story's second example (a store without prices) has no test yet.",
+      "status": "open"
+    },
+    {
+      "id": "c5",
+      "author": {
+        "name": "sjors",
+        "type": "human",
+        "role": "reviewer"
+      },
+      "timestamp": "2026-12-19T09:31:00+01:00",
+      "reply_to": "c1",
+      "kind": "note",
+      "body": "Agreed: an unknown store is an error."
+    },
+    {
+      "id": "c6",
+      "author": {
+        "name": "coding-agent",
+        "type": "agent",
+        "role": "coder",
+        "model": "claude-opus-5-5",
+        "version": "0.3"
+      },
+      "timestamp": "2026-12-19T09:33:00+01:00",
+      "reply_to": "c3",
+      "kind": "note",
+      "body": "Renaming in the next commit."
+    }
+  ]
+}

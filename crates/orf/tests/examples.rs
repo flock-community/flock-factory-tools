@@ -1,4 +1,4 @@
-//! The three spec examples (minimal, full, rework): log folds to the view byte-for-byte.
+//! The four spec examples (minimal, full, rework, graded): log folds to the view byte-for-byte.
 
 use std::fs;
 use std::path::Path;
@@ -6,7 +6,7 @@ use std::path::Path;
 use orf::{Diagnostic, FoldOptions, Folded, Rule, Severity, fold, instant, parse_log, to_pretty};
 use serde_json::Value;
 
-const NAMES: [&str; 3] = ["minimal", "full", "rework"];
+const NAMES: [&str; 4] = ["minimal", "full", "rework", "graded"];
 
 fn example(file: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

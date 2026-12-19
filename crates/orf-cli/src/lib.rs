@@ -8,6 +8,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod serve;
+
+pub use serve::{DiffText, serve_ref};
+
 use clap::{ArgGroup, Args, Subcommand};
 use orf::{
     AppendError, Diagnostic, Failure, FoldOptions, RefLog, Severity, append, check_anchors, fold,
@@ -46,6 +50,31 @@ pub enum OrfCommand {
         /// Unified diff to check anchors against.
         #[arg(long)]
         diff: Option<PathBuf>,
+    },
+    /// Show the review page: served on 127.0.0.1 until Ctrl-C, read again on every request, or
+    /// written once with `--out`.
+    ///
+    /// Exit codes with `--out`: 0 written; 1 the log or anchors have errors (the page is still
+    /// written, listing them); 2 usage or I/O; 3 no `diff` event yet (nothing written).
+    #[command(group = ArgGroup::new("source").required(true))]
+    Serve {
+        /// The `*.review.jsonl` log.
+        #[arg(group = "source")]
+        log: Option<PathBuf>,
+        #[command(flatten)]
+        at: RefArgs,
+        /// The unified diff the page shows; without it, threads on lines are listed apart.
+        #[arg(long)]
+        diff: Option<PathBuf>,
+        /// Order the hunks by this tag.
+        #[arg(long, value_name = "ID", default_value = orf::DEFAULT_TAG)]
+        tag: String,
+        /// Listen on this port [default: a free one].
+        #[arg(long, conflicts_with = "out")]
+        port: Option<u16>,
+        /// Write the page to this file (`-` for standard output) and exit.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
     },
     /// Gate checks over the folded view.
     #[command(group = ArgGroup::new("source").required(true))]
@@ -98,6 +127,17 @@ pub fn run(command: OrfCommand) -> ExitCode {
         OrfCommand::Append { files, at } => run_append(files, at),
         OrfCommand::View { log, at, diff } => run_view(log, at, diff.as_deref()),
         OrfCommand::Check { log, at, check } => run_check(log, at, &check),
+        OrfCommand::Serve {
+            log,
+            at,
+            diff,
+            tag,
+            port,
+            out,
+        } => match Log::locate(log, at) {
+            Ok(log) => serve::run(log, diff.map(serve::diff_file), &tag, port, out.as_deref()),
+            Err(code) => code,
+        },
     })
 }
 
@@ -129,14 +169,19 @@ impl Log {
 
     /// The log's text; a ref that doesn't exist yet is an empty log.
     fn text(&self) -> Result<String, u8> {
+        self.read_text().map_err(|message| {
+            eprintln!("orf: {message}");
+            USAGE_OR_IO
+        })
+    }
+
+    fn read_text(&self) -> Result<String, String> {
         match self {
-            Log::File(path) => read(path),
+            Log::File(path) => fs::read_to_string(path)
+                .map_err(|error| format!("cannot read {}: {error}", path.display())),
             Log::Ref(log) => match log.read() {
                 Ok(snapshot) => Ok(snapshot.map(|s| s.text).unwrap_or_default()),
-                Err(error) => {
-                    eprintln!("orf: {error}");
-                    Err(USAGE_OR_IO)
-                }
+                Err(error) => Err(error.to_string()),
             },
         }
     }

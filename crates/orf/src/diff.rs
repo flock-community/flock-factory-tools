@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::rule::{Diagnostic, Rule};
 
-/// The files of a git unified diff, each with the lines its hunks show.
+/// The files of a git unified diff, each with its hunks and the lines they show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnifiedDiff {
     /// Files in diff order.
@@ -24,12 +24,75 @@ pub struct DiffFile {
     pub left: BTreeSet<u64>,
     /// New-side (`RIGHT`) line numbers in a hunk: context and added lines.
     pub right: BTreeSet<u64>,
+    /// Hunks in diff order; none for a binary file or a pure rename.
+    pub hunks: Vec<Hunk>,
+}
+
+/// One hunk of a [`DiffFile`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hunk {
+    /// The `@@ -a,b +c,d @@ section` line as written.
+    pub header: String,
+    /// First old-side line.
+    pub old_start: u64,
+    /// Old-side lines the hunk declares.
+    pub old_count: u64,
+    /// First new-side line.
+    pub new_start: u64,
+    /// New-side lines the hunk declares.
+    pub new_count: u64,
+    /// The text after the second `@@` (usually the enclosing function), without its leading space.
+    pub section: String,
+    /// The body, in order.
+    pub lines: Vec<HunkLine>,
+}
+
+/// One line of a [`Hunk`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HunkLine {
+    /// What the line's prefix says.
+    pub kind: LineKind,
+    /// Old-side (`LEFT`) number: context and removed lines.
+    pub old: Option<u64>,
+    /// New-side (`RIGHT`) number: context and added lines.
+    pub new: Option<u64>,
+    /// The line without its one-character prefix.
+    pub text: String,
+}
+
+/// The kind of a [`HunkLine`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    /// ` `, on both sides.
+    Context,
+    /// `-`, old side only.
+    Removed,
+    /// `+`, new side only.
+    Added,
+    /// `\ No newline at end of file`: belongs to the line before it, on no side.
+    NoNewline,
+}
+
+impl Hunk {
+    /// Whether this hunk shows `line` on `side` (`LEFT` or `RIGHT`).
+    pub fn contains(&self, side: &str, line: u64) -> bool {
+        self.lines.iter().any(|l| match side {
+            "LEFT" => l.old == Some(line),
+            "RIGHT" => l.new == Some(line),
+            _ => false,
+        })
+    }
 }
 
 impl DiffFile {
     /// The path ORF comments use for this file: the new path, or the old one for a deleted file.
     pub fn anchor_path(&self) -> Option<&str> {
         self.new_path.as_deref().or(self.old_path.as_deref())
+    }
+
+    /// Index of the hunk that shows `line` on `side`.
+    pub fn hunk_at(&self, side: &str, line: u64) -> Option<usize> {
+        self.hunks.iter().position(|h| h.contains(side, line))
     }
 
     fn has(&self, side: &str, line: u64) -> bool {
@@ -65,6 +128,7 @@ struct FileBuilder {
     binary: bool,
     left: BTreeSet<u64>,
     right: BTreeSet<u64>,
+    hunks: Vec<Hunk>,
 }
 
 impl FileBuilder {
@@ -85,6 +149,7 @@ impl FileBuilder {
                 new_path,
                 left: self.left,
                 right: self.right,
+                hunks: self.hunks,
             });
         }
     }
@@ -174,11 +239,20 @@ pub fn parse_unified_diff(text: &str) -> Result<UnifiedDiff, String> {
 /// Reads the hunk whose header is at `lines[start]`; returns the index after its body.
 fn read_hunk(lines: &[&str], start: usize, b: &mut FileBuilder) -> Result<usize, String> {
     let header_n = start + 1;
-    let (mut old_line, old_count, mut new_line, new_count) =
-        hunk_header(lines[start]).ok_or_else(|| {
+    let (mut old_line, old_count, mut new_line, new_count, section) = hunk_header(lines[start])
+        .ok_or_else(|| {
             format!("line {header_n}: malformed hunk header, expected `@@ -a,b +c,d @@`.")
         })?;
     b.has_hunks = true;
+    let mut hunk = Hunk {
+        header: lines[start].to_string(),
+        old_start: old_line,
+        old_count,
+        new_start: new_line,
+        new_count,
+        section: section.strip_prefix(' ').unwrap_or(section).to_string(),
+        lines: Vec::new(),
+    };
     let (mut old_left, mut new_left) = (old_count, new_count);
     let mut i = start + 1;
     // The declared counts, not the line prefixes, decide where the hunk ends: a removed
@@ -189,51 +263,76 @@ fn read_hunk(lines: &[&str], start: usize, b: &mut FileBuilder) -> Result<usize,
                 "line {header_n}: the hunk declares {old_count} old and {new_count} new lines but the diff ends with {old_left} old and {new_left} new lines missing."
             ));
         };
-        let fits = match line.as_bytes().first() {
+        let kind = match line.as_bytes().first() {
             // An empty line is a context line whose single space was stripped.
             None | Some(b' ') if old_left > 0 && new_left > 0 => {
                 b.left.insert(old_line);
                 b.right.insert(new_line);
-                old_line = old_line.saturating_add(1);
-                new_line = new_line.saturating_add(1);
                 old_left -= 1;
                 new_left -= 1;
-                true
+                Some((LineKind::Context, Some(old_line), Some(new_line)))
             }
             Some(b'-') if old_left > 0 => {
                 b.left.insert(old_line);
-                old_line = old_line.saturating_add(1);
                 old_left -= 1;
-                true
+                Some((LineKind::Removed, Some(old_line), None))
             }
             Some(b'+') if new_left > 0 => {
                 b.right.insert(new_line);
-                new_line = new_line.saturating_add(1);
                 new_left -= 1;
-                true
+                Some((LineKind::Added, None, Some(new_line)))
             }
-            Some(b'\\') => true,
-            _ => false,
+            Some(b'\\') => Some((LineKind::NoNewline, None, None)),
+            _ => None,
         };
-        if !fits {
+        let Some((kind, old, new)) = kind else {
             return Err(format!(
                 "line {}: this line does not fit the hunk declared at line {header_n}, which still expects {old_left} old and {new_left} new lines.",
                 i + 1
             ));
+        };
+        if old.is_some() {
+            old_line = old_line.saturating_add(1);
         }
+        if new.is_some() {
+            new_line = new_line.saturating_add(1);
+        }
+        let text = line.get(1..).unwrap_or_default();
+        let text = match kind {
+            LineKind::NoNewline => text.strip_prefix(' ').unwrap_or(text),
+            _ => text,
+        };
+        hunk.lines.push(HunkLine {
+            kind,
+            old,
+            new,
+            text: text.to_string(),
+        });
         i += 1;
     }
+    // A `\ No newline` after the last counted line still belongs to this hunk.
+    while let Some(line) = lines.get(i).filter(|l| l.starts_with('\\')) {
+        let text = &line[1..];
+        hunk.lines.push(HunkLine {
+            kind: LineKind::NoNewline,
+            old: None,
+            new: None,
+            text: text.strip_prefix(' ').unwrap_or(text).to_string(),
+        });
+        i += 1;
+    }
+    b.hunks.push(hunk);
     Ok(i)
 }
 
-/// `@@ -a[,b] +c[,d] @@ section` → (a, b, c, d); a missing count is 1.
-fn hunk_header(line: &str) -> Option<(u64, u64, u64, u64)> {
+/// `@@ -a[,b] +c[,d] @@ section` → (a, b, c, d, " section"); a missing count is 1.
+fn hunk_header(line: &str) -> Option<(u64, u64, u64, u64, &str)> {
     let rest = line.strip_prefix("@@ -")?;
     let (old, rest) = rest.split_once(" +")?;
-    let (new, _section) = rest.split_once(" @@")?;
+    let (new, section) = rest.split_once(" @@")?;
     let (a, b) = range(old)?;
     let (c, d) = range(new)?;
-    Some((a, b, c, d))
+    Some((a, b, c, d, section))
 }
 
 fn range(text: &str) -> Option<(u64, u64)> {

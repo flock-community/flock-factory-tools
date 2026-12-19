@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use orf::{Rule, validate_event_schema, validate_view_schema};
 use serde_json::{Value, json};
 
-const NAMES: [&str; 3] = ["minimal", "full", "rework"];
+const NAMES: [&str; 4] = ["minimal", "full", "rework", "graded"];
 
 fn vendored() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("spec/open-review-format")

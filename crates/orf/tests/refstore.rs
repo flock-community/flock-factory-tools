@@ -180,7 +180,7 @@ fn history(dir: &Path, name: &str) -> Vec<String> {
 }
 
 fn replay_examples(format: &str) {
-    for name in ["minimal", "full", "rework"] {
+    for name in ["minimal", "full", "rework", "graded"] {
         let repo = Scratch::repo(&format!("{name}-{format}"), format);
         let before = untouched_state(&repo.0);
         let reference = format!("refs/orf/{name}");

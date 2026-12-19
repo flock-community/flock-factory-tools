@@ -5,6 +5,7 @@ pub mod check;
 pub mod diff;
 pub mod event;
 pub mod fold;
+pub mod page;
 pub mod refstore;
 pub mod rule;
 pub mod schema;
@@ -12,9 +13,12 @@ pub mod view;
 
 pub use append::{AppendError, Appended, append, check_append};
 pub use check::{Failure, has_tag, no_open_blocking, tag_below};
-pub use diff::{DiffFile, UnifiedDiff, check_anchors, parse_unified_diff};
+pub use diff::{
+    DiffFile, Hunk, HunkLine, LineKind, UnifiedDiff, check_anchors, parse_unified_diff,
+};
 pub use event::{instant, parse_log, same_json};
 pub use fold::{FoldOptions, Folded, State, fold, fold_state, to_pretty};
+pub use page::{DEFAULT_TAG, render_incomplete, render_page};
 pub use refstore::{RefError, RefLog, Snapshot};
 pub use rule::{Diagnostic, Rule, Severity};
 pub use schema::{validate_event_schema, validate_view_schema};

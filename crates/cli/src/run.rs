@@ -244,7 +244,7 @@ fn runs_dir(repo: &Path) -> PathBuf {
 }
 
 /// The named run, or the only unfinished one, or for `run status` without any, the last run.
-fn resolve_or_last(repo: &Path, run: Option<String>) -> Result<Store, Fail> {
+pub(crate) fn resolve_or_last(repo: &Path, run: Option<String>) -> Result<Store, Fail> {
     if run.is_some() {
         return resolve(repo, run);
     }
