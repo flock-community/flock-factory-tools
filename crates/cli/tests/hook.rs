@@ -352,6 +352,37 @@ fn user_prompt_shows_each_event_once_per_session() {
 }
 
 #[test]
+fn user_prompt_shows_an_edge_condition_as_the_route_it_chose() {
+    let env = Env::new("route");
+    // No Gradle here: a check that passes, so the run reaches QA's edges.
+    let yaml = env.factory.join("factory.yaml");
+    let text = fs::read_to_string(&yaml).unwrap();
+    let gradle = r#"run: "./gradlew check""#;
+    assert!(text.contains(gradle));
+    fs::write(&yaml, text.replace(gradle, r#"run: "true""#)).unwrap();
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "risk": [{ "orf": [
+            { "type": "tag", "target": "diff", "tag": { "id": "risk", "by": "risk@1.0.0", "value": 0.8 } }
+        ] }],
+    }));
+    let run = env.start();
+    env.prompt("s1", "hello");
+    let driver = env.spawn_drive(&run);
+    let id = env.wait_gate(&run);
+    let news = env.prompt("s1", "what now?").stdout;
+    assert!(
+        news.contains(
+            "edge-conditions qa-run round 1: orf: tag-below risk 0.3 did not hold → review-full\n"
+        ),
+        "{news}"
+    );
+    assert!(!news.contains("tag-below risk 0.3 failed"), "{news}");
+    env.ok(&["run", "answer", &id, "merge"]);
+    assert_eq!(finish(driver), 0);
+}
+
+#[test]
 fn user_prompt_prints_nothing_without_runs_and_caps_its_output() {
     let env = Env::new("cap");
     assert_eq!(env.prompt("s1", "hello").stdout, "");

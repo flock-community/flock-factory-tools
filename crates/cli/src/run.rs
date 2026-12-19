@@ -800,8 +800,8 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
         let _ = writeln!(out, "  current: {}", run.current.join(", "));
     }
     let _ = writeln!(out, "history:");
-    for record in &report.history {
-        let _ = writeln!(out, "  {}", describe(record));
+    for at in 0..report.history.len() {
+        let _ = writeln!(out, "  {}", describe_in(&report.history, at));
     }
     for closed in runtime::pending_closes(&store)? {
         let _ = writeln!(
@@ -923,6 +923,50 @@ fn node(stage: &Option<String>) -> &str {
 
 /// One event as one line.
 pub(crate) fn describe(record: &Record) -> String {
+    describe_with(record, None)
+}
+
+/// One event of `records` as one line; an edge condition also says where the run went, when a
+/// later event of `records` tells.
+pub(crate) fn describe_in(records: &[Record], at: usize) -> String {
+    describe_with(&records[at], went(records, at))
+}
+
+/// Where the run went from the stage whose edge conditions `records[at]` holds: the targets of
+/// the `edges-followed` that follows for that stage, or its escalation.
+fn went(records: &[Record], at: usize) -> Option<String> {
+    let Event::ChecksEvaluated {
+        stage,
+        purpose: CheckPurpose::Edges,
+        ..
+    } = &records[at].event
+    else {
+        return None;
+    };
+    for record in &records[at + 1..] {
+        match &record.event {
+            Event::EdgesFollowed {
+                stage: from, to, ..
+            } if from == stage => {
+                return Some(to.join(", "));
+            }
+            Event::ItemOpened(item)
+                if item.kind == ItemKind::Escalation && item.stage == *stage =>
+            {
+                return Some("the escalation gate".to_string());
+            }
+            Event::ChecksEvaluated {
+                stage: from,
+                purpose: CheckPurpose::Edges,
+                ..
+            } if from == stage => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn describe_with(record: &Record, went: Option<String>) -> String {
     let detail = match &record.event {
         Event::RunCreated { id, branch, .. } => format!("run-created {id} on {branch}"),
         Event::RunStarted { base, .. } => format!("run-started at {}", short(base)),
@@ -1011,19 +1055,37 @@ pub(crate) fn describe(record: &Record) -> String {
         Event::ChecksEvaluated {
             stage,
             round,
-            purpose,
+            purpose: CheckPurpose::Checks,
             results,
         } => {
-            let what = match purpose {
-                CheckPurpose::Checks => "checks",
-                CheckPurpose::Edges => "edge conditions",
-            };
             let results: Vec<String> = results
                 .iter()
                 .map(|r| format!("{} {}", r.check, if r.passed { "passed" } else { "failed" }))
                 .collect();
             format!(
-                "checks-evaluated {} round {round} {what}: {}",
+                "checks-evaluated {} round {round} checks: {}",
+                node(stage),
+                results.join("; ")
+            )
+        }
+        // DESIGN §3 rule 11: an edge condition only chose a route, so it is told in the
+        // words of a worker's input, never as a check that failed.
+        Event::ChecksEvaluated {
+            stage,
+            round,
+            purpose: CheckPurpose::Edges,
+            results,
+        } => {
+            let results: Vec<String> = results
+                .iter()
+                .map(|r| {
+                    let held = if r.passed { "held" } else { "did not hold" };
+                    format!("{} {held}", r.check)
+                })
+                .collect();
+            let went = went.map(|went| format!(" → {went}")).unwrap_or_default();
+            format!(
+                "edge-conditions {} round {round}: {}{went}",
                 node(stage),
                 results.join("; ")
             )

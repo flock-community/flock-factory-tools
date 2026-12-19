@@ -27,8 +27,16 @@ pub fn stage_input(state: &RunState, stage: &Stage, round: u64, causes: &[Cause]
         section(&mut text, "Outputs", outputs);
     }
     context(&mut text, state);
+    // DESIGN §3 rule 3: a stage started before a failed check runs again gets its output too,
+    // so the stages behind a parallel `onFail` see it without anyone passing it on.
+    let mut causes = causes.to_vec();
+    for failing in &state.failing {
+        if !causes.contains(failing) {
+            causes.push(failing.clone());
+        }
+    }
     if !causes.is_empty() {
-        section(&mut text, "What sent the run here", &render_causes(causes));
+        section(&mut text, "What sent the run here", &render_causes(&causes));
     }
     text
 }

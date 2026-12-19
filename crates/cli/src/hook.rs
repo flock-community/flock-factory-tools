@@ -294,11 +294,16 @@ fn news(repo: &Path, session: &str) -> Result<Verdict, String> {
             }
             Some(seen) => {
                 // A count past the end is a run directory made anew: all of it is news.
-                let from = seen.get(id).copied().filter(|&n| n <= events.len());
-                let new = &events[from.unwrap_or(0)..];
-                if !new.is_empty() {
+                let from = seen
+                    .get(id)
+                    .copied()
+                    .filter(|&n| n <= events.len())
+                    .unwrap_or(0);
+                if from < events.len() {
                     lines.push(format!("run {id} ({}):", word_of(&state.status)));
-                    lines.extend(new.iter().map(|record| format!("  {}", describe(record))));
+                    lines.extend(
+                        (from..events.len()).map(|at| format!("  {}", describe(&events, at))),
+                    );
                 }
             }
         }
@@ -387,8 +392,9 @@ fn item_lines(item: &Item) -> Vec<String> {
     lines
 }
 
-/// An event as `drive` prints it; an opened item with the control room's way to answer it.
-fn describe(record: &Record) -> String {
+/// An event as `run status` prints it; an opened item with the control room's way to answer it.
+fn describe(records: &[Record], at: usize) -> String {
+    let record = &records[at];
     match &record.event {
         Event::ItemOpened(item) => {
             let gate = item
@@ -403,7 +409,7 @@ fn describe(record: &Record) -> String {
                 item.stage.as_deref().unwrap_or("start")
             )
         }
-        _ => crate::run::describe(record),
+        _ => crate::run::describe_in(records, at),
     }
 }
 

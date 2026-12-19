@@ -727,6 +727,25 @@ fn high_risk_takes_the_full_review_and_a_slow_check_is_ended_at_its_timeout() {
     let _ = fs::remove_file(&sleeper);
     assert!(!alive(pid), "the check's process group was ended");
 
+    // An edge condition chose a route: the words of the input, never a check's.
+    assert!(
+        drove
+            .stdout
+            .contains("edge-conditions qa-run round 1: orf: tag-below risk 0.3 did not hold\n"),
+        "{}",
+        drove.stdout
+    );
+    let status = env.ok(&["run", "status", &run]);
+    assert!(
+        status.contains(
+            "edge-conditions qa-run round 1: orf: tag-below risk 0.3 did not hold → review-full\n"
+        ),
+        "{status}"
+    );
+    for text in [&drove.stdout, &status] {
+        assert!(!text.contains("tag-below risk 0.3 failed"), "{text}");
+    }
+
     // No choice was needed: only the full review's edge was eligible.
     assert!(env.calls("choice:qa-run").is_empty());
     assert_eq!(env.calls("review-full").len(), 1);

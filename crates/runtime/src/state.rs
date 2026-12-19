@@ -99,6 +99,10 @@ pub struct RunState {
     /// The last result of every stage check that has run, in the order each first ran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckRan>,
+    /// Failed stage checks that have not run again: DESIGN §3 rule 3 gives their output to every
+    /// stage that starts until they do, in the order they failed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failing: Vec<Cause>,
     /// The last route every edge condition chose, in the order each was first asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<Route>,
@@ -619,6 +623,13 @@ impl RunState {
                         None => self.checks.push(ran),
                     }
                 }
+                // The check ran again: its old output is no longer what the run is sent back for.
+                if *purpose == CheckPurpose::Checks {
+                    self.failing.retain(|cause| {
+                        !matches!(cause, Cause::CheckFailed { stage: failed, .. }
+                            if Some(failed) == stage.as_ref())
+                    });
+                }
                 if let (Some(stage), CheckPurpose::Checks) = (stage, purpose)
                     && results.iter().all(|result| result.passed)
                 {
@@ -628,6 +639,12 @@ impl RunState {
             Event::StageFailed {
                 stage, to, causes, ..
             } => {
+                self.failing.extend(
+                    causes
+                        .iter()
+                        .filter(|cause| matches!(cause, Cause::CheckFailed { .. }))
+                        .cloned(),
+                );
                 let origin = Some(stage.clone());
                 self.node_mut(&origin).phase = Phase::Idle;
                 self.leave_queue(&origin);
@@ -846,6 +863,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         summaries: Vec::new(),
         closed: Vec::new(),
         checks: Vec::new(),
+        failing: Vec::new(),
         routes: Vec::new(),
         options: None,
     };

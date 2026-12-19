@@ -364,7 +364,50 @@ fn a_failed_check_with_a_parallel_on_fail_runs_both_sides_again_and_the_join_wai
             section(input, "Working alongside").is_some(),
             "{stage} runs next to the other side"
         );
+        // DESIGN §3 rule 3: the same failure output, without `prepare` passing it on.
+        let sent = section(input, "What sent the run here").expect("the failed check");
+        assert!(
+            sent.contains(
+                "### A check of `verify-build` failed in round 1: `run: ./gradlew check`"
+            ),
+            "{stage}: {sent}"
+        );
+        assert!(
+            sent.contains("TotalAcceptanceTest > no amounts FAILED"),
+            "{stage}: {sent}"
+        );
+        assert_eq!(sent.matches("A check of").count(), 1, "once: {sent}");
     }
+    // The QA worker's second start in that attempt still has it, next to its own crash.
+    let again = &w.launcher.stage("acceptance-tests")[2].input;
+    let sent = section(again, "What sent the run here").expect("the causes");
+    assert!(
+        sent.contains("TotalAcceptanceTest > no amounts FAILED"),
+        "{sent}"
+    );
+    assert!(
+        sent.contains("The worker of `acceptance-tests` failed"),
+        "{sent}"
+    );
+    // Once the check has run again, the old output is gone.
+    let risk = &w.launcher.stage("risk")[0].input;
+    assert!(!risk.contains("TotalAcceptanceTest"), "{risk}");
+    assert!(section(risk, "What sent the run here").is_none(), "{risk}");
+}
+
+#[test]
+fn a_new_failure_of_the_check_replaces_the_old_output() {
+    let w = World::with("parallel-on-fail-twice", check_to_parallel(), None);
+    w.deliver(0.8);
+    w.commands.then("./gradlew check", false, "first failure\n");
+    w.commands
+        .then("./gradlew check", false, "second failure\n");
+    assert_eq!(w.drive(), Progress::Waiting);
+    let build = &w.launcher.stage("build")[2].input;
+    let sent = section(build, "What sent the run here").expect("the failed check");
+    assert!(sent.contains("second failure"), "{sent}");
+    assert!(!sent.contains("first failure"), "{sent}");
+    assert!(sent.contains("failed in round 2"), "{sent}");
 }
 
 #[test]
