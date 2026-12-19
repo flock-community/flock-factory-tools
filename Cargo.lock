@@ -659,6 +659,7 @@ name = "profile"
 version = "0.1.0"
 dependencies = [
  "jsonschema",
+ "orf",
  "saphyr-parser",
  "serde_json",
 ]

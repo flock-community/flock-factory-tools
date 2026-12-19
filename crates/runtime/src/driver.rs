@@ -235,6 +235,7 @@ impl<'a> Driver<'a> {
                 Decision::Begin => {
                     let head = seams.workspace.head().map_err(seam("workspace"))?;
                     self.diff(&head, &head)?;
+                    self.define_tags()?;
                     self.fact(Fact::Began { head })?;
                 }
                 Decision::Settle => {
@@ -461,15 +462,38 @@ impl<'a> Driver<'a> {
             "eid": eid,
             "type": "diff",
             "at": self.seams.clock.now(),
-            "actor": {
-                "name": "factory",
-                "type": "agent",
-                "role": "runtime",
-                "version": env!("CARGO_PKG_VERSION"),
-            },
+            "actor": runtime_actor(),
             "diff": diff,
         });
         self.seams.review.append(&event).map_err(seam("review"))
+    }
+
+    /// Open Factory Profile §5: the factory's tag definitions, before any worker starts. Each
+    /// has an eid of its own, so a driver that died halfway writes only the rest.
+    fn define_tags(&self) -> Result<(), Error> {
+        if self.factory.tags.is_empty() {
+            return Ok(());
+        }
+        let text = self.seams.review.read().map_err(seam("review"))?;
+        let (events, _) = orf::parse_log(&text);
+        let defined_by = format!("{}@{}", self.factory.name, self.factory.version);
+        for tag in &self.factory.tags {
+            let eid = format!("{}:tag:{}", self.state.id, tag.id);
+            if events.iter().any(|event| event["eid"] == eid.as_str()) {
+                continue;
+            }
+            let mut definition = tag.raw.clone();
+            definition["defined_by"] = json!(defined_by);
+            let event = json!({
+                "eid": eid,
+                "type": "define_tag",
+                "at": self.seams.clock.now(),
+                "actor": runtime_actor(),
+                "tag": definition,
+            });
+            self.seams.review.append(&event).map_err(seam("review"))?;
+        }
+        Ok(())
     }
 
     /// What every worker's input ends with: the review as it stands.
@@ -672,6 +696,16 @@ impl<'a> Driver<'a> {
 }
 
 /// `input.md`, then `input-2.md` for the round's second launch: nothing is overwritten.
+/// Who writes the events the runtime itself adds to the review.
+fn runtime_actor() -> Value {
+    json!({
+        "name": "factory",
+        "type": "agent",
+        "role": "runtime",
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
 fn numbered(name: &str, launch: u64, extension: &str) -> PathBuf {
     if launch <= 1 {
         PathBuf::from(format!("{name}.{extension}"))

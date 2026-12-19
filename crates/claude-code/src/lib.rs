@@ -25,7 +25,7 @@ pub use launcher::{
     ClaudeLauncher, Installed, Limits, MAX_BUDGET_USD, MAX_TURNS, SyncedWriteRules, check_version,
     read_result,
 };
-pub use lock::{SyncLock, locked_files, read_lock, verify, verify_worker};
+pub use lock::{SyncLock, locked_files, read_lock, recorded_factory_path, verify, verify_worker};
 pub use pattern::{WritePolicy, matches, write_pattern};
 pub use worker::{RUNTIME_DENY, WORK_RM_ALLOW};
 
@@ -113,8 +113,9 @@ pub struct Report {
 
 const SETTINGS: &str = ".claude/settings.json";
 
-/// Writes every worker's files, the skills, the control room and `.factory/sync.lock` into
-/// `product_repo`. Nothing is written when the factory is invalid or a source can't be fetched.
+/// Writes every worker's files, the skills, the control room and the two records,
+/// `.claude/factory.json` and `.factory/sync.lock`, into `product_repo`. Nothing is written
+/// when the factory is invalid or a source can't be fetched.
 pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result<Report, Error> {
     if !product_repo.is_dir() {
         return Err(Error::Io(format!(
@@ -222,6 +223,16 @@ pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result
             source_commits.push(entry);
         }
     }
+    // Committed, so nothing in it may differ between machines: no path, no installed version.
+    let (claude, local): (Map<String, Value>, Map<String, Value>) = hashes
+        .into_iter()
+        .partition(|(path, _)| path.starts_with(".claude/"));
+    let record = json!({
+        "factory": { "name": factory.name, "version": factory.version },
+        "skillSources": source_commits,
+        "settingsDeny": control_settings.owned_deny,
+        "files": claude,
+    });
     let lock = json!({
         "factory": {
             "name": factory.name,
@@ -230,20 +241,18 @@ pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result
         },
         "claudeCode": options.claude_code.as_deref().unwrap_or(CLAUDE_CODE_VERSION),
         "claudeCodeCheckedAgainst": CLAUDE_CODE_VERSION,
-        "skillSources": source_commits,
-        "settingsDeny": control_settings.owned_deny,
-        "files": hashes,
+        "files": local,
     });
 
-    // From here on the tree changes. The lock goes first and comes back last, so a sync that
-    // stops halfway leaves nothing `verify` accepts.
+    // From here on the tree changes. The pending list goes first and away last, so a sync that
+    // stops halfway leaves nothing `verify` accepts; the old records stay until the new ones are
+    // written, so the next sync still knows which files and deny rules were sync's.
     let pending: Vec<&String> = owned.iter().chain(files.keys()).collect();
     write(
         product_repo,
         lock::PENDING,
         &canonical_json(&json!(pending)),
     )?;
-    remove_file(product_repo, lock::LOCK)?;
     let mut removed = Vec::new();
     for path in &owned {
         if !files.contains_key(path) && product_repo.join(path).is_file() {
@@ -258,6 +267,7 @@ pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result
     if control_settings.changed {
         write(product_repo, SETTINGS, control_settings.text.as_bytes())?;
     }
+    write(product_repo, lock::RECORD, &canonical_json(&record))?;
     write(product_repo, lock::LOCK, &canonical_json(&lock))?;
     remove_file(product_repo, lock::PENDING)?;
 

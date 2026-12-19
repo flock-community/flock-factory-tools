@@ -53,6 +53,8 @@ pub struct Factory {
     pub learning: Option<Value>,
     /// `x-skill-sources`, passed on unchecked.
     pub skill_sources: Option<Value>,
+    /// `x-tags`, in the order written; empty when omitted.
+    pub tags: Vec<TagDefinition>,
 }
 
 impl Factory {
@@ -61,6 +63,30 @@ impl Factory {
     pub fn hooks_for<'a>(&'a self, worker: &'a Worker) -> impl Iterator<Item = &'a HookDir> {
         worker.hooks.iter().chain(&self.hooks)
     }
+}
+
+/// One `x-tags` entry: an ORF tag definition the runtime writes to every run's log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TagDefinition {
+    /// `id`.
+    pub id: String,
+    /// `description`.
+    pub description: String,
+    /// `bands`, sorted and not overlapping; empty when omitted.
+    pub bands: Vec<Band>,
+    /// The entry as written, which is what goes into the log.
+    pub raw: Value,
+}
+
+/// One band of a [`TagDefinition`]: `min` inclusive, `max` exclusive, except 1 in the last.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Band {
+    /// `min`.
+    pub min: f64,
+    /// `max`.
+    pub max: f64,
+    /// `meaning`.
+    pub meaning: String,
 }
 
 /// One `workers/<name>/worker.md`.

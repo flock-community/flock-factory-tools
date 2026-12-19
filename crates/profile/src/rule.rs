@@ -123,6 +123,11 @@ rules! {
     SkillSchema => "skill-schema", Error;
     /// `unknown-stage`: an automation or benchmark suite targets a stage the blueprint lacks.
     UnknownStage => "unknown-stage", Error;
+    /// `tag-defined-twice`: two `x-tags` entries have the same `id`; ORF has one definition per id.
+    TagDefinedTwice => "tag-defined-twice", Error;
+    /// `tag-bands`: an `x-tags` entry's bands are not as ORF defines them: each `min` below its
+    /// `max`, sorted, not overlapping.
+    TagBands => "tag-bands", Error;
 }
 
 /// One finding: which rule, where, and a one-sentence explanation.

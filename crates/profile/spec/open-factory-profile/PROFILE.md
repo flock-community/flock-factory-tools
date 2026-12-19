@@ -92,6 +92,7 @@ An edge that leads to **less** checking than a sibling edge (light review instea
 Each run has one ORF event log, folded by the runtime. Workers append to it; `orf` checks read its view, with `diff.head` set to the branch head and `diff.ticket` and `diff.run` set by the runtime.
 
 - A worker writes ORF as itself: `author.name` = worker name, `author.version` = the worker's `x-version`, tag `by` = `<worker>@<x-version>`.
+- `x-tags` in `factory.yaml` holds the factory's ORF tag definitions: a list of `{ id, description, bands? }`, as ORF defines them (`bands`: sorted, not overlapping, `min` inclusive, `max` exclusive, the last one including 1). The runtime MUST write each to a run's log (ORF `define_tag`) before any worker starts, with `defined_by` = `<factory name>@<x-version>`. A tag's scale is then the same in every run and no worker has to remember to define it; a reader finds what a value means (for `risk`: how carefully to read) in the log itself. A worker MUST NOT define a tag the factory defines: ORF has one definition per tag id.
 - A worker MUST NOT set `resolved` or `wontfix` on a blocking thread it didn't author. The runtime refuses such events (ORF's close-thread policy). The author of a thread is its root's `author.name`; an actor of type `human` may close any thread.
 
 ## 6. Skills from other repositories

@@ -32,7 +32,7 @@ fn sources_name_the_pinned_commits() {
         source("open-factory-profile"),
         (
             "https://github.com/flock-community/open-factory-profile".into(),
-            "fc82997387f34b7d1c7a82b853b6dd4163e9cc6e".into()
+            "5ca059463d813a76f6ad2f306e7f28600fd63076".into()
         )
     );
 }

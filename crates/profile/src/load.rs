@@ -8,8 +8,8 @@ use std::path::{Component, Path};
 use serde_json::{Map, Value};
 
 use crate::model::{
-    Blueprint, Check, Edge, Edges, Factory, Gate, Harness, HookDir, Loaded, Stage, StageCheck,
-    Target, When, Worker,
+    Band, Blueprint, Check, Edge, Edges, Factory, Gate, Harness, HookDir, Loaded, Stage,
+    StageCheck, TagDefinition, Target, When, Worker,
 };
 use crate::rule::{self, Diagnostic, Rule};
 use crate::schema;
@@ -105,6 +105,11 @@ impl Cx<'_> {
         } else {
             Vec::new()
         };
+        let tags = if valid {
+            self.tags(&source)
+        } else {
+            Vec::new()
+        };
         let defaults = value.get("workerDefaults").cloned().unwrap_or(Value::Null);
         let (workers, present) = self.workers(valid.then_some((&defaults, &default_hooks)));
         let entries = if valid {
@@ -141,7 +146,84 @@ impl Cx<'_> {
             secrets: value.get("secrets").cloned(),
             learning: value.get("x-learning").cloned(),
             skill_sources: value.get("x-skill-sources").cloned(),
+            tags,
         })
+    }
+
+    /// `x-tags`, judged by the ORF module's own view rules, so a definition the run's log would
+    /// refuse is refused here, before any run starts.
+    fn tags(&mut self, source: &Source<'_>) -> Vec<TagDefinition> {
+        let written: Vec<Value> = source
+            .doc
+            .value
+            .get("x-tags")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut kept = Vec::new();
+        for (i, tag) in written.iter().enumerate() {
+            let schema = orf::validate_view(&definitions_view(std::slice::from_ref(tag)));
+            // The factory schema has already reported a definition of the wrong shape.
+            if !schema.iter().any(|d| d.rule == orf::Rule::ViewSchema) {
+                kept.push(i);
+            }
+        }
+        let view = definitions_view(&kept.iter().map(|&i| written[i].clone()).collect::<Vec<_>>());
+        let mut first: BTreeMap<&str, usize> = BTreeMap::new();
+        for &i in &kept {
+            let id = written[i]["id"].as_str().unwrap_or_default();
+            if let Some(earlier) = first.get(id) {
+                self.at(
+                    Rule::TagDefinedTwice,
+                    source,
+                    &format!("/x-tags/{i}"),
+                    format!("tag `{id}` is already defined at /x-tags/{earlier}"),
+                );
+            } else {
+                first.insert(id, i);
+            }
+        }
+        for d in orf::validate_view(&view) {
+            if !matches!(
+                d.rule,
+                orf::Rule::BandMinNotBelowMax | orf::Rule::BandsUnsorted | orf::Rule::BandsOverlap
+            ) {
+                continue;
+            }
+            let Some(rest) = d.at.strip_prefix("/definitions/tags/") else {
+                continue;
+            };
+            let (k, band) = rest.split_once('/').unwrap_or((rest, ""));
+            let Some(&i) = k.parse::<usize>().ok().and_then(|k| kept.get(k)) else {
+                continue;
+            };
+            let message = d.message.trim_end_matches('.').to_string();
+            self.at(
+                Rule::TagBands,
+                source,
+                &format!("/x-tags/{i}/{band}"),
+                message,
+            );
+        }
+        written
+            .iter()
+            .map(|tag| TagDefinition {
+                id: str_at(tag, "/id"),
+                description: str_at(tag, "/description"),
+                bands: tag
+                    .get("bands")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|b| Band {
+                        min: b["min"].as_f64().unwrap_or_default(),
+                        max: b["max"].as_f64().unwrap_or_default(),
+                        meaning: str_at(b, "/meaning"),
+                    })
+                    .collect(),
+                raw: tag.clone(),
+            })
+            .collect()
     }
 
     fn factory_document(&mut self) -> Option<Document> {
@@ -1184,6 +1266,17 @@ fn edge_pointers<'e>(pointer: &str, edges: &'e Edges) -> Vec<(String, &'e Target
             .map(|(i, e)| (format!("{pointer}/{i}/stage"), &e.target))
             .collect(),
     }
+}
+
+/// The smallest ORF view that holds these definitions, for the ORF module to judge.
+fn definitions_view(tags: &[Value]) -> Value {
+    serde_json::json!({
+        "format": "open-review-format",
+        "version": "0.1",
+        "diff": { "base": "base", "head": "head" },
+        "definitions": { "tags": tags },
+        "comments": [],
+    })
 }
 
 fn str_at(value: &Value, pointer: &str) -> String {

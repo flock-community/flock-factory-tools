@@ -9,8 +9,11 @@ pub enum Error {
     Source(String),
     /// Reading or writing a file failed.
     Io(String),
-    /// `verify`: the synced files differ from `sync.lock`. One line per file.
+    /// `verify`: the synced files differ from what sync recorded. One line per file.
     Stale(Vec<String>),
+    /// The records can't be used: never synced (here), a sync stopped halfway, an older
+    /// layout, or a record and a lock that disagree. Says what to do.
+    NotSynced(String),
 }
 
 impl fmt::Display for Error {
@@ -23,9 +26,14 @@ impl fmt::Display for Error {
                 }
                 Ok(())
             }
-            Error::Source(message) | Error::Io(message) => writeln!(f, "{message}"),
+            Error::Source(message) | Error::Io(message) | Error::NotSynced(message) => {
+                writeln!(f, "{message}")
+            }
             Error::Stale(differences) => {
-                writeln!(f, "the synced files don't match .factory/sync.lock:")?;
+                writeln!(
+                    f,
+                    "the synced files don't match .claude/factory.json and .factory/sync.lock:"
+                )?;
                 for difference in differences {
                     writeln!(f, "  {difference}")?;
                 }

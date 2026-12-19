@@ -50,7 +50,7 @@ fn a_fresh_repository_gets_both_hooks_and_both_commands() {
 "#
     );
     assert_eq!(
-        json(&repo, ".factory/sync.lock")["settingsDeny"],
+        json(&repo, ".claude/factory.json")["settingsDeny"],
         json!([
             "Edit(src/acceptanceTest/**)",
             "Edit(config/detekt/**)",
@@ -131,7 +131,7 @@ fn an_existing_settings_file_keeps_everything_else() {
         ] })
     );
     assert_eq!(
-        json(&repo, ".factory/sync.lock")["settingsDeny"],
+        json(&repo, ".claude/factory.json")["settingsDeny"],
         json!([
             "Edit(src/acceptanceTest/**)",
             "Edit(config/detekt/**)",
@@ -168,7 +168,10 @@ fn hooks_already_there_in_another_entry_are_not_added_again() {
     write(&dir, "hooks/claude-code/guard/settings.json", "{}\n");
     sync(&load(&dir), &repo, &no_sources()).unwrap();
     assert_eq!(read(&repo, ".claude/settings.json"), mine);
-    assert_eq!(json(&repo, ".factory/sync.lock")["settingsDeny"], json!([]));
+    assert_eq!(
+        json(&repo, ".claude/factory.json")["settingsDeny"],
+        json!([])
+    );
 }
 
 const DETEKT: &str = r#""Edit(config/detekt/**)", "Write(config/detekt/**)","#;
@@ -203,7 +206,7 @@ fn a_deny_rule_the_factory_dropped_goes_and_a_persons_rule_stays() {
         })
     );
     assert_eq!(
-        json(&repo, ".factory/sync.lock")["settingsDeny"],
+        json(&repo, ".claude/factory.json")["settingsDeny"],
         json!([
             "Edit(src/acceptanceTest/**)",
             "Edit(src/test/kotlin/architecture/**)",
@@ -219,10 +222,16 @@ fn a_lock_from_before_sync_wrote_deny_rules_owns_none() {
     let dir = factory_without_sources();
     let repo = temp("repo");
     sync(&load(&dir), &repo, &no_sources()).unwrap();
-    // Before sync wrote them, every deny rule in the file was put there by a person.
+    // Before sync wrote them, every deny rule in the file was put there by a person. Such a
+    // lock also held every file, as there was no `.claude/factory.json` yet.
     let mut lock = json(&repo, ".factory/sync.lock");
-    lock.as_object_mut().unwrap().remove("settingsDeny");
+    let record = json(&repo, ".claude/factory.json");
+    let files = lock["files"].as_object_mut().unwrap();
+    for (path, hash) in record["files"].as_object().unwrap() {
+        files.insert(path.clone(), hash.clone());
+    }
     write(&repo, ".factory/sync.lock", &lock.to_string());
+    std::fs::remove_file(repo.join(".claude/factory.json")).unwrap();
     edit(&dir, "hooks/claude-code/guard/settings.json", DETEKT, "");
     sync(&load(&dir), &repo, &no_sources()).unwrap();
     let deny = &json(&repo, ".claude/settings.json")["permissions"]["deny"];
@@ -232,7 +241,7 @@ fn a_lock_from_before_sync_wrote_deny_rules_owns_none() {
             .contains(&json!("Edit(config/detekt/**)")),
         "{deny}"
     );
-    let owned = &json(&repo, ".factory/sync.lock")["settingsDeny"];
+    let owned = &json(&repo, ".claude/factory.json")["settingsDeny"];
     assert!(
         !owned
             .as_array()

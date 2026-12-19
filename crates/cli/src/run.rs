@@ -28,8 +28,8 @@ const STOP_POLL: Duration = Duration::from_millis(50);
 pub enum RunCommand {
     /// Create a run in the product repository you are in, and print its id.
     ///
-    /// When the repository was synced, the synced files must match `.factory/sync.lock`, be
-    /// for this factory and version, and be committed.
+    /// When the repository was synced, the synced files must match `.claude/factory.json` and
+    /// `.factory/sync.lock`, be for this factory and version, and be committed.
     ///
     /// Exit codes: 0 created; 1 the factory has errors, or the ticket has an unfinished run;
     /// 2 not in a git repository, the synced files refused, usage, or another error.
@@ -328,16 +328,12 @@ fn start(
     ticket: Option<&str>,
 ) -> Result<u8, Fail> {
     let repo = product()?;
-    let lock = claude_code::read_lock(&repo).map_err(|e| Fail::usage(e.to_string()))?;
-    let factory_dir = match (factory_dir, &lock) {
+    // Read without judging: `synced_for_start` says what is wrong with the records.
+    let recorded = claude_code::recorded_factory_path(&repo);
+    let factory_dir = match (factory_dir, recorded) {
         (Some(dir), _) => dir,
-        (
-            None,
-            Some(claude_code::SyncLock {
-                path: Some(path), ..
-            }),
-        ) => path.clone(),
-        (None, _) => {
+        (None, Some(path)) => path,
+        (None, None) => {
             return Err(Fail::usage(
                 "give the factory directory or run `factory sync <factory>`",
             ));
@@ -361,7 +357,7 @@ fn start(
         ),
         (None, None) => return Err(Fail::usage("give --idea or --input")),
     };
-    synced_for_start(&repo, &factory)?;
+    let synced = synced_for_start(&repo, &factory)?;
     let seam = |e: runtime::SeamError| Fail::usage(e.to_string());
     runtime::check_identity(&repo).map_err(seam)?;
     runtime::exclude_run_directory(&repo).map_err(seam)?;
@@ -410,7 +406,7 @@ fn start(
     }
     println!("{id}");
     // stdout is the id alone, for scripts; what to do next is for the person.
-    if lock.is_some() {
+    if synced {
         eprintln!("next: factory run drive");
     } else {
         eprintln!(
@@ -421,10 +417,13 @@ fn start(
 }
 
 /// DESIGN §4: when the repository was synced, a run starts only from what `sync` wrote, for
-/// this factory, and committed, since the run's worktree holds only what is committed.
-fn synced_for_start(repo: &Path, factory: &Factory) -> Result<(), Fail> {
-    let Some(lock) = claude_code::read_lock(repo).map_err(|e| Fail::usage(e.to_string()))? else {
-        return Ok(());
+/// this factory, and committed, since the run's worktree holds only what is committed. Whether
+/// it was synced.
+fn synced_for_start(repo: &Path, factory: &Factory) -> Result<bool, Fail> {
+    let Some(lock) =
+        claude_code::read_lock(repo).map_err(|e| Fail::usage(e.to_string().trim_end()))?
+    else {
+        return Ok(false);
     };
     claude_code::verify(repo, repo).map_err(|e| Fail::usage(e.to_string().trim_end()))?;
     if lock.factory != factory.name || lock.version != factory.version {
@@ -450,14 +449,15 @@ fn synced_for_start(repo: &Path, factory: &Factory) -> Result<(), Fail> {
             changed.trim_end()
         )));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// What `sync` writes in the product repository that the run's worktree must have.
-const SYNCED_PATHS: [&str; 3] = [
+const SYNCED_PATHS: [&str; 4] = [
     ".claude/skills",
     ".claude/commands",
     ".claude/settings.json",
+    ".claude/factory.json",
 ];
 
 /// A drive's launcher and the write rules its workers are checked against.
@@ -493,7 +493,7 @@ fn workers(
             "--max-turns and --max-budget-usd take positive numbers",
         ));
     }
-    let lock = claude_code::read_lock(repo).map_err(|e| Fail::usage(e.to_string()))?;
+    let lock = claude_code::read_lock(repo).map_err(|e| Fail::usage(e.to_string().trim_end()))?;
     let Some(lock) = lock else {
         return Err(Fail::usage(
             "this repository was never synced: run `factory sync <factory>` first, and commit .claude/",

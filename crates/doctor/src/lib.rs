@@ -185,12 +185,13 @@ pub fn doctor(
     all_ok
 }
 
-/// The factory `repo` was synced with: the path `sync.lock` records, if any.
+/// The factory `repo` was synced with on this machine: the path `.factory/sync.lock` records,
+/// if any, also in a lock `synced` refuses, so doctor can say why.
 pub fn synced_factory(repo: &Path) -> Option<PathBuf> {
-    claude_code::read_lock(repo).ok().flatten()?.path
+    claude_code::recorded_factory_path(repo)
 }
 
-const LOCK: &str = ".factory/sync.lock";
+const RECORDS: &str = ".claude/factory.json and .factory/sync.lock";
 
 fn sync_fix(factory: &Factory) -> String {
     format!(
@@ -204,7 +205,11 @@ fn synced(factory: &Factory, repo: &Path) -> Item {
     let lock = match claude_code::read_lock(repo) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
-            return Item::fail(NAME, format!("no {LOCK}: never synced"), sync_fix(factory));
+            return Item::fail(
+                NAME,
+                "never synced: no .claude/factory.json",
+                sync_fix(factory),
+            );
         }
         Err(error) => return Item::fail(NAME, one_line(&error.to_string()), sync_fix(factory)),
     };
@@ -221,7 +226,7 @@ fn synced(factory: &Factory, repo: &Path) -> Item {
     if let Err(error) = claude_code::verify(repo, repo) {
         let problem = match error {
             claude_code::Error::Stale(differences) => format!(
-                "the synced files don't match {LOCK}: {}",
+                "the synced files don't match {RECORDS}: {}",
                 differences.join(", ")
             ),
             other => one_line(&other.to_string()),
@@ -245,7 +250,8 @@ fn synced(factory: &Factory, repo: &Path) -> Item {
     }
 }
 
-/// The files of `sync.lock` outside `.factory/` that git doesn't have as they are now.
+/// The files the records list outside `.factory/`, `.claude/factory.json` among them, that git
+/// doesn't have as they are now.
 fn uncommitted(repo: &Path) -> Result<Vec<String>, String> {
     let locked: Vec<String> = claude_code::locked_files(repo)
         .map_err(|e| one_line(&e.to_string()))?

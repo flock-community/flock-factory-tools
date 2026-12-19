@@ -132,6 +132,37 @@ impl Env {
         )
     }
 
+    fn factory_in(&self, dir: &Path, args: &[&str]) -> (i32, String, String) {
+        let output = self
+            .command(env!("CARGO_BIN_EXE_factory"), dir)
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            output.status.code().expect("exited"),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
+
+    /// A `git clone` of the product repository, as on another machine: no `.factory/`.
+    fn clone(&self, name: &str) -> PathBuf {
+        let clone = self.root.join(name);
+        self.git_in(
+            &self.root,
+            &[
+                "clone",
+                "-q",
+                self.repo.to_str().unwrap(),
+                clone.to_str().unwrap(),
+            ],
+        );
+        self.git_in(&clone, &["config", "user.name", "Product Owner"]);
+        self.git_in(&clone, &["config", "user.email", "owner@example.com"]);
+        assert!(!clone.join(".factory").exists());
+        clone
+    }
+
     fn ok(&self, args: &[&str]) -> String {
         let (code, stdout, stderr) = self.factory(args);
         assert_eq!(code, 0, "{args:?}: {stdout}\n{stderr}");
@@ -757,11 +788,13 @@ fn start_refuses_synced_files_that_are_not_committed_or_not_this_factory() {
     );
     env.git(&["checkout", "-q", "--", ".claude"]);
 
-    // A lock written for another version of the factory.
-    let lock_path = env.repo.join(".factory/sync.lock");
-    let mut lock: Value = serde_json::from_str(&fs::read_to_string(&lock_path).unwrap()).unwrap();
-    lock["factory"]["version"] = json!("0.9.0");
-    fs::write(&lock_path, lock.to_string()).unwrap();
+    // Records written for another version of the factory.
+    for path in [".factory/sync.lock", ".claude/factory.json"] {
+        let path = env.repo.join(path);
+        let mut record: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        record["factory"]["version"] = json!("0.9.0");
+        fs::write(&path, record.to_string()).unwrap();
+    }
     let (code, _, stderr) = env.factory(&["run", "start", fixture, "--idea", "x"]);
     assert_eq!(code, 2, "{stderr}");
     assert!(
@@ -1257,4 +1290,101 @@ fn resume_without_limits_keeps_the_ones_the_last_drive_was_given() {
         stdout.contains("drive-started (resume): worker timeout 120 s, max 20 turns, max 1.5 USD"),
         "{stdout}"
     );
+}
+
+// ---- the committed record and a fresh clone
+
+/// The case found by hand: `.factory/` isn't committed, so a clone has no `sync.lock`.
+#[test]
+fn a_fresh_clone_of_a_synced_repository_syncs_without_a_change_and_starts_a_run() {
+    let env = Env::new("clone");
+    env.synced();
+    let record = env.git(&["ls-files", ".claude/factory.json"]);
+    assert_eq!(record, ".claude/factory.json\n", "the record is committed");
+    let clone = env.clone("clone");
+    let fixture = fixture();
+    let fixture = fixture.to_str().unwrap();
+
+    let (code, _, stderr) = env.factory_in(&clone, &["run", "start", fixture, "--idea", "x"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert_eq!(
+        stderr,
+        "factory run start: this repository was synced, but never on this machine: run `factory sync <factory>`\n"
+    );
+
+    let (code, stdout, stderr) = env.factory_in(&clone, &["sync", fixture]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(stdout.ends_with("now commit .claude/ (`git add .claude && git commit`): a run's worktree has only what is committed\n"), "{stdout}");
+    assert_eq!(env.git_in(&clone, &["status", "--porcelain"]), "");
+
+    let (code, stdout, stderr) = env.factory_in(&clone, &["run", "start", "--idea", "x"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert_eq!(stderr, "next: factory run drive\n");
+    assert!(clone.join(".factory/runs").join(stdout.trim()).is_dir());
+}
+
+#[test]
+fn a_clone_whose_synced_files_were_edited_by_hand_is_caught() {
+    let env = Env::new("clone-edited");
+    env.synced();
+    fs::write(env.repo.join(".claude/commands/gate.md"), "mine\n").unwrap();
+    env.git(&["commit", "-q", "-am", "edit a synced file by hand"]);
+    let fixture = fixture();
+    let fixture = fixture.to_str().unwrap();
+
+    // Synced there: sync puts its file back, and the run refuses until that is committed.
+    let clone = env.clone("clone-a");
+    env.factory_in(&clone, &["sync", fixture]);
+    assert_eq!(
+        env.git_in(&clone, &["status", "--porcelain"]),
+        " M .claude/commands/gate.md\n"
+    );
+    let (code, _, stderr) = env.factory_in(&clone, &["run", "start", "--idea", "x"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("commit the synced files first"), "{stderr}");
+    assert!(stderr.contains(".claude/commands/gate.md"), "{stderr}");
+
+    // Edited after the sync there: the record catches it.
+    env.git_in(&clone, &["checkout", "-q", "--", ".claude"]);
+    let (code, _, stderr) = env.factory_in(&clone, &["run", "start", "--idea", "x"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains(".claude/commands/gate.md: changed"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_repository_synced_with_the_old_layout_moves_to_the_new_one() {
+    let env = Env::new("old-layout");
+    env.synced();
+    let read = |path: &str| -> Value {
+        serde_json::from_str(&fs::read_to_string(env.repo.join(path)).unwrap()).unwrap()
+    };
+    // What a sync before `.claude/factory.json` left: one lock with everything in it.
+    let record = read(".claude/factory.json");
+    let mut lock = read(".factory/sync.lock");
+    lock["skillSources"] = record["skillSources"].clone();
+    lock["settingsDeny"] = record["settingsDeny"].clone();
+    for (path, hash) in record["files"].as_object().unwrap() {
+        lock["files"][path] = hash.clone();
+    }
+    fs::write(env.repo.join(".factory/sync.lock"), lock.to_string()).unwrap();
+    env.git(&["rm", "-q", ".claude/factory.json"]);
+    env.git(&["commit", "-q", "-m", "as before the record"]);
+
+    let (code, _, stderr) = env.factory(&["run", "start", "--idea", "x"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("older layout"), "{stderr}");
+    assert!(stderr.contains("run `factory sync <factory>`"), "{stderr}");
+
+    env.ok(&["sync", fixture().to_str().unwrap()]);
+    assert_eq!(
+        env.git(&["status", "--porcelain"]),
+        "?? .claude/factory.json\n"
+    );
+    assert_eq!(read(".claude/factory.json"), record);
+    env.git(&["add", ".claude"]);
+    env.git(&["commit", "-q", "-m", "factory sync"]);
+    env.ok(&["run", "start", "--idea", "x"]);
 }

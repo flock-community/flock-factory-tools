@@ -17,6 +17,24 @@ struct Case {
 /// The last edge of the `merge` stage, the end of `factory.yaml`.
 const MERGE_EDGES: &str = "x-when: { gate: merge, answer: merge } }\n";
 
+/// `x-tags` after `x-version`, from line 7: `risk` at 8, its bands at 11 and 12.
+fn with_tags(dir: &std::path::Path, tags: &str) {
+    edit(
+        dir,
+        "factory.yaml",
+        "x-version: \"2.0.0\"\n",
+        &format!("x-version: \"2.0.0\"\n{tags}"),
+    );
+}
+
+const TAGS: &str = "x-tags:
+  - id: risk
+    description: How carefully to read.
+    bands:
+      - { min: 0.0, max: 0.3, meaning: Skim }
+      - { min: 0.3, max: 1.0, meaning: Read }
+";
+
 fn case(rule: Rule) -> Case {
     let dir = fixture(rule.code());
     let (file, line) = match rule {
@@ -280,6 +298,20 @@ fn case(rule: Rule) -> Case {
             );
             ("automations/define-on-idea/automation.md", Some(3))
         }
+        Rule::TagDefinedTwice => {
+            with_tags(
+                &dir,
+                &format!("{TAGS}  - id: risk\n    description: Read it again.\n"),
+            );
+            ("factory.yaml", Some(13))
+        }
+        Rule::TagBands => {
+            with_tags(
+                &dir,
+                &TAGS.replace("min: 0.3, max: 1.0", "min: 0.2, max: 1.0"),
+            );
+            ("factory.yaml", Some(12))
+        }
     };
     let loaded = profile::load(&dir);
     assert!(
@@ -362,4 +394,6 @@ rule_tests! {
     benchmark_task_schema => BenchmarkTaskSchema,
     skill_schema => SkillSchema,
     unknown_stage => UnknownStage,
+    tag_defined_twice => TagDefinedTwice,
+    tag_bands => TagBands,
 }

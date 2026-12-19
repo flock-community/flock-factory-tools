@@ -676,6 +676,30 @@ fn synced_fails_on_changed_or_uncommitted_files_or_another_factory() {
         "{text}"
     );
     env.git(&["add", ".claude"]);
+    env.git(&["rm", "-q", "--cached", ".claude/factory.json"]);
+    let text = env.only_failure("synced");
+    assert!(
+        text.contains("not committed: .claude/factory.json"),
+        "{text}"
+    );
+    env.git(&["add", ".claude"]);
+
+    // As in a fresh clone: the committed record, and no lock on this machine.
+    let lock = env.repo.join(".factory/sync.lock");
+    let kept = fs::read(&lock).unwrap();
+    fs::remove_file(&lock).unwrap();
+    let (code, stdout) = env.doctor(&["--offline", "--factory", fixture().to_str().unwrap()]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        block(&stdout, "synced").starts_with(
+            "FAIL synced: this repository was synced, but never on this machine: run `factory sync <factory>`\n     fix: run `factory sync "
+        ),
+        "{stdout}"
+    );
+    let (code, stdout, stderr) = env.factory(&["doctor", "--offline"]);
+    assert_eq!(code, 2, "{stdout}");
+    assert!(stderr.contains("never on this machine"), "{stderr}");
+    fs::write(&lock, kept).unwrap();
 
     let other = env.root.join("other-factory");
     copy_dir(&fixture(), &other);

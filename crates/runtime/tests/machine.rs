@@ -105,6 +105,7 @@ fn factory(start: Edges, stages: Vec<Stage>) -> Factory {
         secrets: None,
         learning: None,
         skill_sources: None,
+        tags: Vec::new(),
     }
 }
 

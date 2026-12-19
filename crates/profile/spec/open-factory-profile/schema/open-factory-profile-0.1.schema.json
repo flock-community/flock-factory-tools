@@ -278,6 +278,61 @@
         "$ref": "#/$defs/answer"
       }
     },
+    "x-tags": {
+      "appliesTo": [
+        "factory.yaml"
+      ],
+      "description": "The factory's ORF tag definitions. The runtime writes each to a run's log (define_tag) before any worker starts.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "description"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "An ORF tag id.",
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*(/[a-z0-9][a-z0-9-]*)*$"
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1
+          },
+          "bands": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "min",
+                "max",
+                "meaning"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "min": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "max": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "meaning": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "x-skill-sources": {
       "appliesTo": [
         "factory.yaml"

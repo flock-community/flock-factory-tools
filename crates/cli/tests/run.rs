@@ -1796,3 +1796,41 @@ fn a_resume_at_a_gate_says_what_it_waits_at() {
         resumed.stdout
     );
 }
+
+// ---- the factory's tags
+
+#[test]
+fn the_factorys_tags_are_in_the_folded_view_and_a_worker_cannot_redefine_one() {
+    let env = Env::new("x-tags");
+    let yaml = env.factory.join("factory.yaml");
+    let text = fs::read_to_string(&yaml).unwrap();
+    let version = "x-version: \"2.0.0\"\n";
+    assert!(text.contains(version));
+    let tags = "x-tags:\n  - id: risk\n    description: How carefully to read.\n    bands:\n      - { min: 0.0, max: 0.5, meaning: Skim }\n      - { min: 0.5, max: 1.0, meaning: Read carefully }\n";
+    fs::write(&yaml, text.replace(version, &format!("{version}{tags}"))).unwrap();
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [{ "orf": [
+            { "type": "define_tag", "tag": { "id": "risk", "description": "Mine." } },
+        ] }],
+    }));
+    let run = env.start(&[]);
+    let driver = env.spawn("drive", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+
+    let appended = env.calls("orf:ticket");
+    assert_eq!(appended.len(), 1);
+    assert_ne!(appended[0]["code"], 0, "{}", appended[0]);
+    let view: Value =
+        serde_json::from_str(&env.ok(&["orf", "view", "--ref", &format!("refs/orf/{run}")]))
+            .unwrap();
+    assert_eq!(
+        view["definitions"]["tags"],
+        json!([{ "id": "risk", "description": "How carefully to read.",
+                 "bands": [{ "min": 0.0, "max": 0.5, "meaning": "Skim" },
+                           { "min": 0.5, "max": 1.0, "meaning": "Read carefully" }],
+                 "defined_by": "flock-factory@2.0.0" }])
+    );
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    assert_eq!(driver.wait().code, 0);
+}

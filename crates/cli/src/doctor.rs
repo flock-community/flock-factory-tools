@@ -44,6 +44,12 @@ pub fn doctor(
         let repo = repository(repo)?;
         let dir = match factory.or_else(|| doctor::synced_factory(&repo)) {
             Some(dir) => dir,
+            None if repo.join(".claude/factory.json").is_file() => {
+                return Err(Fail::usage(format!(
+                    "{} was synced, but never on this machine, so there is no factory to check it against: run `factory sync <factory>`, or give one with --factory <dir>",
+                    repo.display()
+                )));
+            }
             None => {
                 return Err(Fail::usage(format!(
                     "{} was never synced, so there is no factory to check it against; give one with --factory <dir>",
