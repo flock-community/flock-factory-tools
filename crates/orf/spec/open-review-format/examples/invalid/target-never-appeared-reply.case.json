@@ -1,0 +1,10 @@
+{
+  "case": "fold",
+  "about": "A reply to comment `c9`, which is nowhere in the log.",
+  "expect": [
+    {
+      "code": "target-never-appeared",
+      "severity": "error"
+    }
+  ]
+}

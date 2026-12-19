@@ -1,0 +1,5 @@
+{"eid":"ea","type":"comment","at":"2026-12-18T10:00:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"a","body":"A root."}}
+{"eid":"eb","type":"comment","at":"2026-12-18T09:30:00Z","actor":{"name":"sjors","type":"human"},"comment":{"id":"b","body":"A root."}}
+{"eid":"ec","type":"comment","at":"2026-12-18T04:15:00-05:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c","body":"A root."}}
+{"eid":"ed","type":"comment","at":"2026-12-18T09:15:00.250Z","actor":{"name":"sjors","type":"human"},"comment":{"id":"d","body":"A root."}}
+{"eid":"e0","type":"diff","at":"2026-12-18T08:59:59.5Z","actor":{"name":"sjors","type":"human"},"diff":{"base":"main","head":"abc"}}

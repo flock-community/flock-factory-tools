@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "A range that starts at line 5 and ends at line 3, both on `RIGHT`.",
+  "expect": [
+    {
+      "code": "start-line-after-line",
+      "severity": "error"
+    }
+  ]
+}

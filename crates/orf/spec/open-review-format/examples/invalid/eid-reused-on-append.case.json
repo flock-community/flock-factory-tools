@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "An event with the eid `e2`, which the log already uses for a different event.",
+  "expect": [
+    {
+      "code": "eid-reused",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

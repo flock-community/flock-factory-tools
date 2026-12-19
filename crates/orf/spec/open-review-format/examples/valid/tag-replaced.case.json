@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "`sjors` tags the diff, a review and a comment with `risk` twice; the second tag replaces the first, reason included.",
+  "expect": [],
+  "view": true
+}

@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "A comment replies to `c9`, which is not a comment.",
+  "expect": [
+    {
+      "code": "reply-to-missing",
+      "severity": "error"
+    }
+  ]
+}

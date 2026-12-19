@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "A comment belongs to review `r9`, which is not a review.",
+  "expect": [
+    {
+      "code": "review-id-missing",
+      "severity": "error"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "case": "append",
+  "about": "A reply from a clock that runs behind: its `at` is before its target's, but the target is in the log.",
+  "expect": [],
+  "refused": false
+}

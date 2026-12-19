@@ -1,0 +1,54 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "comments": [
+    {
+      "id": "c1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "path": "f.kt",
+      "side": "LEFT",
+      "line": 11
+    },
+    {
+      "id": "c2",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "path": "f.kt",
+      "side": "RIGHT",
+      "line": 13
+    },
+    {
+      "id": "c3",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "path": "f.kt",
+      "side": "LEFT",
+      "line": 30
+    },
+    {
+      "id": "c4",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "path": "f.kt",
+      "side": "RIGHT",
+      "line": 31
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "A review that looked at `h0`; the diff's head is `h1`.",
+  "expect": [
+    {
+      "code": "stale-review",
+      "severity": "warning"
+    }
+  ]
+}

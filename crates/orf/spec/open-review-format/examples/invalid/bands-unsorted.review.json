@@ -1,0 +1,29 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "risk",
+        "description": "How risky the change is",
+        "bands": [
+          {
+            "min": 0.5,
+            "max": 1.0,
+            "meaning": "m"
+          },
+          {
+            "min": 0.0,
+            "max": 0.5,
+            "meaning": "m"
+          }
+        ]
+      }
+    ]
+  },
+  "comments": []
+}

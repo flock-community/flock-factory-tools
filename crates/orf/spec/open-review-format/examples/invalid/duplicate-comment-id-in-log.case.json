@@ -1,0 +1,10 @@
+{
+  "case": "fold",
+  "about": "Two comment events add a comment with the id `c1`; the folded view is invalid.",
+  "expect": [
+    {
+      "code": "duplicate-comment-id",
+      "severity": "error"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{"eid":"e1","type":"diff","at":"2026-12-18T10:00:00+01:00","actor":{"name":"sjors","type":"human"},"diff":{"base":"main","head":"abc"}}
+{"eid":"e2","type":"define_tag","at":"2026-12-18T10:01:00+01:00","actor":{"name":"sjors","type":"human"},"tag":{"id":"risk","description":"How risky the change is","defined_by":"sjors"}}
+{"eid":"e3","type":"review","at":"2026-12-18T10:02:00+01:00","actor":{"name":"sjors","type":"human"},"review":{"id":"r1","head":"abc","verdict":"COMMENT"}}
+{"eid":"e4","type":"comment","at":"2026-12-18T10:03:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c1","body":"A root."}}
+{"eid":"e5","type":"tag","at":"2026-12-18T10:04:00+01:00","actor":{"name":"sjors","type":"human"},"target":"diff","tag":{"id":"risk","by":"sjors","value":0.2,"reason":"First look"}}
+{"eid":"e6","type":"tag","at":"2026-12-18T10:05:00+01:00","actor":{"name":"sjors","type":"human"},"target":"review:r1","tag":{"id":"risk","by":"sjors","value":0.2,"reason":"First look"}}
+{"eid":"e7","type":"tag","at":"2026-12-18T10:06:00+01:00","actor":{"name":"sjors","type":"human"},"target":"comment:c1","tag":{"id":"risk","by":"sjors","value":0.2,"reason":"First look"}}
+{"eid":"e8","type":"tag","at":"2026-12-18T10:07:00+01:00","actor":{"name":"sjors","type":"human"},"target":"diff","tag":{"id":"risk","by":"sjors","value":0.9}}
+{"eid":"e9","type":"tag","at":"2026-12-18T10:08:00+01:00","actor":{"name":"sjors","type":"human"},"target":"review:r1","tag":{"id":"risk","by":"sjors","value":0.9}}
+{"eid":"e10","type":"tag","at":"2026-12-18T10:09:00+01:00","actor":{"name":"sjors","type":"human"},"target":"comment:c1","tag":{"id":"risk","by":"sjors","value":0.9}}

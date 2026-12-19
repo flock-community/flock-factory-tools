@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "`c3`, `c1`, `c2` and `c4` carry the same instant with different offsets; ties keep source order.",
+  "expect": [],
+  "view": true
+}

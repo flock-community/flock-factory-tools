@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "A status event without `status_reason` removes the earlier reason, whether a status event or the comment itself gave it.",
+  "expect": [],
+  "view": true
+}

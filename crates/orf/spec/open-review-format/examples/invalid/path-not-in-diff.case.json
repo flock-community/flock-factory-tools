@@ -1,0 +1,10 @@
+{
+  "case": "anchors",
+  "about": "A file comment on `src/b.kt`; the diff only changes `src/a.kt`.",
+  "expect": [
+    {
+      "code": "path-not-in-diff",
+      "severity": "error"
+    }
+  ]
+}

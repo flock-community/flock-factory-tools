@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "A comment event with an unknown field `colour` in its payload.",
+  "expect": [
+    {
+      "code": "event-schema",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

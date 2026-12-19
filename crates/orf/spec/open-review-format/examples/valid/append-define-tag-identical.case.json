@@ -1,0 +1,6 @@
+{
+  "case": "append",
+  "about": "The same actor repeats the definition of `risk` word for word; that is reuse, not redefinition.",
+  "expect": [],
+  "refused": false
+}

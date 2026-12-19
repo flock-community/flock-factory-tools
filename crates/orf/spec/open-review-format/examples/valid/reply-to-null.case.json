@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "A comment with `reply_to: null` is a thread root, so a status event applies to it.",
+  "expect": [],
+  "view": true
+}

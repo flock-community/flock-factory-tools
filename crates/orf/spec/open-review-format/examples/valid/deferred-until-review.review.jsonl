@@ -1,0 +1,7 @@
+{"eid":"e1","type":"diff","at":"2026-12-18T10:00:00+01:00","actor":{"name":"sjors","type":"human"},"diff":{"base":"main","head":"abc"}}
+{"eid":"e2","type":"define_tag","at":"2026-12-18T10:00:00+01:00","actor":{"name":"sjors","type":"human"},"tag":{"id":"risk","description":"How risky the change is","defined_by":"sjors"}}
+{"eid":"e3","type":"comment","at":"2026-12-18T10:01:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c1","review_id":"r1","body":"A root."}}
+{"eid":"e4","type":"tag","at":"2026-12-18T10:02:00+01:00","actor":{"name":"sjors","type":"human"},"target":"review:r1","tag":{"id":"risk","by":"sjors"}}
+{"eid":"e5","type":"comment","at":"2026-12-18T10:03:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c2","reply_to":"c1","body":"A reply."}}
+{"eid":"e6","type":"comment","at":"2026-12-18T10:04:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c0","body":"A root."}}
+{"eid":"e7","type":"review","at":"2026-12-18T10:05:00+01:00","actor":{"name":"sjors","type":"human"},"review":{"id":"r1","head":"abc","verdict":"COMMENT"}}

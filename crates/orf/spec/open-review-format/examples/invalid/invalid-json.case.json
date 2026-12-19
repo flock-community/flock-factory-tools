@@ -1,0 +1,10 @@
+{
+  "case": "fold",
+  "about": "The second line of the log is cut off and is not JSON.",
+  "expect": [
+    {
+      "code": "invalid-json",
+      "severity": "error"
+    }
+  ]
+}

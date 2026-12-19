@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "A reply suggests a replacement, but its thread root is a file comment without `line`.",
+  "expect": [
+    {
+      "code": "suggestion-without-line",
+      "severity": "error"
+    }
+  ]
+}

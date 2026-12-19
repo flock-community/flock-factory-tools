@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "An agent and a human apply the same tag to the same comment; both tags stay.",
+  "expect": [],
+  "view": true
+}

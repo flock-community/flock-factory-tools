@@ -1,0 +1,23 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "speed",
+        "description": "d"
+      }
+    ]
+  },
+  "tags": [
+    {
+      "id": "speed",
+      "by": "sjors"
+    }
+  ],
+  "comments": []
+}

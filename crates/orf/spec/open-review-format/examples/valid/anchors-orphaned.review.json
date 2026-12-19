@@ -1,0 +1,22 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "comments": [
+    {
+      "id": "c1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "path": "gone.kt",
+      "side": "RIGHT",
+      "line": 99,
+      "status": "orphaned"
+    }
+  ]
+}

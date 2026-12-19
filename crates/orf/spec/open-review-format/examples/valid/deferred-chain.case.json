@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "A chain of replies in reverse order: each waits for the one before it, and the events on them wait too.",
+  "expect": [],
+  "view": true
+}

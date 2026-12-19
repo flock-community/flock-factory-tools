@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "An anchor event replaces all location fields: `c1` moves to a line, `c2` becomes a file comment, `c3` a comment on the whole diff.",
+  "expect": [],
+  "view": true
+}

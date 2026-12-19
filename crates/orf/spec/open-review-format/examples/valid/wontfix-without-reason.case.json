@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "A `wontfix` thread without `status_reason`.",
+  "expect": [
+    {
+      "code": "wontfix-without-reason",
+      "severity": "warning"
+    }
+  ]
+}

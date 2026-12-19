@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "A review event with the id `r1`, which the log already has.",
+  "expect": [
+    {
+      "code": "duplicate-review-id",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "`sjors` applies the tag `risk` to the diff twice.",
+  "expect": [
+    {
+      "code": "tag-applied-twice",
+      "severity": "error"
+    }
+  ]
+}

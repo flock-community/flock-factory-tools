@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "The band from 0.5 is listed before the band from 0.0.",
+  "expect": [
+    {
+      "code": "bands-unsorted",
+      "severity": "error"
+    }
+  ]
+}

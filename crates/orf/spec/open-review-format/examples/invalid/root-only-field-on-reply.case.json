@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "A reply carries `blocking`, which only a thread root may.",
+  "expect": [
+    {
+      "code": "root-only-field-on-reply",
+      "severity": "error"
+    }
+  ]
+}

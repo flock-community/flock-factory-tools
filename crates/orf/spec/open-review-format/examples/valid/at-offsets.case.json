@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "Events with different offsets are ordered by instant, not as text, and the view keeps each time as written.",
+  "expect": [],
+  "view": true
+}

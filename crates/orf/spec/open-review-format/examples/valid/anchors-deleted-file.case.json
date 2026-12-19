@@ -1,0 +1,5 @@
+{
+  "case": "anchors",
+  "about": "A deleted file is anchored by its old path, on `LEFT`.",
+  "expect": []
+}

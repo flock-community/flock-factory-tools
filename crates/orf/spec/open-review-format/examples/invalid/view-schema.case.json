@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "A view with an unknown field: `comment` next to `comments`.",
+  "expect": [
+    {
+      "code": "view-schema",
+      "severity": "error"
+    }
+  ]
+}

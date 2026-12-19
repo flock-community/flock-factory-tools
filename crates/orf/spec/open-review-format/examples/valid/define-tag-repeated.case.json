@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "The same definition of `risk` is in the log twice; the second is ignored.",
+  "expect": [],
+  "view": true
+}

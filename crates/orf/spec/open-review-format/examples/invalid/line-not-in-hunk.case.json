@@ -1,0 +1,10 @@
+{
+  "case": "anchors",
+  "about": "A comment on new line 13; the only hunk holds lines 10 to 12.",
+  "expect": [
+    {
+      "code": "line-not-in-hunk",
+      "severity": "error"
+    }
+  ]
+}

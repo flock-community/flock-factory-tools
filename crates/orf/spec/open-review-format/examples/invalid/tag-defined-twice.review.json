@@ -1,0 +1,21 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "risk",
+        "description": "d"
+      },
+      {
+        "id": "risk",
+        "description": "d"
+      }
+    ]
+  },
+  "comments": []
+}

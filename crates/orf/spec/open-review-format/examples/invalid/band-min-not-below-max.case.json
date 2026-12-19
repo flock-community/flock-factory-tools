@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "A band whose `min` equals its `max`.",
+  "expect": [
+    {
+      "code": "band-min-not-below-max",
+      "severity": "error"
+    }
+  ]
+}

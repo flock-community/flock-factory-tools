@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "A status event whose comment `c2` is a reply.",
+  "expect": [
+    {
+      "code": "status-on-reply",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

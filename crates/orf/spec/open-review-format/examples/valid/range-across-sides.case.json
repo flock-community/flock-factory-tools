@@ -1,0 +1,5 @@
+{
+  "case": "view",
+  "about": "A range from `LEFT` 9 to `RIGHT` 4: `start_line` may be greater than `line` when the sides differ.",
+  "expect": []
+}

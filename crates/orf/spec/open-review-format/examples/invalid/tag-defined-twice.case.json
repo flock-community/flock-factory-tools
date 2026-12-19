@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "The tag `risk` has two definitions.",
+  "expect": [
+    {
+      "code": "tag-defined-twice",
+      "severity": "error"
+    }
+  ]
+}

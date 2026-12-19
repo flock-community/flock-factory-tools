@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "The tag `speed` is defined, but is neither a core tag nor namespaced.",
+  "expect": [
+    {
+      "code": "tag-not-namespaced-or-core",
+      "severity": "warning"
+    }
+  ]
+}

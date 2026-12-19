@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "`c1` replies to `c2` and `c2` replies to `c1`.",
+  "expect": [
+    {
+      "code": "reply-to-cycle",
+      "severity": "error"
+    }
+  ]
+}

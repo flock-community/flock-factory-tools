@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "Replies, tags, statuses, an anchor and applied events all carry an earlier `at` than their root `c1`; they are applied right after it, in their own order.",
+  "expect": [],
+  "view": true
+}

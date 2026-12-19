@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "Both events are in the log twice, the second copy of `e2` with other key order and whitespace; each is applied once.",
+  "expect": [],
+  "view": true
+}

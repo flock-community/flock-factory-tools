@@ -1,0 +1,7 @@
+{"eid":"e1","type":"diff","at":"2026-12-18T10:00:00+01:00","actor":{"name":"sjors","type":"human"},"diff":{"base":"main","head":"abc"}}
+{"eid":"e2","type":"comment","at":"2026-12-18T10:01:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c1","kind":"issue","body":"A root.","path":"a.kt","side":"RIGHT","start_side":"RIGHT","start_line":3,"line":5,"selected_text":"old"}}
+{"eid":"e3","type":"anchor","at":"2026-12-18T10:02:00+01:00","actor":{"name":"sjors","type":"human"},"comment":"c1","anchor":{"path":"b.kt","side":"LEFT","line":9}}
+{"eid":"e4","type":"comment","at":"2026-12-18T10:03:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c2","body":"A root.","path":"a.kt","side":"RIGHT","start_side":"RIGHT","start_line":3,"line":5,"selected_text":"old"}}
+{"eid":"e5","type":"anchor","at":"2026-12-18T10:04:00+01:00","actor":{"name":"sjors","type":"human"},"comment":"c2","anchor":{"path":"c.kt"}}
+{"eid":"e6","type":"comment","at":"2026-12-18T10:05:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c3","body":"A root.","path":"a.kt","side":"RIGHT","start_side":"RIGHT","start_line":3,"line":5,"selected_text":"old"}}
+{"eid":"e7","type":"anchor","at":"2026-12-18T10:06:00+01:00","actor":{"name":"sjors","type":"human"},"comment":"c3","anchor":{}}

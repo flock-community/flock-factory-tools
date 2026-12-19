@@ -1,0 +1,10 @@
+diff --git a/old.kt b/new.kt
+similarity index 90%
+rename from old.kt
+rename to new.kt
+--- a/old.kt
++++ b/new.kt
+@@ -2,2 +3,2 @@
+ keep
+-a
++b

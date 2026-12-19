@@ -1,0 +1,10 @@
+{
+  "case": "fold",
+  "about": "An event whose `at` is `yesterday`, not an RFC 3339 date-time.",
+  "expect": [
+    {
+      "code": "event-schema",
+      "severity": "error"
+    }
+  ]
+}

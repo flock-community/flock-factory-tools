@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "A definition without `defined_by` gets the actor's name; a stated `defined_by` stays.",
+  "expect": [],
+  "view": true
+}

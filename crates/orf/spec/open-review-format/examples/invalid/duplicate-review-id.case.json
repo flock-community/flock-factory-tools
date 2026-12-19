@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "Two reviews share the id `r1`.",
+  "expect": [
+    {
+      "code": "duplicate-review-id",
+      "severity": "error"
+    }
+  ]
+}

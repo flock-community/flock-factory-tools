@@ -1,0 +1,8 @@
+diff --git a/src/a.kt b/src/a.kt
+--- a/src/a.kt
++++ b/src/a.kt
+@@ -10,3 +10,3 @@
+ ten
+-eleven
++eleven!
+ twelve

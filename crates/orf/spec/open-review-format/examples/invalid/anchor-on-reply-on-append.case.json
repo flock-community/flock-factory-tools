@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "An anchor event whose comment `c2` is a reply.",
+  "expect": [
+    {
+      "code": "anchor-on-reply",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

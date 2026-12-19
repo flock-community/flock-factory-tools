@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "The second band starts at 0.5, inside the first, which ends at 0.6.",
+  "expect": [
+    {
+      "code": "bands-overlap",
+      "severity": "error"
+    }
+  ]
+}

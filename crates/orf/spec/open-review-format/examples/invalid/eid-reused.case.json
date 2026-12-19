@@ -1,0 +1,10 @@
+{
+  "case": "fold",
+  "about": "The eid `e2` is used for two different comment events.",
+  "expect": [
+    {
+      "code": "eid-reused",
+      "severity": "error"
+    }
+  ]
+}

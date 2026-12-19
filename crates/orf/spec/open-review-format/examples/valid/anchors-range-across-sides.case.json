@@ -1,0 +1,5 @@
+{
+  "case": "anchors",
+  "about": "A range from a removed line on `LEFT` to an added line on `RIGHT`.",
+  "expect": []
+}

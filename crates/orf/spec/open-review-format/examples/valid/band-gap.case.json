@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "No band covers 0.4 to 0.5.",
+  "expect": [
+    {
+      "code": "band-gap",
+      "severity": "warning"
+    }
+  ]
+}

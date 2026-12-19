@@ -1,0 +1,14 @@
+diff --git a/f.kt b/f.kt
+index 1111111..2222222 100644
+--- a/f.kt
++++ b/f.kt
+@@ -10,3 +10,4 @@ fun a()
+ ten
+-eleven
++eleven!
++eleven-and-a-half
+ twelve
+@@ -30,2 +31,2 @@
+ thirty
+-thirty-one
++thirty-one!

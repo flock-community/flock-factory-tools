@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "A comment of review `r9`, which is not in the log.",
+  "expect": [
+    {
+      "code": "target-missing",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

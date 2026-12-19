@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "A comment event with the id `c1`, which the log already has.",
+  "expect": [
+    {
+      "code": "duplicate-comment-id",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

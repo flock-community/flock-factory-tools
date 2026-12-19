@@ -1,0 +1,40 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "risk",
+        "description": "How risky the change is",
+        "defined_by": "sjors"
+      }
+    ]
+  },
+  "comments": [
+    {
+      "id": "c1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "timestamp": "2026-12-18T10:02:00+01:00",
+      "body": "A root.",
+      "tags": [
+        {
+          "id": "risk",
+          "by": "security-review@1.2",
+          "value": 0.55
+        },
+        {
+          "id": "risk",
+          "by": "sjors",
+          "value": 0.1
+        }
+      ]
+    }
+  ]
+}

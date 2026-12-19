@@ -1,0 +1,5 @@
+{"eid":"e1","type":"diff","at":"2026-12-18T10:00:00+01:00","actor":{"name":"sjors","type":"human"},"diff":{"base":"main","head":"abc","x_ci":{"run":7}},"x_env":"envelope only"}
+{"eid":"e2","type":"define_tag","at":"2026-12-18T10:01:00+01:00","actor":{"name":"sjors","type":"human"},"tag":{"id":"risk","description":"How risky the change is","defined_by":"sjors","x_color":"red","bands":[{"min":0.0,"max":1.0,"meaning":"Anything","x_band":1}]},"x_env":"envelope only"}
+{"eid":"e3","type":"review","at":"2026-12-18T10:02:00+01:00","actor":{"name":"sjors","type":"human"},"review":{"id":"r1","x_r":[1,2],"head":"abc","verdict":"COMMENT"},"x_env":"envelope only"}
+{"eid":"e4","type":"comment","at":"2026-12-18T10:03:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c1","x_c":"v","body":"A root.","tags":[{"id":"risk","by":"sjors","x_t":true}]},"x_env":"envelope only"}
+{"eid":"e5","type":"tag","at":"2026-12-18T10:04:00+01:00","actor":{"name":"sjors","type":"human"},"target":"diff","tag":{"id":"risk","by":"sjors","x_why":"w"},"x_env":"envelope only"}

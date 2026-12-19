@@ -1,0 +1,10 @@
+{
+  "case": "anchors",
+  "about": "A comment under the old path of a renamed file; a renamed file is anchored by its new path.",
+  "expect": [
+    {
+      "code": "path-not-in-diff",
+      "severity": "error"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "The diff is tagged `risk`, which has no definition.",
+  "expect": [
+    {
+      "code": "tag-undefined",
+      "severity": "warning"
+    }
+  ]
+}

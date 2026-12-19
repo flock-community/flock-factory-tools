@@ -1,0 +1,6 @@
+{
+  "case": "append",
+  "about": "`wontfix` without a reason is a warning; a warning never refuses an append.",
+  "expect": [],
+  "refused": false
+}

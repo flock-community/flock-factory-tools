@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "A comment and a tag wait for review `r1`, and a reply waits for that comment.",
+  "expect": [],
+  "view": true
+}

@@ -1,0 +1,18 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "risk",
+        "description": "First",
+        "defined_by": "sjors"
+      }
+    ]
+  },
+  "comments": []
+}

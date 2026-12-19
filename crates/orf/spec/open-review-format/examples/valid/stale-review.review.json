@@ -1,0 +1,20 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "h1"
+  },
+  "reviews": [
+    {
+      "id": "r1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "head": "h0",
+      "verdict": "COMMENT"
+    }
+  ],
+  "comments": []
+}

@@ -1,0 +1,58 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "risk",
+        "description": "How risky the change is",
+        "defined_by": "sjors"
+      }
+    ]
+  },
+  "comments": [
+    {
+      "id": "c1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "timestamp": "2026-12-18T10:30:00+01:00",
+      "body": "A root.",
+      "tags": [
+        {
+          "id": "risk",
+          "by": "sjors",
+          "value": 0.7
+        }
+      ],
+      "status": "resolved",
+      "applied_in": "abc2",
+      "path": "a.kt"
+    },
+    {
+      "id": "c2",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "timestamp": "2026-12-18T10:01:00+01:00",
+      "reply_to": "c1",
+      "body": "A reply."
+    },
+    {
+      "id": "c3",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "timestamp": "2026-12-18T10:03:00+01:00",
+      "reply_to": "c1",
+      "body": "A reply."
+    }
+  ]
+}
