@@ -1,8 +1,8 @@
 //! The review page (DESIGN §6 "The page"): one HTML string from a view and a diff.
 
 use orf::{
-    Diagnostic, FoldOptions, Rule, UnifiedDiff, check_anchors, fold, parse_log, parse_unified_diff,
-    render_incomplete, render_page,
+    Diagnostic, FoldOptions, Rule, UnifiedDiff, check_anchors, fold, is_grade, parse_log,
+    parse_unified_diff, render_incomplete, render_page,
 };
 use serde_json::{Value, json};
 
@@ -493,4 +493,29 @@ fn the_incomplete_page_says_there_is_no_diff_event() {
     assert!(html.contains("no `diff` event"));
     assert!(html.contains("error[invalid-json] line 2: &lt;bad&gt;"));
     assert!(!html.contains("<script"));
+}
+
+#[test]
+fn a_grade_is_an_open_root_with_a_value_for_the_tag() {
+    let view = example_view("graded");
+    let grades = |tag: &str| -> Vec<&str> {
+        view["comments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| is_grade(c, tag))
+            .map(|c| c["id"].as_str().unwrap())
+            .collect()
+    };
+    assert_eq!(grades("risk"), ["g1", "g2", "g3", "g4"]);
+    // `c1` has the tag without a value, and is closed.
+    assert!(grades("assumption").is_empty());
+
+    let grade = json!({ "id": "g", "tags": [{ "id": "risk", "by": "risk", "value": 0.4 }] });
+    assert!(is_grade(&grade, "risk"));
+    for (key, value) in [("status", "resolved"), ("reply_to", "c2")] {
+        let mut other = grade.clone();
+        other[key] = json!(value);
+        assert!(!is_grade(&other, "risk"), "{key}");
+    }
 }

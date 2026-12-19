@@ -410,6 +410,28 @@ fn every_stage_start_gets_the_review_so_far() {
 }
 
 #[test]
+fn the_review_in_the_input_counts_grades_apart_from_open_threads() {
+    let actor = |name: &str| json!({ "name": name, "type": "agent" });
+    let events = [
+        json!({ "eid": "d", "type": "diff", "at": "2026-12-18T10:00:00Z", "actor": actor("f"),
+            "diff": { "base": "a", "head": "b" } }),
+        json!({ "eid": "e1", "type": "comment", "at": "2026-12-18T10:00:01Z", "actor": actor("risk"),
+            "comment": { "id": "g1", "body": "", "path": "src/Price.kt", "side": "RIGHT", "line": 3,
+                "tags": [{ "id": "risk", "by": "risk@1.0.0", "value": 0.7, "reason": "touches money" }] } }),
+        json!({ "eid": "e2", "type": "comment", "at": "2026-12-18T10:00:02Z", "actor": actor("qa"),
+            "comment": { "id": "c1", "kind": "nitpick", "blocking": false, "body": "Rename." } }),
+    ];
+    let log: String = events.iter().map(|event| format!("{event}\n")).collect();
+    let text = review_input(&log);
+    assert!(
+        text.contains(
+            "Grades: 1\n\n- `g1`, at src/Price.kt:3, by risk:\n  tag `risk` 0.7 by risk@1.0.0: touches money\n\nOpen threads: 1\n\n- `c1`, not blocking, nitpick, on the whole diff, by qa:\n  Rename.\n"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
 fn the_review_in_the_input_is_bounded() {
     let mut log = String::from(
         r#"{"eid":"d","type":"diff","at":"2026-12-18T10:00:00Z","actor":{"name":"f","type":"agent"},"diff":{"base":"a","head":"b"}}"#,
@@ -457,6 +479,11 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
             "reviewer",
             json!({ "type": "comment", "comment": { "id": "c-nit", "kind": "nit", "blocking": false, "body": "Rename." } }),
         );
+        review.write(
+            "risk",
+            json!({ "type": "comment", "comment": { "id": "g-1", "body": "", "path": "src/Price.kt", "side": "RIGHT", "line": 3,
+                "tags": [{ "id": "risk", "by": "risk@1.0.0", "value": 0.7 }] } }),
+        );
         done("approved with a nit")
     });
 
@@ -499,7 +526,8 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
         opened["stage"].as_str().unwrap(),
         answered["at"].as_str().unwrap()
     );
-    let review = "\n## Review\n\n- Verdicts: reviewer@1.0.0 APPROVE (stale)\n- Open threads: 1, blocking: 0\n";
+    // The grade is no thread to answer: it is counted apart.
+    let review = "\n## Review\n\n- Verdicts: reviewer@1.0.0 APPROVE (stale)\n- Open threads: 1, blocking: 0\n- Grades: 1\n";
     assert!(
         body.contains(&format!("{answers}{review}")),
         "the answers come after the checks, before the review\n---\n{body}"

@@ -306,7 +306,7 @@ pub enum Phase {
     Gates,
     /// Ready to follow its edges.
     Passed,
-    /// Several edges are eligible; the foreman chooses.
+    /// No condition held and several edges have none; the foreman chooses.
     Choosing {
         /// The targets the choice must be one of.
         eligible: Vec<String>,
@@ -509,6 +509,19 @@ impl RunState {
             .chain([&self.start])
             .any(|node| match &node.phase {
                 Phase::Running | Phase::Stopped => true,
+                Phase::Choosing { stopped, .. } => *stopped,
+                _ => false,
+            })
+    }
+
+    /// A worker or the foreman was stopped and nothing has started it again: only `resume`
+    /// goes on, though the status still says `running`.
+    pub fn interrupted(&self) -> bool {
+        self.stages
+            .values()
+            .chain([&self.start])
+            .any(|node| match &node.phase {
+                Phase::Stopped => true,
                 Phase::Choosing { stopped, .. } => *stopped,
                 _ => false,
             })

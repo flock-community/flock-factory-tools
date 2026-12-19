@@ -238,7 +238,7 @@ pub enum Event {
         /// The answer, as input.
         causes: Vec<Cause>,
     },
-    /// Several edges are eligible.
+    /// No condition held and several edges have none.
     ChoiceNeeded {
         /// The stage whose edges they are.
         stage: Option<String>,

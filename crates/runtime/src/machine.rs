@@ -1168,11 +1168,12 @@ impl Turn<'_> {
         }
     }
 
-    /// The targets of the edges that hold. `results` are those of the edges' checks, in order.
-    fn eligible(&self, origin: &Option<String>, results: &[CheckResult]) -> Vec<String> {
+    /// The targets of the edges that hold, in the list's order, each with whether a condition
+    /// made it hold. `results` are those of the edges' checks, in order.
+    fn holding(&self, origin: &Option<String>, results: &[CheckResult]) -> Vec<(String, bool)> {
         let mut targets = Vec::new();
         match edges_of(self.factory, origin) {
-            Some(Edges::To(target)) => targets.push(target_name(target)),
+            Some(Edges::To(target)) => targets.push((target_name(target), false)),
             Some(Edges::When(list)) => {
                 let mut results = results.iter();
                 for edge in list {
@@ -1188,9 +1189,8 @@ impl Turn<'_> {
                             })
                         }
                     };
-                    let target = target_name(&edge.target);
-                    if holds && !targets.contains(&target) {
-                        targets.push(target);
+                    if holds {
+                        targets.push((target_name(&edge.target), edge.x_when.is_some()));
                     }
                 }
             }
@@ -1200,19 +1200,36 @@ impl Turn<'_> {
     }
 
     fn route(&mut self, origin: &Option<String>, results: &[CheckResult]) {
-        let eligible = self.eligible(origin, results);
+        let holding = self.holding(origin, results);
         let parallel = origin
             .as_deref()
             .and_then(|name| self.factory.blueprint.stage(name))
             .is_some_and(|stage| stage.parallel);
-        if eligible.is_empty() {
+        // DESIGN §3 rule 5: a condition that holds is the decision, so no worker can take or
+        // refuse a shortcut the blueprint put a condition on.
+        let decided = holding
+            .iter()
+            .find(|(_, conditioned)| *conditioned)
+            .filter(|_| !parallel);
+        let mut to: Vec<String> = Vec::new();
+        match decided {
+            Some((target, _)) => to.push(target.clone()),
+            None => {
+                for (target, _) in &holding {
+                    if !to.contains(target) {
+                        to.push(target.clone());
+                    }
+                }
+            }
+        }
+        if to.is_empty() {
             self.escalate(origin, Why::NoEdge);
-        } else if parallel || eligible.len() == 1 {
-            self.follow(origin, eligible);
+        } else if parallel || to.len() == 1 {
+            self.follow(origin, to);
         } else {
             self.emit(Event::ChoiceNeeded {
                 stage: origin.clone(),
-                eligible,
+                eligible: to,
             });
         }
     }
@@ -1301,7 +1318,7 @@ impl Turn<'_> {
                 ),
             ),
             Why::NoEdge => (
-                format!("`{name}` ended with no eligible edge."),
+                format!("`{name}` ended with no edge to follow."),
                 String::new(),
             ),
             Why::NoChoice => {

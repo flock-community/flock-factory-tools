@@ -232,9 +232,9 @@ impl Edges {
 pub struct Edge {
     /// `stage`.
     pub target: Target,
-    /// `when`, for the foreman to choose among eligible edges.
+    /// `when`, for the foreman to choose among the edges without `x-when`.
     pub when: String,
-    /// `x-when`: the edge is eligible only when this holds.
+    /// `x-when`: when this holds the edge is followed and no worker is asked.
     pub x_when: Option<When>,
 }
 

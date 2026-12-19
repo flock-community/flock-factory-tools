@@ -316,15 +316,25 @@ fn review_summary(text: &str) -> String {
     } else {
         let _ = writeln!(out, "- Verdicts: {}", reviews.join(", "));
     }
-    let open = view["comments"]
+    let roots: Vec<&serde_json::Value> = view["comments"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|comment| comment["reply_to"].is_null())
         .filter(|comment| matches!(comment["status"].as_str(), None | Some("open")))
+        .collect();
+    // A grade on every hunk is not that many threads left open for the person who merges.
+    let grades = roots
+        .iter()
+        .filter(|comment| orf::is_grade(comment, orf::DEFAULT_TAG))
         .count();
     let blocking = orf::no_open_blocking(&view).len();
-    let _ = writeln!(out, "- Open threads: {open}, blocking: {blocking}");
+    let _ = writeln!(
+        out,
+        "- Open threads: {}, blocking: {blocking}",
+        roots.len() - grades
+    );
+    let _ = writeln!(out, "- Grades: {grades}");
     out
 }
 

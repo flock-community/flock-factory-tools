@@ -110,9 +110,8 @@ impl<'a> Reading<'a> {
         self.roots.iter().filter(move |r| r.place == place)
     }
 
-    /// Whether `root` is a grade: open, with a value for the reading's tag.
     pub fn is_grade(&self, root: &Root) -> bool {
-        is_open(root.comment) && values(root.comment, self.tag).next().is_some()
+        is_grade(root.comment, self.tag)
     }
 
     fn make_groups(&self) -> Vec<Group> {
@@ -174,6 +173,12 @@ impl<'a> Reading<'a> {
         );
         groups
     }
+}
+
+/// Whether a comment of a view is a grade (DESIGN §6): an open thread root with a value for
+/// `tag`. One definition, so the page, the GitHub export and a run's counts agree.
+pub fn is_grade(comment: &Value, tag: &str) -> bool {
+    comment["reply_to"].is_null() && is_open(comment) && values(comment, tag).next().is_some()
 }
 
 fn collect_roots<'a>(view: &'a Value, diff: Option<&UnifiedDiff>) -> Vec<Root<'a>> {

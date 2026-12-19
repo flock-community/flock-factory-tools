@@ -47,10 +47,16 @@ pub fn stage_input(state: &RunState, stage: &Stage, round: u64, causes: &[Cause]
 pub fn stage_ending(stage: &Stage, round: u64, launch: u64, shell: bool) -> String {
     let mut text = String::new();
     section(&mut text, "After you end", &after_end(stage));
-    let mut end = String::from(
-        "End with the runtime's result: `status: done` and a `summary` of what you did and of \
-         anything you could not do.",
-    );
+    let mut end = String::from("End with the runtime's result: `status: done` and a `summary`");
+    // Only the summary reaches the next stage and the person: a worker that reports having
+    // written its output has delivered nothing.
+    end.push_str(if stage.outputs.is_some() {
+        ". Where the Outputs above name a text, your `summary` is that text itself, in full, \
+         and not a report that you wrote it: nothing else you say reaches the next stage or a \
+         person. Add anything you could not do."
+    } else {
+        " of what you did and of anything you could not do."
+    });
     if stage.questions {
         end.push_str(
             " Or, when you can't go on without a person: `status: questions` with your questions.",
@@ -73,10 +79,11 @@ pub fn stage_ending(stage: &Stage, round: u64, launch: u64, shell: bool) -> Stri
             &mut text,
             "The shell",
             "Nobody can be asked to allow a command here.\n\n\
+             - A refusal (\"Permission to use Bash has been denied\") is about that one command \
+             line only, never about Bash as a whole: the next command may well run, so try the \
+             plain command before you conclude the shell is off.\n\
              - One plain command per call. A chain (`&&`, `;`, `|` into another program) or a \
              wrapper (`timeout`, a subshell, `env`) is denied when any part of it isn't allowed.\n\
-             - A denied command says nothing about the next one: try the plain command before \
-             you conclude the shell is off.\n\
              - Set no time limits: the runtime has its own.\n\
              - Delete a file you may write with `factory work rm <path>`; `rm` is denied.\n\
              - You are in the run's worktree: use paths relative to it, and never `git -C`, \
@@ -134,7 +141,7 @@ pub fn answers_input(answers: &[Answered]) -> String {
     text
 }
 
-/// The foreman's input when it chooses among eligible edges.
+/// The foreman's input when it chooses among the edges without a condition.
 pub fn choice_input(
     factory: &Factory,
     state: &RunState,
@@ -160,8 +167,10 @@ pub fn choice_input(
     text.push_str("Choose one of:\n\n");
     for target in eligible {
         let when = match edges {
+            // An edge with a condition to the same target is not the one being chosen.
             Some(Edges::When(list)) => list
                 .iter()
+                .filter(|edge| edge.x_when.is_none())
                 .find(|edge| target_name(&edge.target) == *target)
                 .map(|edge| edge.when.as_str()),
             _ => None,
@@ -459,8 +468,12 @@ fn review_body(view: &Value) -> String {
     let comments = list("comments");
     let is_open =
         |c: &Value| c["reply_to"].is_null() && matches!(c["status"].as_str(), None | Some("open"));
-    let mut open: Vec<&Value> = comments.iter().filter(|c| is_open(c)).collect();
-    if tags.is_empty() && open.is_empty() {
+    // A grade asks nobody for an answer, so it is no thread to work off.
+    let (grades, mut open): (Vec<&Value>, Vec<&Value>) = comments
+        .iter()
+        .filter(|c| is_open(c))
+        .partition(|c| orf::is_grade(c, orf::DEFAULT_TAG));
+    if tags.is_empty() && grades.is_empty() && open.is_empty() {
         return "Nothing in the review yet: no tags on the diff and no open threads.\n".into();
     }
     let mut text = String::new();
@@ -471,20 +484,27 @@ fn review_body(view: &Value) -> String {
     for tag in &tags {
         let _ = writeln!(text, "- {}", tag_text(tag));
     }
+    let _ = writeln!(text, "\nGrades: {}", grades.len());
+    roots(&mut text, &comments, &grades, "grades");
     // Stable: blocking threads first, each group in the order of the log.
     open.sort_by_key(|c| c["blocking"] != true);
     let _ = writeln!(text, "\nOpen threads: {}", open.len());
-    for root in open.iter().take(REVIEW_THREADS) {
-        let blocking = match root["blocking"].as_bool() {
-            Some(true) => "blocking",
-            Some(false) => "not blocking",
-            None => "blocking not stated",
-        };
-        let _ = write!(
-            text,
-            "\n- `{}`, {blocking}",
-            root["id"].as_str().unwrap_or("?")
-        );
+    roots(&mut text, &comments, &open, "open threads");
+    text
+}
+
+/// The first [`REVIEW_THREADS`] of these thread roots, each with its replies, and how many of
+/// `what` were left out.
+fn roots(text: &mut String, comments: &[Value], shown: &[&Value], what: &str) {
+    for root in shown.iter().take(REVIEW_THREADS) {
+        let _ = write!(text, "\n- `{}`", root["id"].as_str().unwrap_or("?"));
+        match root["blocking"].as_bool() {
+            Some(true) => text.push_str(", blocking"),
+            Some(false) => text.push_str(", not blocking"),
+            // A grade never says: that it doesn't block goes without saying.
+            None if what == "grades" => {}
+            None => text.push_str(", blocking not stated"),
+        }
         if let Some(kind) = root["kind"].as_str() {
             let _ = write!(text, ", {kind}");
         }
@@ -498,25 +518,24 @@ fn review_body(view: &Value) -> String {
             _ => text.push_str(", on the whole diff"),
         }
         let _ = writeln!(text, ", by {}:", author(root));
-        comment_body(&mut text, "  ", root);
-        for reply in replies(&comments, root["id"].as_str().unwrap_or_default()) {
+        comment_body(text, "  ", root);
+        for reply in replies(comments, root["id"].as_str().unwrap_or_default()) {
             let _ = writeln!(
                 text,
                 "  - reply `{}` by {}:",
                 reply["id"].as_str().unwrap_or("?"),
                 author(reply)
             );
-            comment_body(&mut text, "    ", reply);
+            comment_body(text, "    ", reply);
         }
     }
-    if open.len() > REVIEW_THREADS {
+    if shown.len() > REVIEW_THREADS {
         let _ = writeln!(
             text,
-            "\n… and {} more open threads, not shown here.",
-            open.len() - REVIEW_THREADS
+            "\n… and {} more {what}, not shown here.",
+            shown.len() - REVIEW_THREADS
         );
     }
-    text
 }
 
 /// Every comment in the thread under `root`, also replies to replies, in log order.

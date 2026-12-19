@@ -22,6 +22,7 @@ pub use event::{instant, parse_log, same_json};
 pub use fold::{FoldOptions, Folded, State, fold, fold_state, to_pretty};
 pub use github::{Export, OnGitHub, Request, github_export, hidden_block, inline_comment_ids};
 pub use page::{DEFAULT_TAG, render_incomplete, render_page};
+pub use reading::is_grade;
 pub use refstore::{RefError, RefLog, Snapshot};
 pub use rule::{Diagnostic, Rule, Severity};
 pub use schema::{validate_event_schema, validate_view_schema};

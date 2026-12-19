@@ -62,10 +62,9 @@ fn an_edge_condition_that_did_not_hold_is_the_route_it_chose_in_the_input_and_th
 }
 
 #[test]
-fn an_edge_condition_that_held_names_the_stage_the_foreman_chose() {
+fn an_edge_condition_that_held_names_the_stage_it_sent_the_run_to() {
     let w = World::new("route-held");
     w.deliver(0.1);
-    w.launcher.choose("review-light");
     assert_eq!(w.drive(), Progress::Waiting);
     let merge = w.launcher.stage("merge").pop().unwrap().input;
     let routes = section(&merge, "Routes").expect("the routes");

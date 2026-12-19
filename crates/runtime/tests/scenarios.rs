@@ -487,9 +487,47 @@ fn an_interrupted_worker_is_resumed_in_the_same_round() {
 // ---- risk routing
 
 #[test]
-fn low_risk_lets_the_foreman_choose_the_review() {
+fn low_risk_follows_the_light_review_without_asking() {
+    // The condition holds, so it decides. An unscripted choice would panic.
     let w = World::new("low-risk");
     w.deliver(0.29);
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+
+    assert_eq!(w.launcher.choices().len(), 1, "only the start");
+    let order = w.launcher.order();
+    assert!(order.contains(&"review-light".to_string()));
+    assert!(!order.contains(&"review-full".to_string()));
+    assert!(!order.contains(&"verify-findings".to_string()));
+}
+
+/// The fixture with a second edge without a condition out of `qa-run`: for a change that is
+/// not low risk, nothing decides between the two reviews and the foreman chooses.
+fn two_reviews(name: &str) -> World {
+    let mut factory = fixture();
+    let qa = factory
+        .blueprint
+        .stages
+        .iter_mut()
+        .find(|stage| stage.name == "qa-run")
+        .unwrap();
+    let profile::Edges::When(edges) = &mut qa.to else {
+        panic!("`qa-run` has a list of edges");
+    };
+    edges.push(profile::Edge {
+        target: profile::Target::Stage("review-light".into()),
+        when: "The change is small.".into(),
+        x_when: None,
+    });
+    let w = World::with(name, factory, None);
+    w.deliver(0.8);
+    w
+}
+
+#[test]
+fn the_foreman_chooses_between_edges_without_a_condition() {
+    let w = two_reviews("two-reviews");
     w.launcher.choose("review-light");
 
     assert_eq!(w.drive(), Progress::Waiting);
@@ -500,21 +538,27 @@ fn low_risk_lets_the_foreman_choose_the_review() {
     assert_eq!(
         asked.purpose,
         Purpose::Choice {
-            eligible: strings(&["review-light", "review-full"]),
+            eligible: strings(&["review-full", "review-light"]),
             attempt: 1
         }
     );
+    assert!(asked.input.contains("- `review-full`: Otherwise."));
     assert!(
         asked
             .input
+            .contains("- `review-light`: The change is small."),
+        "{}",
+        asked.input
+    );
+    assert!(
+        !asked
+            .input
             .contains("Low risk: the light review is enough.")
     );
-    assert!(asked.input.contains("Otherwise."));
     assert_eq!(asked.dir, w.store.dir().join("workers/qa-run-1/choice-1"));
     let order = w.launcher.order();
     assert!(order.contains(&"review-light".to_string()));
     assert!(!order.contains(&"review-full".to_string()));
-    assert!(!order.contains(&"verify-findings".to_string()));
 }
 
 #[test]
@@ -569,8 +613,7 @@ fn no_risk_tag_follows_the_full_review_without_asking() {
 
 #[test]
 fn a_refused_choice_is_asked_again() {
-    let w = World::new("refused-choice");
-    w.deliver(0.1);
+    let w = two_reviews("refused-choice");
     w.launcher.choose("merge");
     w.launcher.choose("review-full");
 
@@ -582,7 +625,7 @@ fn a_refused_choice_is_asked_again() {
     assert_eq!(
         choices[2].purpose,
         Purpose::Choice {
-            eligible: strings(&["review-light", "review-full"]),
+            eligible: strings(&["review-full", "review-light"]),
             attempt: 2
         }
     );
@@ -607,8 +650,7 @@ fn a_refused_choice_is_asked_again() {
 
 #[test]
 fn three_bad_choices_open_the_escalation_gate() {
-    let w = World::new("bad-choices");
-    w.deliver(0.1);
+    let w = two_reviews("bad-choices");
     w.launcher.choose("merge");
     w.launcher.choose_with(|_| exit(1));
     w.launcher
@@ -1788,8 +1830,26 @@ fn every_input_says_how_to_see_the_change_how_to_end_and_how_the_shell_works() {
             ending.contains("(`timeout`, a subshell, `env`)"),
             "{ending}"
         );
+        // The refusal comes first: one denied command made a worker give up its shell.
+        assert!(
+            ending.contains(
+                "Nobody can be asked to allow a command here.\n\n- A refusal (\"Permission to \
+                 use Bash has been denied\") is about that one command line only, never about \
+                 Bash as a whole"
+            ),
+            "{ending}"
+        );
         assert!(ending.contains("try the plain command"), "{ending}");
     }
+    // `prepare` declares outputs, `verify-build` none: only a stage with outputs is told that
+    // its summary is those outputs, not a report on them.
+    let outputs = "Where the Outputs above name a text, your `summary` is that text itself";
+    assert!(prepare.contains(outputs), "{prepare}");
+    assert!(!verify.contains(outputs), "{verify}");
+    assert!(
+        verify.contains("a `summary` of what you did and of anything you could not do."),
+        "{verify}"
+    );
     let request = &w.launcher.stage("prepare")[0];
     assert!(!request.questions);
     assert_eq!(

@@ -765,6 +765,11 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
         _ => format!("`factory run resume {}`", run.id),
     };
     match driver {
+        // The recorded status stays `running` through an interrupt; what the person needs is
+        // that nothing runs and how to go on.
+        Some(DriverLock::Stale(_) | DriverLock::Absent) if run.interrupted() => {
+            let _ = writeln!(out, "run {}: interrupted: go on with {next}", run.id);
+        }
         Some(DriverLock::Stale(pid)) => {
             let _ = writeln!(
                 out,

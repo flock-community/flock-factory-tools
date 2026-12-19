@@ -523,7 +523,6 @@ fn deliver_runs_to_the_merge_gate_and_ends_with_one_commit_per_quiet_point() {
             { "write": { "src/acceptanceTest/PriceTest.kt": "test\n" }, "sleep_ms": 300 }
         ],
         "risk": risk(0.1),
-        "choice:qa-run": choice("review-light"),
     }));
     let run = env.start(&["--ticket", "PRICE-7"]);
     let base = env.git(&["rev-parse", "HEAD"]).trim().to_string();
@@ -539,12 +538,13 @@ fn deliver_runs_to_the_merge_gate_and_ends_with_one_commit_per_quiet_point() {
     assert!(drove.stdout.contains(" run-done\n"), "{}", drove.stdout);
     assert_eq!(env.state(&run)["status"], "done");
 
-    // The foreman chose the start and the light review; nothing else was asked.
+    // The foreman chose the start; the low risk chose the light review, and nobody was asked.
     assert_eq!(
         env.calls("choice:start")[0]["purpose"]["eligible"],
         json!(["ticket", "prepare"])
     );
-    assert_eq!(env.calls("choice:qa-run").len(), 1);
+    assert!(env.calls("choice:qa-run").is_empty());
+    assert_eq!(env.calls("review-light").len(), 1);
     assert!(env.calls("review-full").is_empty());
 
     // Build and acceptance tests ran together, and their work is one commit.
@@ -746,7 +746,7 @@ fn high_risk_takes_the_full_review_and_a_slow_check_is_ended_at_its_timeout() {
         assert!(!text.contains("tag-below risk 0.3 failed"), "{text}");
     }
 
-    // No choice was needed: only the full review's edge was eligible.
+    // No choice was needed: the condition did not hold and one edge has none.
     assert!(env.calls("choice:qa-run").is_empty());
     assert_eq!(env.calls("review-full").len(), 1);
     assert_eq!(env.calls("verify-findings").len(), 1);
@@ -856,11 +856,12 @@ fn an_interrupted_worker_stops_drive_and_resume_goes_on_in_the_same_round() {
         drove.stderr
     );
     assert!(!env.run_dir(&run).join("lock").exists());
-    // DESIGN §3: the state as recorded, that no driver runs it, and how to go on.
+    // The recorded status is still `running`; what a person needs is that it was interrupted,
+    // and how to go on.
     let shown = env.ok(&["run", "status", &run]);
     assert!(
         shown.starts_with(&format!(
-            "run {run}: running, no driver is running: go on with `factory run resume {run}`\n"
+            "run {run}: interrupted: go on with `factory run resume {run}`\n"
         )),
         "{shown}"
     );

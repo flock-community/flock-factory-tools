@@ -481,6 +481,84 @@ fn a_parallel_stage_follows_every_eligible_edge_and_no_other() {
 
 // ---- edges and the foreman
 
+/// A stage `s` with these edges; every other stage goes to the end.
+fn routed(edges: Vec<Edge>) -> Sim {
+    let mut stages = vec![stage("s", Edges::When(edges))];
+    stages.extend(["x", "y", "z"].map(|name| stage(name, to("end"))));
+    Sim::new(factory(to("s"), stages))
+}
+
+#[test]
+fn a_condition_that_holds_is_followed_and_the_foreman_is_not_asked() {
+    let mut sim = routed(vec![edge("x", Some(low_risk())), edge("y", None)]);
+    sim.run(&[("s", 1)]);
+    assert!(matches!(sim.step(), Decision::Evaluate { .. }));
+    sim.feed(Fact::Evaluated(vec![check(true)]));
+    // A choice here would not be a launch.
+    sim.run(&[("x", 1)]);
+    sim.finish();
+    assert_eq!(sim.state.stage("y").round, 0);
+    assert!(!sim.types().contains(&"choice-needed".to_string()));
+}
+
+#[test]
+fn of_several_conditions_that_hold_the_first_in_the_list_is_followed() {
+    let mut sim = routed(vec![
+        edge("y", None),
+        edge("x", Some(When::Ticket(false))),
+        edge("z", Some(low_risk())),
+    ]);
+    sim.run(&[("s", 1)]);
+    assert!(matches!(sim.step(), Decision::Evaluate { .. }));
+    sim.feed(Fact::Evaluated(vec![check(true)]));
+    sim.run(&[("x", 1)]);
+    sim.finish();
+    assert_eq!(
+        sim.followed()[1],
+        (Some("s".to_string()), vec!["x".to_string()])
+    );
+    assert!(!sim.types().contains(&"choice-needed".to_string()));
+}
+
+#[test]
+fn when_no_condition_holds_the_foreman_chooses_among_the_edges_without_one() {
+    let mut sim = routed(vec![
+        edge("x", Some(low_risk())),
+        edge("y", None),
+        edge("z", None),
+    ]);
+    sim.run(&[("s", 1)]);
+    assert!(matches!(sim.step(), Decision::Evaluate { .. }));
+    sim.feed(Fact::Evaluated(vec![check(false)]));
+    let Decision::Choose(choice) = sim.step() else {
+        panic!("two edges without a condition");
+    };
+    assert_eq!(choice.eligible, ["y", "z"]);
+    assert!(choice.input.contains("- `y`: go to y"), "{}", choice.input);
+    assert!(!choice.input.contains("- `x`"), "{}", choice.input);
+    // The edge whose condition did not hold is not the foreman's to take.
+    sim.choose(chose("x"));
+    let Decision::Choose(again) = sim.step() else {
+        panic!("asked again");
+    };
+    assert_eq!(again.attempt, 2);
+    sim.choose(chose("z"));
+    sim.run(&[("z", 1)]);
+    sim.finish();
+    assert_eq!(sim.state.stage("x").round, 0);
+}
+
+#[test]
+fn when_no_condition_holds_a_single_edge_without_one_is_followed() {
+    let mut sim = routed(vec![edge("x", Some(low_risk())), edge("y", None)]);
+    sim.run(&[("s", 1)]);
+    assert!(matches!(sim.step(), Decision::Evaluate { .. }));
+    sim.feed(Fact::Evaluated(vec![check(false)]));
+    sim.run(&[("y", 1)]);
+    sim.finish();
+    assert!(!sim.types().contains(&"choice-needed".to_string()));
+}
+
 #[test]
 fn no_eligible_edge_opens_the_escalation_gate() {
     let small = || {
@@ -499,6 +577,11 @@ fn no_eligible_edge_opens_the_escalation_gate() {
         assert_eq!(item.kind, ItemKind::Escalation);
         assert_eq!(item.stage.as_deref(), Some("s"));
         assert_eq!(item.answers, ["continue", "rework", "stop"]);
+        assert!(
+            item.prompt.starts_with("`s` ended with no edge to follow."),
+            "{}",
+            item.prompt
+        );
         assert!(sim.followed().iter().all(|(from, _)| from.is_none()));
         sim
     };
