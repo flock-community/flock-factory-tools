@@ -6,6 +6,8 @@ use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -757,10 +759,26 @@ fn review_summary(text: &str) -> String {
 pub struct GitPublisher {
     repo: PathBuf,
     gh: PathBuf,
+    /// The first wait before asking again for a pull request GitHub refused with 422.
+    pause: Duration,
 }
 
 /// The repository `gh` works on: the one of the directory it runs in.
 const REPOSITORY: &str = "repos/{owner}/{repo}";
+
+/// How often a pull request GitHub refused with 422 is asked for again. Right after a push
+/// GitHub may not know the new head yet and says `Validation Failed`; a few seconds later the
+/// same request is taken. The waits double from `pause`: 2, 4 and 8 seconds, 14 in all.
+const RETRIES: u32 = 3;
+
+/// What GitHub said is cut to this many characters in a failure's text.
+const GITHUB_CHARS: usize = 300;
+
+/// A failed `gh api`: its text, and whether GitHub answered 422 Unprocessable Entity.
+struct ApiFailure {
+    text: String,
+    unprocessable: bool,
+}
 
 impl GitPublisher {
     /// A publisher for the product repository `repo`, with `gh` from the `PATH`.
@@ -768,6 +786,7 @@ impl GitPublisher {
         GitPublisher {
             repo: repo.into(),
             gh: PathBuf::from("gh"),
+            pause: Duration::from_secs(2),
         }
     }
 
@@ -791,20 +810,32 @@ impl GitPublisher {
             "{REPOSITORY}/pulls?head={owner}:{}&state=all&per_page=1",
             request.branch
         );
-        if let Some(url) = self.api(&[&listed], None)?[0]["html_url"].as_str() {
-            return Ok((url.to_string(), false));
-        }
         let pulls = format!("{REPOSITORY}/pulls");
         let payload = json!({
             "title": request.title,
             "head": request.branch,
             "base": base,
             "body": request.body,
-        });
-        let opened = self.api(
-            &["--method", "POST", "--input", "-", &pulls],
-            Some(&payload.to_string()),
-        )?;
+        })
+        .to_string();
+        let mut retry = 0;
+        let opened = loop {
+            // Listed before every try: a refused one may have been opened after all.
+            if let Some(url) = self.api(&[&listed], None)?[0]["html_url"].as_str() {
+                return Ok((url.to_string(), false));
+            }
+            match self.call(
+                &["--method", "POST", "--input", "-", &pulls],
+                Some(&payload),
+            ) {
+                Ok(opened) => break opened,
+                Err(failure) if failure.unprocessable && retry < RETRIES => {
+                    sleep(self.pause * 2u32.pow(retry));
+                    retry += 1;
+                }
+                Err(failure) => return Err(failure.text),
+            }
+        };
         match opened["html_url"].as_str() {
             Some(url) => Ok((url.to_string(), true)),
             None => Err(format!(
@@ -816,6 +847,14 @@ impl GitPublisher {
     /// `gh api <args>` in the product repository, where `{owner}/{repo}` comes from; its
     /// answer as JSON.
     fn api(&self, args: &[&str], input: Option<&str>) -> Result<Value, String> {
+        self.call(args, input).map_err(|failure| failure.text)
+    }
+
+    fn call(&self, args: &[&str], input: Option<&str>) -> Result<Value, ApiFailure> {
+        let failed = |text: String| ApiFailure {
+            text,
+            unprocessable: false,
+        };
         let shown = format!("gh api {}", args.join(" "));
         let mut child = unlocated(&mut Command::new(&self.gh))
             .current_dir(&self.repo)
@@ -830,25 +869,35 @@ impl GitPublisher {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::NotFound => "`gh` is not on the PATH".to_string(),
-                _ => format!("`gh` could not be started: {error}"),
+            .map_err(|error| {
+                failed(match error.kind() {
+                    io::ErrorKind::NotFound => "`gh` is not on the PATH".to_string(),
+                    _ => format!("`gh` could not be started: {error}"),
+                })
             })?;
         if let Some(input) = input {
             let mut stdin = child.stdin.take().expect("stdin is piped");
             stdin
                 .write_all(input.as_bytes())
-                .map_err(|error| format!("`{shown}`: cannot write its input: {error}"))?;
+                .map_err(|error| failed(format!("`{shown}`: cannot write its input: {error}")))?;
         }
         let output = child
             .wait_with_output()
-            .map_err(|error| format!("`{shown}`: {error}"))?;
+            .map_err(|error| failed(format!("`{shown}`: {error}")))?;
         if !output.status.success() {
             let stderr = one_line(&String::from_utf8_lossy(&output.stderr));
-            return Err(format!("`{shown}` failed ({}): {stderr}", output.status));
+            let mut text = format!("`{shown}` failed ({}): {stderr}", output.status);
+            // gh prints only the summary on stderr; the reasons are in the body on stdout.
+            if let Some(said) = github_errors(&output.stdout) {
+                let _ = write!(text, ": {said}");
+            }
+            return Err(ApiFailure {
+                text,
+                unprocessable: stderr.contains("(HTTP 422)"),
+            });
         }
         serde_json::from_slice(&output.stdout)
-            .map_err(|error| format!("`{shown}` gave no JSON: {error}"))
+            .map_err(|error| failed(format!("`{shown}` gave no JSON: {error}")))
     }
 
     /// For each of `refs`, whether `origin` has it at the commit this repository has it at. A
@@ -931,6 +980,33 @@ fn last_meaningful(stderr: &str) -> String {
         })
         .or(lines.last())
         .map_or_else(|| "git said nothing".to_string(), |line| line.to_string())
+}
+
+/// The `errors` of a GitHub error body, each its `message` or else its resource, field and
+/// code, on one line and cut to [`GITHUB_CHARS`]. None when the body has no errors.
+fn github_errors(body: &[u8]) -> Option<String> {
+    let body: Value = serde_json::from_slice(body).ok()?;
+    let said: Vec<String> = body["errors"]
+        .as_array()?
+        .iter()
+        .map(|error| match (error.as_str(), error["message"].as_str()) {
+            (Some(text), _) | (_, Some(text)) => one_line(text),
+            _ => ["resource", "field", "code"]
+                .iter()
+                .filter_map(|key| error[*key].as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        })
+        .filter(|text| !text.is_empty())
+        .collect();
+    if said.is_empty() {
+        return None;
+    }
+    let said = said.join("; ");
+    Some(match said.chars().count() > GITHUB_CHARS {
+        true => said.chars().take(GITHUB_CHARS - 1).chain(['…']).collect(),
+        false => said,
+    })
 }
 
 fn one_line(text: &str) -> String {
@@ -1049,7 +1125,159 @@ impl Publisher for GitPublisher {
 
 #[cfg(test)]
 mod tests {
-    use super::{last_meaningful, title_of};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use super::{GitPublisher, last_meaningful, title_of};
+    use crate::seam::PublishRequest;
+
+    /// What GitHub answered to a pull request asked for right after its head was pushed, in a
+    /// real run: `gh` puts the body on stdout and only its summary on stderr.
+    const UNKNOWN_HEAD: &str = r#"{"message":"Validation Failed","errors":[{"resource":"PullRequest","field":"head","code":"invalid"},{"resource":"PullRequest","code":"custom","message":"No commits between main and factory/r1"}],"documentation_url":"https://docs.github.com/rest/pulls/pulls#create-a-pull-request","status":"422"}"#;
+
+    /// A fake `gh` in a fresh directory: it logs its arguments to `calls`, has no pull request
+    /// for any head, and fails the first `failures` POSTs with `stderr` and `body`.
+    fn fake_gh(name: &str, failures: u32, stderr: &str, body: &str) -> GitPublisher {
+        let dir =
+            std::env::temp_dir().join(format!("runtime-publish-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("fails"), failures.to_string()).unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$*" >> "$here/calls"
+case "$*" in
+*"--method POST"*)
+    cat > /dev/null
+    left=$(cat "$here/fails")
+    if [ "$left" -gt 0 ]; then
+        echo $((left - 1)) > "$here/fails"
+        echo '{body}'
+        echo '{stderr}' >&2
+        exit 1
+    fi
+    echo '{{"html_url": "https://github.example/flock/p/pull/7"}}' ;;
+*"pulls?head="*) echo '[]' ;;
+*) echo '{{"default_branch": "main", "owner": {{"login": "flock"}}}}' ;;
+esac
+"#
+        );
+        let gh = dir.join("gh");
+        fs::write(&gh, script).unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        GitPublisher {
+            repo: dir.clone(),
+            gh,
+            pause: Duration::ZERO,
+        }
+    }
+
+    fn calls(publisher: &GitPublisher) -> Vec<String> {
+        fs::read_to_string(publisher.repo.join("calls"))
+            .unwrap()
+            .lines()
+            .map(|line| line.replace("repos/{owner}/{repo}", "R"))
+            .collect()
+    }
+
+    fn request() -> PublishRequest {
+        PublishRequest {
+            run: "r1".into(),
+            branch: "factory/r1".into(),
+            started_from: None,
+            base: String::new(),
+            head: String::new(),
+            ticket: None,
+            title: "Add a price endpoint.".into(),
+            body: "## Summary\n".into(),
+            body_file: PathBuf::new(),
+        }
+    }
+
+    const LIST: &str = "api R/pulls?head=flock:factory/r1&state=all&per_page=1";
+    const POST: &str = "api --method POST --input - R/pulls";
+
+    #[test]
+    fn a_pull_request_github_does_not_take_yet_is_asked_for_again_after_listing_again() {
+        let publisher = fake_gh(
+            "422-twice",
+            2,
+            "gh: Validation Failed (HTTP 422)",
+            UNKNOWN_HEAD,
+        );
+        assert_eq!(
+            publisher.pull_request(&request()),
+            Ok(("https://github.example/flock/p/pull/7".to_string(), true))
+        );
+        assert_eq!(
+            calls(&publisher),
+            ["api R", LIST, POST, LIST, POST, LIST, POST]
+        );
+        let _ = fs::remove_dir_all(&publisher.repo);
+    }
+
+    #[test]
+    fn a_pull_request_github_keeps_refusing_says_what_github_said() {
+        let publisher = fake_gh(
+            "422-always",
+            9,
+            "gh: Validation Failed (HTTP 422)",
+            UNKNOWN_HEAD,
+        );
+        let why = publisher.pull_request(&request()).unwrap_err();
+        assert_eq!(
+            why,
+            "`gh api --method POST --input - repos/{owner}/{repo}/pulls` failed (exit status: 1): \
+             gh: Validation Failed (HTTP 422): PullRequest head invalid; \
+             No commits between main and factory/r1"
+        );
+        // Three more tries, each after listing again.
+        assert_eq!(
+            calls(&publisher),
+            ["api R", LIST, POST, LIST, POST, LIST, POST, LIST, POST]
+        );
+        let _ = fs::remove_dir_all(&publisher.repo);
+    }
+
+    #[test]
+    fn a_pull_request_that_fails_otherwise_is_not_asked_for_again() {
+        let publisher = fake_gh(
+            "502",
+            1,
+            "gh: Server Error (HTTP 502)",
+            r#"{"message":"Server Error"}"#,
+        );
+        let why = publisher.pull_request(&request()).unwrap_err();
+        assert!(
+            why.ends_with("failed (exit status: 1): gh: Server Error (HTTP 502)"),
+            "{why}"
+        );
+        assert_eq!(calls(&publisher), ["api R", LIST, POST]);
+        let _ = fs::remove_dir_all(&publisher.repo);
+    }
+
+    #[test]
+    fn what_github_said_is_cut_when_it_is_long() {
+        let errors: Vec<String> = (0..50)
+            .map(|n| format!(r#"{{"message":"error number {n} of many"}}"#))
+            .collect();
+        let body = format!(
+            r#"{{"message":"Validation Failed","errors":[{}]}}"#,
+            errors.join(",")
+        );
+        let said = super::github_errors(body.as_bytes()).unwrap();
+        assert!(said.chars().count() <= super::GITHUB_CHARS, "{said}");
+        assert!(
+            said.starts_with("error number 0 of many; error number 1"),
+            "{said}"
+        );
+        assert!(said.ends_with('…'), "{said}");
+        assert_eq!(super::github_errors(b"not json"), None);
+        assert_eq!(super::github_errors(br#"{"message":"Not Found"}"#), None);
+    }
 
     #[test]
     fn a_git_error_is_its_last_meaningful_line() {
