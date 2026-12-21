@@ -157,3 +157,27 @@ fn added_and_deleted_files_have_their_hunks_and_binary_files_none() {
     );
     assert!(binary.files[0].hunks.is_empty());
 }
+
+#[test]
+fn the_hunks_of_a_diff_come_with_their_place_and_text() {
+    let deleted = "\
+diff --git a/old.kt b/old.kt
+deleted file mode 100644
+index 1111111..0000000
+--- a/old.kt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-one
+-two
+";
+    let diff = parse(&format!("{TWO_HUNKS}{deleted}"));
+    let at: Vec<(usize, usize, &str)> = diff.hunks().map(|h| (h.file, h.hunk, h.path)).collect();
+    assert_eq!(at, [(0, 0, "f.kt"), (0, 1, "f.kt"), (1, 0, "old.kt")]);
+    let text: Vec<String> = diff.hunks().map(|h| h.data.text()).collect();
+    assert_eq!(text[0], " ten\n-eleven\n+eleven!\n+eleven-and-a-half\n ");
+    assert_eq!(
+        text[1],
+        " thirty\n-thirty-one\n\\ No newline at end of file\n+thirty-one!\n\\ No newline at end of file"
+    );
+    assert_eq!(text[2], "-one\n-two");
+}

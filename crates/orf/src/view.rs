@@ -7,8 +7,8 @@ use serde_json::{Map, Value};
 use crate::event::whole_number;
 use crate::rule::{Diagnostic, Rule};
 
-/// Tags that need no namespace.
-const CORE_TAGS: [&str; 7] = [
+/// The core tags of ORF: they need no namespace and mean the same in every review.
+pub const CORE_TAGS: [&str; 7] = [
     "assumption",
     "untested",
     "attention",

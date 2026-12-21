@@ -186,14 +186,21 @@ impl RefLog {
     /// When another writer moved the ref first, the event is checked again against that
     /// log, and tried again for up to a minute.
     pub fn append(&self, event: &Value) -> Result<Appended, AppendError> {
-        self.append_racing(event, PATIENCE, &mut || {})
+        self.append_racing(std::slice::from_ref(event), PATIENCE, &mut || {})
+    }
+
+    /// Append `events` in this order as one commit: all of them, or none when the writer rules
+    /// refuse one. For a result that means nothing by halves. Events the log already has are
+    /// skipped; [`Appended::AlreadyPresent`] when that leaves none.
+    pub fn append_all(&self, events: &[Value]) -> Result<Appended, AppendError> {
+        self.append_racing(events, PATIENCE, &mut || {})
     }
 
     /// [`RefLog::append`] trying for `patience`, calling `before_swap` between writing the
     /// commit and moving the ref, so a test can put a competing append exactly there.
     fn append_racing(
         &self,
-        event: &Value,
+        events: &[Value],
         patience: Duration,
         before_swap: &mut dyn FnMut(),
     ) -> Result<Appended, AppendError> {
@@ -206,15 +213,23 @@ impl RefLog {
             let current = self.read()?;
             let text = current.as_ref().map_or("", |s| s.text.as_str());
             // Lines no fold applies stand in nobody's way: the writer judges the events it reads.
-            let (existing, _) = parse_log(text);
-            if check_append(&existing, event).map_err(AppendError::Refused)?
-                == Appended::AlreadyPresent
-            {
+            let (mut existing, _) = parse_log(text);
+            let mut longer = text.to_string();
+            let mut written = Vec::new();
+            for event in events {
+                if check_append(&existing, event).map_err(AppendError::Refused)?
+                    == Appended::Written
+                {
+                    longer.push_str(&with_line(&longer, event)?);
+                    existing.push(event.clone());
+                    written.push(event);
+                }
+            }
+            if written.is_empty() {
                 return Ok(Appended::AlreadyPresent);
             }
             let parent = current.as_ref().map(|s| s.commit.as_str());
-            let commit =
-                self.commit(&format!("{text}{}", with_line(text, event)?), parent, event)?;
+            let commit = self.commit(&longer, parent, &written)?;
             before_swap();
             // An empty old value means the ref must not exist yet.
             let swap = self.git(
@@ -242,15 +257,24 @@ impl RefLog {
     }
 
     /// Write blob, tree and commit for `text`; the ref doesn't move.
-    fn commit(&self, text: &str, parent: Option<&str>, event: &Value) -> Result<String, RefError> {
+    fn commit(
+        &self,
+        text: &str,
+        parent: Option<&str>,
+        events: &[&Value],
+    ) -> Result<String, RefError> {
         let blob = self.git_ok(&["hash-object", "-w", "--stdin"], Some(text.as_bytes()))?;
         let entry = format!("100644 blob {}\t{FILE}\n", blob.trim());
         let tree = self.git_ok(&["mktree"], Some(entry.as_bytes()))?;
-        let message = format!(
+        let first = events.first().copied().unwrap_or(&Value::Null);
+        let mut message = format!(
             "{} {}",
-            event["type"].as_str().unwrap_or_default(),
-            event["eid"].as_str().unwrap_or_default()
+            first["type"].as_str().unwrap_or_default(),
+            first["eid"].as_str().unwrap_or_default()
         );
+        if events.len() > 1 {
+            message.push_str(&format!(" and {} more", events.len() - 1));
+        }
         // The user's commit.gpgSign would otherwise sign (or fail to sign) every append.
         let mut args = vec!["commit-tree", "--no-gpg-sign", tree.trim(), "-m", &message];
         if let Some(parent) = parent {
@@ -396,7 +420,7 @@ mod tests {
         log.append(&diff()).unwrap();
         let mut competitor = Some(comment("e2", "c2"));
         let appended = log
-            .append_racing(&comment("e3", "c3"), PATIENCE, &mut || {
+            .append_racing(&[comment("e3", "c3")], PATIENCE, &mut || {
                 if let Some(event) = competitor.take() {
                     assert_eq!(log.append(&event).unwrap(), Appended::Written);
                 }
@@ -413,7 +437,7 @@ mod tests {
         log.append(&diff()).unwrap();
         let mut competitor = Some(comment("e2", "c2"));
         let mut swaps = 0;
-        let result = log.append_racing(&comment("e3", "c2"), PATIENCE, &mut || {
+        let result = log.append_racing(&[comment("e3", "c2")], PATIENCE, &mut || {
             swaps += 1;
             if let Some(event) = competitor.take() {
                 log.append(&event).unwrap();
@@ -438,7 +462,7 @@ mod tests {
         // Only a `diff` may start a log, so both writers bring one.
         let mut second_diff = diff();
         second_diff["eid"] = "e2".into();
-        log.append_racing(&second_diff, PATIENCE, &mut || {
+        log.append_racing(&[second_diff], PATIENCE, &mut || {
             if let Some(event) = competitor.take() {
                 log.append(&event).unwrap();
             }
@@ -455,7 +479,7 @@ mod tests {
         let mut next = 100;
         let patience = Duration::from_millis(300);
         let started = Instant::now();
-        let result = log.append_racing(&comment("e2", "c2"), patience, &mut || {
+        let result = log.append_racing(&[comment("e2", "c2")], patience, &mut || {
             next += 1;
             log.append(&comment(&format!("e{next}"), &format!("c{next}")))
                 .unwrap();

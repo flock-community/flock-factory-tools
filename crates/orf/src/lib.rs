@@ -16,7 +16,7 @@ pub mod view;
 pub use append::{AppendError, Appended, append, check_append};
 pub use check::{Failure, HunkFailure, every_hunk, has_tag, no_open_blocking, tag_below};
 pub use diff::{
-    DiffFile, Hunk, HunkLine, LineKind, UnifiedDiff, check_anchors, parse_unified_diff,
+    DiffFile, Hunk, HunkAt, HunkLine, LineKind, UnifiedDiff, check_anchors, parse_unified_diff,
 };
 pub use event::{
     MAX_EXPONENT, actor_id, check_event, instant, one_form, parse_json, parse_log, same_json,
@@ -32,4 +32,4 @@ pub use reading::{
 pub use refstore::{RefError, RefLog, Snapshot};
 pub use rule::{Diagnostic, Rule, Severity};
 pub use schema::{validate_event_schema, validate_view_schema};
-pub use view::validate_view;
+pub use view::{CORE_TAGS, validate_view};

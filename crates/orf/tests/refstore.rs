@@ -441,3 +441,47 @@ fn a_ref_store_error_reads_as_what_to_do() {
     let text = error.to_string();
     assert!(text.contains("refs/orf/x") && text.contains("10"), "{text}");
 }
+
+/// A batch is one commit, and holds every event or none.
+#[test]
+fn a_batch_is_one_commit_or_nothing() {
+    let repo = Scratch::repo("batch", "sha1");
+    let log = log(&repo, "refs/orf/batch");
+    append_ok(&log, &diff_event());
+    let commits = || {
+        lines(&git(
+            &repo.0,
+            &["log", "--format=%s", "--reverse", "refs/orf/batch"],
+        ))
+    };
+    let note = |n: usize| {
+        comment(
+            &format!("e-{n}"),
+            json!({ "id": format!("c-{n}"), "body": "Look." }),
+        )
+    };
+    // The reply is to a comment of the same batch.
+    let reply = comment(
+        "e-3",
+        json!({ "id": "c-3", "body": "Yes.", "reply_to": "c-2" }),
+    );
+    let batch = [note(1), note(2), reply];
+    assert_eq!(log.append_all(&batch).unwrap(), Appended::Written);
+    let before = commits();
+    assert_eq!(before, ["diff e-diff", "comment e-1 and 2 more"]);
+    assert_eq!(parse_log(&log.read().unwrap().unwrap().text).0.len(), 4);
+
+    let refused = log.append_all(&[
+        note(4),
+        note(5),
+        comment("e-6", json!({ "id": "c-1", "body": "Twice." })),
+    ]);
+    match refused {
+        Err(AppendError::Refused(found)) => assert_eq!(found[0].rule, Rule::DuplicateCommentId),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(commits(), before);
+
+    assert_eq!(log.append_all(&batch).unwrap(), Appended::AlreadyPresent);
+    assert_eq!(commits(), before);
+}

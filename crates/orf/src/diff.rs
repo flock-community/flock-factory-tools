@@ -75,7 +75,40 @@ pub enum LineKind {
     NoNewline,
 }
 
+/// One hunk of a [`UnifiedDiff`], with its place in it.
+#[derive(Clone, Copy, Debug)]
+pub struct HunkAt<'a> {
+    /// Its file's index in [`UnifiedDiff::files`].
+    pub file: usize,
+    /// Its index in the file's hunks.
+    pub hunk: usize,
+    /// The file's [`DiffFile::anchor_path`].
+    pub path: &'a str,
+    /// The file.
+    pub diff_file: &'a DiffFile,
+    /// The hunk.
+    pub data: &'a Hunk,
+}
+
 impl Hunk {
+    /// The body as the diff shows it: every line with its mark, joined by line feeds.
+    pub fn text(&self) -> String {
+        let lines: Vec<String> = self
+            .lines
+            .iter()
+            .map(|line| {
+                let mark = match line.kind {
+                    LineKind::Context => " ",
+                    LineKind::Removed => "-",
+                    LineKind::Added => "+",
+                    LineKind::NoNewline => "\\ ",
+                };
+                format!("{mark}{}", line.text)
+            })
+            .collect();
+        lines.join("\n")
+    }
+
     /// Whether this hunk shows `line` on `side` (`LEFT` or `RIGHT`).
     pub fn contains(&self, side: &str, line: u64) -> bool {
         self.lines.iter().any(|l| match side {
@@ -159,6 +192,24 @@ impl DiffFile {
 }
 
 impl UnifiedDiff {
+    /// Every hunk, in diff order. The one reading of a diff's hunks: the checks, the page and
+    /// a run's inputs all go through here, so they mean the same hunks.
+    pub fn hunks(&self) -> impl Iterator<Item = HunkAt<'_>> {
+        self.files.iter().enumerate().flat_map(|(file, diff_file)| {
+            diff_file
+                .hunks
+                .iter()
+                .enumerate()
+                .map(move |(hunk, data)| HunkAt {
+                    file,
+                    hunk,
+                    path: diff_file.anchor_path().unwrap_or_default(),
+                    diff_file,
+                    data,
+                })
+        })
+    }
+
     /// Files whose [`DiffFile::anchor_path`] is `path`.
     pub fn files_at<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a DiffFile> + 'a {
         self.files

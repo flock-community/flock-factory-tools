@@ -53,24 +53,22 @@ impl<'a> Reading<'a> {
         let roots = collect_roots(view, diff);
         let head = text(&view["diff"], "head");
         let mut hunks = Vec::new();
-        for (fi, file) in diff.into_iter().flat_map(|d| d.files.iter()).enumerate() {
-            for (hi, data) in file.hunks.iter().enumerate() {
-                let grade = roots
-                    .iter()
-                    .filter(|r| r.place == Place::Hunk(fi, hi) && is_annotation(r.comment))
-                    .flat_map(|r| grades(r.comment, tag, head))
-                    .map(|(_, v)| v)
-                    .fold(None, |best: Option<f64>, v| {
-                        Some(best.map_or(v, |b| b.max(v)))
-                    });
-                hunks.push(HunkRef {
-                    file: fi,
-                    hunk: hi,
-                    diff_file: file,
-                    data,
-                    grade,
+        for at in diff.into_iter().flat_map(UnifiedDiff::hunks) {
+            let grade = roots
+                .iter()
+                .filter(|r| r.place == Place::Hunk(at.file, at.hunk) && is_annotation(r.comment))
+                .flat_map(|r| grades(r.comment, tag, head))
+                .map(|(_, v)| v)
+                .fold(None, |best: Option<f64>, v| {
+                    Some(best.map_or(v, |b| b.max(v)))
                 });
-            }
+            hunks.push(HunkRef {
+                file: at.file,
+                hunk: at.hunk,
+                diff_file: at.diff_file,
+                data: at.data,
+                grade,
+            });
         }
         let mut reading = Reading {
             view,
