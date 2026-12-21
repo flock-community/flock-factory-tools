@@ -340,7 +340,7 @@ Rejected, each for what the experiments showed:
 
 ## 9. Diff analysis before review (planned)
 
-Design only, recorded 2026-12-21. Order: isolation and hook `strict` (section 8), the eval (section 7), then this. It changes flock-factory's blueprint, so it goes in only when the eval shows that the new version passes `sr-2-paths` more often than the old one (that task holds a bug the full review approved) and that no task got worse. Its keys are a proposal in the profile repository (`proposals/hunk-delegation.md`), not profile text, until this is built. ORF does not change.
+Design only, recorded 2026-12-21. Order: isolation and hook `strict` (section 8), the eval (section 7), the gate (section 11, which builds this section's hunks, analysers and classification first), then the rest of this: the stage's worker, carrying, delegation and the specialised reviewers. It changes flock-factory's blueprint, so it goes in only when the eval shows that the new version passes `sr-2-paths` more often than the old one (that task holds a bug the full review approved) and that no task got worse. Its keys are a proposal in the profile repository (`proposals/hunk-delegation.md`), not profile text, until this is built. ORF does not change.
 
 **What it is.** One stage after the build and the QA run, `analysis`, leaves tags on every hunk of the run's diff in the review log. Code then gives each review stage the hunks that are its, with the tags that made them its. It replaces the `risk` stage. What that stage gave: a list of grades in every reviewer's input, one prompt line asking to start with the highest, and one decision in code, light or full review for the whole diff. In the two runs looked at, the reviewer read the diff folder by folder.
 
@@ -397,13 +397,78 @@ Design only, recorded 2026-12-21, after a question about running workers on Deep
 
 **Another agent program** (`codex`, `pi`) is a second launcher behind the same start function, and every worker's permissions and hooks in that program's format (OFS hook sources already carry a `format`). Only when a model that matters cannot be reached through Claude Code.
 
+## 11. The gate before the reviewers (planned)
+
+Design only, recorded 2026-12-21. A finding that a checker could have raised is no reason to change a reviewer: it is a reason to add the check. So before review stages are tuned (the delegation and the specialised reviewers of section 9), three things show how much of the work is a checker's and move it there. The first two are code. The third is a worker the factory has and that never ran. The keys are proposals in the profile repository (`proposals/quality-gate.md`, and `require` in `proposals/hunk-delegation.md`). ORF does not change: a tag may go on any comment, and `untested` is a core tag.
+
+**Measured by hand first**, on storm-review and its five delivery runs:
+
+- Its gate is strong on architecture (Konsist, byterails and the flock detekt rules fail the build) and weak on the rest: detekt runs on one module of eight, without type resolution; no compiler warning fails the build; there is no coverage report and so no threshold.
+- Of 10 findings raised and fixed in the runs, 1 was a checker's (a forbidden-call lint rule), 9 needed a test with the right input. Of 21 bugs found after the factory approved, none was a checker's: 12 needed a test with the right input, 7 of those real tool output, and 9 a reviewer. Those looked at line by line all sat on lines the tests ran.
+
+So on this product the checkable share is 0.1, and closing the gate will not make the reviewers better. It is built all the same, small and first, because the number must come from every eval and not from one count by hand, and because a second product may show the opposite.
+
+**Four kinds of check**, fixed by the profile and used by all three parts: `lint`, `static-analysis`, `architecture-test`, `coverage`. With `test` (a test with the right input) and `review` (no check could) they are the six things that can catch a defect.
+
+### 1. Doctor item `gate`
+
+The factory declares its stacks (`x-stacks`): a name, a path pattern that says a repository is on the stack, and the stack's gate, a list of requirements. A requirement has one of the four kinds, a name and a command.
+
+- For every stack whose pattern matches a file of the repository, the doctor runs each requirement's command in the confinement its check item uses. Exit 0 means the requirement holds; a fail prints the end of the command's output.
+- The commands run in a worktree of `HEAD` that the doctor makes for them and removes after, so a command may change files. That is how "the linter fails the build" is shown without the tools reading a build file: the stack's command asks the build what its check runs (`./gradlew check --dry-run`), or plants a violation and sees the check fail. Between two commands the worktree is put back to `HEAD`; ignored files stay, so the build output is shared.
+- `FACTORY_DIR` names the factory's tree for a command too long for one line.
+- The item prints one line per requirement, and names the kinds no requirement of the stack has as "not required by the factory", so a gap in the declaration shows.
+- A factory with `x-stacks` and a repository none of them matches fails the item: its check is unverified. A factory without `x-stacks` passes with "none". `--no-run` skips the commands and says so.
+
+Nothing here knows a build tool. What a Kotlin product's check must contain is text in flock-factory.
+
+### 2. Coverage of changed lines
+
+A check, at the front of the stage that analyses the diff, before any model is asked about it.
+
+- **The analyser** is `factory analyse coverage --jacoco <glob>… | --lcov <glob>…`, declared by the factory as an analyser (section 9, 2) behind the command that makes the product's report. On every hunk with lines the report counts, it writes `untested` with a value: the share of the hunk's new lines the report counts that no test ran. `x_lines` and `x_uncovered` hold the counts and the reason names the lines. On the diff it writes the same over all hunks, and 0 when the report counts no changed line.
+- Lines the report does not count make no claim: tests, generated code, a target the coverage tool cannot measure. A JaCoCo report names a package and a file name; that is matched to the end of a changed path, and a file whose ending matches two entries gets no claim. The diff's tag counts both in `x_uncounted`.
+- No report is a failed analyser, which fails the stage.
+- **`require`** on `x-analyse`: checks the runtime evaluates after the analysers and before the stage's worker starts. A failing one fails the stage as a failed `x-check` does (the same round count, its own `onFail`) and the worker is not started. The stage that handles the failure gets the annotations that failed it: place, value, reason.
+- For flock-factory: `require: { checks: [{ orf: { tagBelow: { id: untested, value: 0.5 } } }], onFail: build }`, on the `risk` stage now and on `analysis` when section 9 replaces it. A hunk fails when no test ran half or more of its new production lines.
+
+This needs items 1 and 2 of section 9 (hunks as data, analysers), which are built here and not there.
+
+A benchmark task that starts from a commit without a coverage report cannot pass a version with this check. The suite's tasks move to starting commits that have one: the old commit plus the commit that adds the report, on a branch the product keeps for the benchmark.
+
+### 3. Which check could have caught it
+
+- **Stage key `x-classify: true`.** At the stage's start the runtime gives its worker every fixed finding of the run: a thread with status `resolved` whose root was written by the worker of a stage with `x-review`, or by a person. Each comes with its replies and the change between the head it was raised at and the head it was resolved at. A stage's input leaves closed threads out everywhere else.
+- The worker must leave exactly one tag of `catcher/lint`, `catcher/static-analysis`, `catcher/architecture-test`, `catcher/coverage`, `catcher/test` or `catcher/review` on each of those roots: the first in that order that would have caught it. The reason says what: for the first four the rule, by its id where the tool has it, and the file in the product it goes in (also in `x_rule`); for `test` the input the test needs; for `review` why no check could. A worker that ends with a finding unclassified, or a checker class without `x_rule`, has failed the stage, as a review stage without a review has.
+- With no fixed finding the stage is not started and counts as finished. The runtime refuses a `catcher/*` tag from any other stage.
+- The worker writes nothing but these tags. **Proposing is code:** when the run is published, the runtime adds to the pull request's description, under the handover line of section 9 (item 8, built with this), the checks proposed: kind, rule, file, and the finding each would have caught. The gate's files are a person's in a product (`CODEOWNERS`), so a proposal reaches the person who reads the pull request, in the product, as a check first (tier 1).
+- **Numbers.** A run's numbers and a trial's result get the findings raised, fixed and open, and the fixed ones by catcher. The eval's report gives per version, over all its trials: the fixed findings by catcher, the **checkable share** (those with one of the four checker classes, of all classified), and the proposed checks, the most frequent first. With 10 or more fixed findings and a share of 0.3 or more it says in one line that the gate comes before the reviewers; with fewer than 10 it says there are too few to tell. The verdict and the exit code stay those of `x-learning.accept`.
+
+For flock-factory the stage is `retro`, worker `retro`, between the last review and `handover`. It has to be a stage of the run: the tools start nothing from an automation, a trial never merges, and the eval needs the classes in every trial.
+
+**Rejected.**
+
+- *The tools know what a linter is* (find detekt in a build file, read its `ignoreFailures`). Every stack and every way to switch a tool off would be code here. A command from the stack is one mechanism, and the stack's author knows the build.
+- *The gate declared by the product.* A product could leave a kind out and pass. What a stack owes is the same for every product on it, so it is the factory's (tier 2).
+- *A file per stack in the factory* (`stacks/<name>/`). A new kind of path in the tree, and one more to protect; the commands are a line each and `factory.yaml` is already a person's.
+- *Requiring all four kinds of every stack.* A stack may have no architecture tool. The doctor prints the missing kinds instead.
+- *Checking the gate at `run start`.* It runs the build several times; the doctor is run when a product or the factory changes, not per run.
+- *A coverage threshold in the product's build* (`koverVerify`) as the hard check. It measures the whole code base, so new code hides behind old, and it says nothing in the review log.
+- *Failing on any line no test ran.* A defensive branch and a platform's own code would send every change back; and line coverage would have caught none of the 39 defects counted, so strictness buys nothing yet. The value is one line of the factory, and the eval decides whether it moves.
+- *One threshold over the whole diff.* One untested file hides behind a well-tested large one.
+- *A stage of its own for the coverage check.* Under the profile every stage is a run of a worker: it would start a model to do nothing.
+- *Classification after merge, by the automation.* Nothing fires it under these tools, the retro worker cannot read a finished run, and an eval's trials never merge.
+- *A script that classifies by keywords.* Whether a rule over syntax could have seen a defect is a judgment. It is a model's, it decides no edge and no check, and the reason it must give is read by the person who gets the proposal.
+- *The retro worker writes the rule.* Lint configuration and architecture tests are a person's in a product. It proposes; a person or a ticket adds the rule.
+- *A new worker that judges the gate.* The doctor's item is code, and the retro worker exists.
+
 ## Technology
 
 Rust, stable toolchain pinned in `rust-toolchain.toml`, one Cargo workspace. One crate per component, plus `cli`; the ORF crates depend on no other crate in the workspace. JSON with `serde_json`, keeping key order and unknown `x_`/`x-` fields; YAML via a parser that keeps line numbers for error messages; JSON Schema 2020-12 validation with bundled schemas, no network. The CLI ships as one native binary, `factory`. The factories it runs build Kotlin products; nothing Kotlin-specific lives in the tools.
 
 ## Build order
 
-M1 ORF → M2 thin profile → M3 runtime → M4 headless workers and control room → first real ticket → M5 validate/doctor/init → M6 ORF viewer and GitHub export → M7 eval, with worker isolation and hook `strict` (section 8) before the first real eval → diff analysis and delegation (section 9). M7 was planned for after about 20 tickets and is built after 6: five versions of the factory had shipped with "Eval: not run", and three of three pull requests that got an independent review had a real bug the factory had approved. Without numbers nothing shows whether a change to the factory helps.
+M1 ORF → M2 thin profile → M3 runtime → M4 headless workers and control room → first real ticket → M5 validate/doctor/init → M6 ORF viewer and GitHub export → M7 eval, with worker isolation and hook `strict` (section 8) before the first real eval → the gate before the reviewers (section 11: the doctor's `gate` item, coverage of changed lines, the catcher of every fixed finding) → the analysis worker, delegation and specialised reviewers (section 9). M7 was planned for after about 20 tickets and is built after 6: five versions of the factory had shipped with "Eval: not run", and three of three pull requests that got an independent review had a real bug the factory had approved. Without numbers nothing shows whether a change to the factory helps.
 
 ## Open decisions
 
