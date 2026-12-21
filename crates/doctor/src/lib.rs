@@ -532,6 +532,13 @@ fn branch_protection(repo: &Path) -> Item {
         );
     };
     let gh_failed = |code: Option<i32>, text: String| {
+        if github::plan_lacks_protection(&text) {
+            return Item::fail(
+                BRANCH_PROTECTION,
+                "GitHub does not offer branch protection for this repository: it is private on a plan without it",
+                "make the repository public or change the plan; until then nothing stops a push to the default branch",
+            );
+        }
         let code = code.map_or("no exit code".to_string(), |c| format!("exit {c}"));
         Item::fail(
             BRANCH_PROTECTION,

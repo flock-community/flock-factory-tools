@@ -70,7 +70,8 @@ fn codeowners(protected: Option<&[String]>) -> String {
 /// but CODEOWNERS spells that with a leading `/`.
 fn owner_pattern(pattern: &str) -> String {
     let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
-    if pattern.starts_with('/') || !pattern.contains('/') {
+    // GitHub documents `**/name` for any depth; a `/` in front of it would mean the same.
+    if pattern.starts_with('/') || pattern.starts_with("**/") || !pattern.contains('/') {
         pattern.to_string()
     } else {
         format!("/{pattern}")
@@ -121,6 +122,21 @@ mod tests {
         assert!(text.contains("\n# /.github/** @your-team\n"));
         assert!(text.contains("\n# secrets.txt @your-team\n"));
         assert!(text.lines().all(|l| l.starts_with('#')), "{text}");
+    }
+
+    #[test]
+    fn any_depth_paths_are_written_without_a_leading_slash() {
+        let paths = vec![
+            "**/detekt.yml".to_string(),
+            "**/src/main/resources/db/migration/**".to_string(),
+        ];
+        let text = codeowners(Some(&paths));
+        assert!(text.contains("\n# **/detekt.yml @your-team\n"), "{text}");
+        assert!(text.contains("\n# **/src/main/resources/db/migration/** @your-team\n"));
+        let text = text.replace("# **", "**");
+        for path in &paths {
+            assert!(crate::codeowners::owns(&text, path, true), "{path}");
+        }
     }
 
     #[test]

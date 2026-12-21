@@ -1185,3 +1185,59 @@ esac
         "FAIL branch protection: `gh api` failed (exit 1): gh: Resource not accessible by integration (HTTP 403)"
     );
 }
+
+const NO_PROTECTION_ON_THIS_PLAN: &str = "GitHub does not offer branch protection for this repository: it is private on a plan without it";
+
+/// What `gh api` prints for a private repository on a plan without the feature.
+fn plan_without_protection(env: &Env, which: &str) {
+    let body = r#"{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","documentation_url":"https://docs.github.com/rest","status":"403"}"#;
+    let answer = |path: &str| {
+        if path == which {
+            format!(
+                "echo '{body}'; echo 'gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)' >&2; exit 1"
+            )
+        } else {
+            "echo '{\"message\":\"Branch not protected\",\"status\":\"404\"}'; echo 'gh: Branch not protected (HTTP 404)' >&2; exit 1".to_string()
+        }
+    };
+    env.script(
+        "gh",
+        &format!(
+            r#"#!/bin/sh
+case "$2" in
+  repos/example/product) echo '{{"default_branch":"main"}}' ;;
+  repos/example/product/branches/main/protection) {} ;;
+  repos/example/product/rules/branches/main) {} ;;
+esac
+"#,
+            answer("protection"),
+            answer("rules")
+        ),
+    );
+}
+
+#[test]
+fn a_plan_without_branch_protection_is_named_with_its_two_ways_out() {
+    for which in ["protection", "rules"] {
+        let env = Env::passing(&format!("plan-{which}"));
+        env.git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/product",
+        ]);
+        plan_without_protection(&env, which);
+        let (code, stdout) = env.doctor(&[]);
+        assert_eq!(code, 1, "{which}: {stdout}");
+        assert_eq!(
+            line(&stdout, "branch protection").unwrap(),
+            format!("FAIL branch protection: {NO_PROTECTION_ON_THIS_PLAN}"),
+            "{which}"
+        );
+        assert!(
+            stdout.contains("fix: make the repository public or change the plan; until then nothing stops a push to the default branch"),
+            "{which}: {stdout}"
+        );
+        assert!(!stdout.contains("gh auth status"), "{which}: {stdout}");
+    }
+}

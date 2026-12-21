@@ -90,6 +90,13 @@ pub(crate) enum Gh {
     Failed(Option<i32>, String),
 }
 
+/// Whether `gh api` failed because the repository is private on a plan without branch
+/// protection: HTTP 403 with "Upgrade to GitHub Pro or make this repository public to enable
+/// this feature." The plan's name is left out of the match so a rename doesn't break it.
+pub(crate) fn plan_lacks_protection(text: &str) -> bool {
+    text.contains("403") && text.to_lowercase().contains("to enable this feature")
+}
+
 pub(crate) fn api(repo: &Path, path: &str) -> Gh {
     let output = Command::new("gh")
         .args(["api", path])

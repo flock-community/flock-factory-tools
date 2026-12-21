@@ -203,7 +203,7 @@ Claude Code gives a hook nothing a model couldn't set itself (`CLAUDECODE` is se
 - every `run` check of the factory names a program that exists, and passes (`--no-run` skips running them);
 - every folder or file a worker's write rule names exists (for flock-factory: `src`, `src/test`, `src/acceptanceTest`, `build.gradle.kts`, `settings.gradle.kts`, `gradle/libs.versions.toml`);
 - every path the factory denies to all workers is also denied in the repo's `.claude/settings.json` (`sync` writes those rules) and has an owner in `CODEOWNERS`;
-- the default branch is protected, by classic branch protection or by rulesets: required checks, approvals dismissed on new commits (`gh api`; `--offline` skips it and says so);
+- the default branch is protected, by classic branch protection or by rulesets: required checks, approvals dismissed on new commits (`gh api`; `--offline` skips it and says so). Where GitHub does not offer protection for the repository (a private repository on a plan without it), the item fails with that reason and the two ways out: make the repository public or change the plan;
 - `docs/adr/`, `GLOSSARY.md`, a product brief (`docs/product-brief.md`) and `AGENTS.md` are present, and none still has a line of `init`'s template to fill in;
 - a lock file next to every dependency manifest it knows (Gradle, npm, Cargo, Go, Python);
 - no secrets in the history (`gitleaks git`; a fail lists each finding as file, line and rule, never the secret; not installed is a fail that says how to get it).
