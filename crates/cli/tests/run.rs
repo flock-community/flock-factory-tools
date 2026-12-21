@@ -3113,3 +3113,242 @@ fn run_start_under_bwrap_refuses_claude_codes_own_sandbox() {
     let (code, stderr) = start("none");
     assert_eq!(code, 0, "{stderr}");
 }
+
+// ---- analysers
+
+/// A JaCoCo report of `shop/price/Price.kt`: lines 12-14 and 20 did not run.
+const REPORT: &str = include_str!("../../analyse/tests/fixtures/unit.xml");
+const REQUIRE: &str =
+    "require: { checks: [{ orf: { tagBelow: { id: untested, value: 0.5 } } }], onFail: build }";
+
+/// `coverage` over the reports in `reports/`, which the product ignores as build output.
+fn coverage_command() -> String {
+    format!(
+        "{} analyse coverage --jacoco 'reports/**/*.xml'",
+        env!("CARGO_BIN_EXE_factory")
+    )
+}
+
+/// `Price.kt` as a new file of 22 lines, so the report's lines are all added ones.
+fn price(note: &str) -> String {
+    let mut text = format!("// {note}\n");
+    for line in 2..=22 {
+        text.push_str(&format!("val line{line} = {line}\n"));
+    }
+    text
+}
+
+fn build_play(note: &str, report: &str) -> Value {
+    json!({ "write": { "src/shop/price/Price.kt": price(note), "status.txt": "ok\n",
+                       "reports/unit.xml": report } })
+}
+
+impl Env {
+    /// The factory's `risk` stage runs these analysers, given as `x-analysers` entries, with
+    /// this `require`; and the product ignores `reports/`.
+    fn analysing(&self, analysers: &[Value], require: &str) {
+        let yaml = self.factory.join("factory.yaml");
+        let text = fs::read_to_string(&yaml).unwrap();
+        let ids: Vec<&str> = analysers
+            .iter()
+            .map(|a| a["id"].as_str().unwrap())
+            .collect();
+        let declared = format!("x-version: \"2.0.0\"\nx-analysers: {}\n", json!(analysers));
+        let prompt = "      prompt: { file: stages/risk.md }\n";
+        let sep = if require.is_empty() { "" } else { ", " };
+        let stage = format!(
+            "{prompt}      x-analyse: {{ analysers: {}{sep}{require} }}\n",
+            json!(ids)
+        );
+        assert!(text.contains("x-version: \"2.0.0\"\n") && text.contains(prompt));
+        let text = text.replacen("x-version: \"2.0.0\"\n", &declared, 1);
+        fs::write(&yaml, text.replacen(prompt, &stage, 1)).unwrap();
+        fs::write(self.repo.join(".gitignore"), "/reports/\n").unwrap();
+        self.git(&["add", "."]);
+        self.git(&["commit", "-q", "-m", "ignore reports"]);
+    }
+}
+
+#[test]
+fn coverage_of_the_changed_lines_decides_whether_the_worker_starts() {
+    let env = Env::new("analyse-coverage");
+    let fixed = r#"cat > /dev/null; echo '{"hunks":[{"id":"h1","tags":[{"id":"attention","reason":"Always look here."}]}]}'"#;
+    env.analysing(
+        &[
+            json!({ "id": "coverage", "run": coverage_command(), "tags": ["untested"], "timeout": 60 }),
+            json!({ "id": "pointer", "run": fixed, "tags": ["attention"] }),
+        ],
+        REQUIRE,
+    );
+    let mut first = build_play("first", REPORT);
+    first["orf"] = json!([{ "type": "tag", "target": "diff",
+                            "tag": { "id": "untested", "value": 0.0, "reason": "All fine." } }]);
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [first, build_play("second", &REPORT.replace("ci=\"0\"", "ci=\"1\""))],
+        "risk": risk(0.8),
+    }));
+    let run = env.start(&[]);
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    // The builder may not write what the analyser measures.
+    let refused = &env.calls("orf:build")[0];
+    assert_eq!(refused["code"], 1, "{refused}");
+    assert!(
+        refused["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("the tag `untested` is the analyser `coverage`'s alone"),
+        "{refused}"
+    );
+
+    let log = env.review(&run);
+    let by = |name: &str| -> Vec<&Value> {
+        let events = log.iter();
+        events.filter(|e| e["actor"]["name"] == name).collect()
+    };
+    let coverage = by("coverage");
+    assert_eq!(coverage.len(), 4, "one hunk and the diff, at two heads");
+    let head = coverage[0]["comment"]["tags"][0]["head"].as_str().unwrap();
+    assert_eq!(
+        coverage[0]["actor"],
+        json!({ "name": "coverage", "type": "agent", "version": "2.0.0" })
+    );
+    let comment = &coverage[0]["comment"];
+    assert_eq!(comment["path"], "src/shop/price/Price.kt");
+    assert_eq!(
+        (&comment["side"], &comment["line"]),
+        (&json!("RIGHT"), &json!(1))
+    );
+    assert_eq!(comment["body"], "");
+    assert_eq!(
+        comment["tags"][0],
+        json!({ "id": "untested", "value": 4.0 / 7.0, "reason": "no test ran lines 12-14, 20",
+                "x_lines": 7, "x_uncovered": 4, "head": head, "by": "coverage@2.0.0" })
+    );
+    assert_eq!(coverage[1]["target"], "diff");
+    assert_eq!(coverage[1]["tag"]["x_uncounted"], 1, "status.txt");
+    assert_eq!(coverage[3]["tag"]["value"], json!(0.0));
+    assert_ne!(coverage[3]["tag"]["head"], head);
+    assert_eq!(by("pointer").len(), 2);
+
+    // Round 1 had no worker and sent the builder back with the lines; round 2 went through.
+    let risk = env.calls("risk");
+    assert_eq!(risk.len(), 1);
+    assert_eq!(risk[0]["round"], 2);
+    let build = env.calls("build");
+    assert_eq!(build.len(), 2);
+    let input = build[1]["input"].as_str().unwrap();
+    let from = input.find("## What sent the run here").unwrap();
+    let to = from + input[from..].find("\n## The change so far").unwrap();
+    assert!(
+        input[from..to].contains(&format!(
+            "- src/shop/price/Price.kt:1, in `{}`: not below 0.5: `untested` 0.5714285714285714 \
+             by coverage@2.0.0: no test ran lines 12-14, 20\n",
+            comment["id"].as_str().unwrap()
+        )),
+        "{input}"
+    );
+    for line in [
+        "analysers-ran risk round 1 at ",
+        ": coverage tagged 1 hunks; pointer tagged 1 hunks\n",
+        "require-evaluated risk round 1: orf: tag-below untested 0.5 failed\n",
+        "stage-failed risk round 1, next build\n",
+        "require-evaluated risk round 2: orf: tag-below untested 0.5 passed\n",
+    ] {
+        assert!(drove.stdout.contains(line), "{line}\n{}", drove.stdout);
+    }
+    let result = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
+    assert!(
+        result
+            .contains("- `risk`, round 1, before its worker: `orf: tag-below untested 0.5` failed"),
+        "{result}"
+    );
+}
+
+/// An analyser that never ends, and one without a report: neither starts the worker, and the
+/// stage's rounds run out.
+#[test]
+fn an_analyser_that_fails_or_never_ends_never_starts_the_worker() {
+    let env = Env::new("analyse-fails");
+    env.analysing(
+        &[
+            json!({ "id": "coverage", "run": coverage_command(), "tags": ["untested"] }),
+            json!({ "id": "slow", "run": "sleep 30", "tags": ["attention"], "timeout": 1 }),
+        ],
+        "",
+    );
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [{ "write": { "status.txt": "ok\n" } }],
+    }));
+    let run = env.start(&[]);
+    let drove = env.drive("drive", &run, &["--no-wait"]);
+    assert_eq!(drove.code, 4, "{}\n{}", drove.stdout, drove.stderr);
+    let open = env.questions(&run);
+    assert_eq!(open[0]["kind"], "escalation");
+    assert_eq!(open[0]["stage"], "risk");
+    assert_eq!(env.calls("risk").len(), 0);
+
+    let ran = env.of(&run, "analysers-ran");
+    assert_eq!(ran.len(), 3);
+    let detail = |n: usize| ran[0]["analysers"][n]["detail"].as_str().unwrap();
+    assert!(
+        detail(0).contains("factory analyse coverage: no coverage report: no file in ")
+            && detail(0).contains(" matches reports/**/*.xml"),
+        "{}",
+        detail(0)
+    );
+    assert!(detail(1).contains("timed out after 1 s"), "{}", detail(1));
+}
+
+#[test]
+fn an_analyser_runs_confined_as_a_check_does() {
+    if !can_confine("an_analyser_runs_confined_as_a_check_does") {
+        return;
+    }
+    let env = Env::confined("confined-analyser");
+    let probe = env.probe();
+    let script = env.shared().join("analyse.sh");
+    fs::write(
+        &script,
+        format!("{probe} > \"$SHARED/seen.txt\"\n{}\n", coverage_command()),
+    )
+    .unwrap();
+    env.analysing(
+        &[json!({ "id": "coverage", "run": format!("sh {}", script.display()), "tags": ["untested"] })],
+        REQUIRE,
+    );
+    let mut build = build_play("covered", &REPORT.replace("ci=\"0\"", "ci=\"1\""));
+    build["orf"] = json!([{ "type": "tag", "target": "diff", "tag": { "id": "untested" } }]);
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [build],
+        "risk": risk(0.8),
+    }));
+    let run = env.start_confined("bwrap");
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    let seen = fs::read_to_string(env.shared().join("seen.txt")).unwrap();
+    assert_eq!(
+        lines(&seen)[..7],
+        [
+            "run-dir refused",
+            "state refused",
+            "home refused",
+            "claude-settings refused",
+            "worktree writable",
+            "shared writable",
+            "GH_TOKEN=unset GITHUB_TOKEN=unset EXTRA=extra",
+        ],
+        "{seen}"
+    );
+    let log = env.review(&run);
+    let written = log.iter().filter(|e| e["actor"]["name"] == "coverage");
+    assert_eq!(written.count(), 2);
+    // Refused through the outbox as it is without confinement.
+    let refused = &env.calls("orf:build")[0];
+    assert_eq!(refused["code"], 1, "{refused}");
+}

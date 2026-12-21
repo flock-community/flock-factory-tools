@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/orf", "crates/orf-cli", "crates/profile", "crates/runtime", "crates/claude-code", "crates/doctor", "crates/eval", "crates/cli"]
+members = ["crates/orf", "crates/orf-cli", "crates/profile", "crates/runtime", "crates/analyse", "crates/claude-code", "crates/doctor", "crates/eval", "crates/cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,11 +18,13 @@ time = { version = "=0.3.55", features = ["parsing"] }
 clap = { version = "=4.6.10", features = ["derive"] }
 saphyr-parser = "=0.4.1"
 sha2 = { version = "=0.11.3", default-features = false }
+quick-xml = { version = "=0.43.0", default-features = false }
 ctrlc = { version = "=3.5.4", features = ["termination"] }
 orf = { path = "crates/orf" }
 orf-cli = { path = "crates/orf-cli" }
 profile = { path = "crates/profile" }
 runtime = { path = "crates/runtime" }
+analyse = { path = "crates/analyse" }
 claude-code = { path = "crates/claude-code" }
 doctor = { path = "crates/doctor" }
 eval = { path = "crates/eval" }

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">
+<report name="unit">
+  <package name="shop/price">
+    <class name="shop/price/Price" sourcefilename="Price.kt">
+      <method name="&lt;init&gt;" desc="()V" line="11"><counter type="LINE" missed="0" covered="1"/></method>
+    </class>
+    <sourcefile name="Price.kt">
+      <line nr="3" mi="0" ci="3" mb="0" cb="0"/>
+      <line nr="11" mi="0" ci="4" mb="0" cb="0"/>
+      <line nr="12" mi="4" ci="0" mb="0" cb="0"/>
+      <line nr="13" mi="4" ci="0" mb="0" cb="0"/>
+      <line nr="14" mi="2" ci="0" mb="0" cb="0"/>
+      <line nr="16" mi="2" ci="1" mb="1" cb="1"/>
+      <line nr="20" mi="2" ci="0" mb="0" cb="0"/>
+      <line nr="31" mi="0" ci="2" mb="0" cb="0"/>
+      <counter type="LINE" missed="4" covered="4"/>
+    </sourcefile>
+  </package>
+</report>

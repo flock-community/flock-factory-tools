@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use orf_cli::OrfCommand;
 
+mod analyse;
 mod doctor;
 mod eval;
 mod hook;
@@ -47,6 +48,14 @@ enum Command {
     ///
     /// Exit codes: 0 the rule holds; 1 it does not; 2 the eval could not run.
     Eval(eval::EvalArgs),
+    /// Analysers for a factory's `x-analysers`: the hunks of a run's diff on stdin, ORF tags per
+    /// hunk on stdout.
+    ///
+    /// Exit codes: 0 done; 1 nothing can be said, with why on stderr; 2 usage.
+    Analyse {
+        #[command(subcommand)]
+        command: analyse::AnalyseCommand,
+    },
     /// Run a factory in the product repository you are in.
     Run {
         #[command(subcommand)]
@@ -124,6 +133,7 @@ fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Orf { command } => orf_cli::run(command),
         Command::Validate { dir } => validate(&dir),
+        Command::Analyse { command } => analyse::run(command),
         Command::Run { command } => run::run(command),
         Command::Eval(args) => eval::eval(args),
         Command::Hook { command } => hook::run(command),

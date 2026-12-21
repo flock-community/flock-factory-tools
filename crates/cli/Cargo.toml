@@ -18,6 +18,7 @@ test = false
 doc = false
 
 [dependencies]
+analyse.workspace = true
 claude-code.workspace = true
 doctor.workspace = true
 eval.workspace = true
