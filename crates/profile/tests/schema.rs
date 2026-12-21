@@ -71,9 +71,18 @@ fn exactly_the_reachable_ofs_schemas_are_vendored() {
         .collect();
     let mut seen = BTreeSet::new();
     let mut ofs = BTreeSet::new();
-    // The profile has no suite schema of its own; `suite.yaml` is held to OFS's directly.
-    pending.push(spec().join("open-factory-spec/schemas/benchmark-suite.schema.json"));
-    ofs.insert("benchmark-suite.schema.json".to_string());
+    // The profile has no schema of its own for these files; each is held to OFS's directly.
+    for name in [
+        "benchmark-suite",
+        "automation",
+        "runner",
+        "webhook",
+        "scorer",
+    ] {
+        let file = format!("{name}.schema.json");
+        pending.push(spec().join("open-factory-spec/schemas").join(&file));
+        ofs.insert(file);
+    }
     while let Some(path) = pending.pop() {
         if !seen.insert(path.clone()) {
             continue;

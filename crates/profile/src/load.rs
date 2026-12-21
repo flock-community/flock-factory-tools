@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 
 use crate::model::{
     Accept, AcceptRule, Band, Blueprint, Check, Edge, Edges, Factory, Gate, Harness, HiddenTests,
-    HookDir, Loaded, RepoRef, Stage, StageCheck, Suite, SuiteTarget, TagDefinition, Target, Task,
-    When, Worker,
+    HookDir, Loaded, NotRun, RepoRef, Stage, StageCheck, Suite, SuiteTarget, TagDefinition, Target,
+    Task, When, Worker,
 };
 use crate::rule::{self, Diagnostic, Rule};
 use crate::schema;
@@ -20,6 +20,14 @@ const FACTORY_FILE: &str = "factory.yaml";
 const SCHEMA_VERSION: &str = "0.2.0";
 const PROFILE: &str = "open-factory-profile@0.1";
 const HOOK_FORMAT: &str = "claude-code";
+const HARNESS: &str = "claude-code";
+/// Headers that carry credentials; OFS §5.6 names `Authorization` and `Cookie` as examples.
+const CREDENTIAL_HEADERS: [&str; 4] = [
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+];
 const DEFAULT_MAX_ROUNDS: u64 = 3;
 const DEFAULT_ACCEPT_RUNS: u64 = 3;
 
@@ -31,6 +39,7 @@ pub fn load(dir: &Path) -> Loaded {
         root: dir,
         diagnostics: Vec::new(),
         worker_docs: BTreeMap::new(),
+        repos: None,
     };
     let factory = cx.factory();
     rule::sort(&mut cx.diagnostics);
@@ -55,6 +64,16 @@ struct Cx<'a> {
     diagnostics: Vec<Diagnostic>,
     /// Each loaded worker's frontmatter, kept for the lines of later findings about it.
     worker_docs: BTreeMap<String, Document>,
+    /// `repositories`, once `factory.yaml` passed its schema; until then no reference to one is
+    /// judged, so a broken `factory.yaml` is not also reported at every reference.
+    repos: Option<Vec<Repo>>,
+}
+
+/// One entry of `repositories`, with the forge it is on when that is known.
+struct Repo {
+    owner: String,
+    name: String,
+    forge: Option<String>,
 }
 
 impl Cx<'_> {
@@ -92,6 +111,10 @@ impl Cx<'_> {
         }
         let valid = self.errors() == before;
         let value = &doc.value;
+        if valid {
+            self.repositories(&source);
+            self.harness_support(&source, "/workerDefaults/harness");
+        }
 
         let factory_hooks = if valid {
             self.hook_list(&source, "/hooks", value.get("hooks"))
@@ -114,10 +137,10 @@ impl Cx<'_> {
         };
         let defaults = value.get("workerDefaults").cloned().unwrap_or(Value::Null);
         let (workers, present) = self.workers(valid.then_some((&defaults, &default_hooks)));
-        let (entries, suites) = if valid {
+        let (entries, suites, not_run) = if valid {
             self.files(&source, &workers, &present)
         } else {
-            (BTreeSet::new(), Vec::new())
+            (BTreeSet::new(), Vec::new(), NotRun::default())
         };
         let blueprint = if valid {
             let before = self.errors();
@@ -166,7 +189,115 @@ impl Cx<'_> {
                 .pointer("/x-addons/path")
                 .and_then(Value::as_str)
                 .map(|path| path.trim_end_matches('/').to_string()),
+            not_run,
         })
+    }
+
+    /// OFS §5.1: with more than one forge, a repository cannot inherit one.
+    fn repositories(&mut self, source: &Source<'_>) {
+        let value = &source.doc.value;
+        let forges = strings(value.get("codeForges"));
+        let mut repos = Vec::new();
+        for (i, r) in value
+            .get("repositories")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let own = r.get("codeForge").and_then(Value::as_str);
+            if own.is_none() && forges.len() > 1 {
+                self.at(
+                    Rule::MissingCodeForge,
+                    source,
+                    &format!("/repositories/{i}"),
+                    format!(
+                        "repository {}/{} declares no codeForge, and codeForges lists {}",
+                        str_at(r, "/owner"),
+                        str_at(r, "/name"),
+                        forges.join(", ")
+                    ),
+                );
+            }
+            repos.push(Repo {
+                owner: str_at(r, "/owner"),
+                name: str_at(r, "/name"),
+                forge: own
+                    .map(str::to_string)
+                    .or_else(|| (forges.len() == 1).then(|| forges[0].clone())),
+            });
+        }
+        self.repos = Some(repos);
+    }
+
+    /// Whether `reference` (`{ owner, name, codeForge? }`) names exactly one entry of
+    /// `repositories` (OFS §4, §5.1); reports it when not.
+    fn attached(&mut self, source: &Source<'_>, pointer: &str, reference: &Value) -> bool {
+        let Some(repos) = &self.repos else {
+            return true;
+        };
+        let (owner, name) = (str_at(reference, "/owner"), str_at(reference, "/name"));
+        let forge = reference.get("codeForge").and_then(Value::as_str);
+        let found = repos
+            .iter()
+            .filter(|r| r.owner == owner && r.name == name)
+            .filter(|r| forge.is_none_or(|f| r.forge.as_deref().is_none_or(|own| own == f)))
+            .count();
+        let problem = match found {
+            1 => return true,
+            0 => format!(
+                "repository {owner}/{name}{} is not in `repositories` of factory.yaml",
+                forge.map(|f| format!(" on {f}")).unwrap_or_default()
+            ),
+            _ => format!(
+                "repository {owner}/{name} is in `repositories` on more than one code forge; name its codeForge"
+            ),
+        };
+        self.at(Rule::UnknownRepository, source, pointer, problem);
+        false
+    }
+
+    fn required_repos(&mut self, source: &Source<'_>) {
+        let list = source.doc.value.get("requiredRepos").cloned();
+        for (i, r) in list
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            self.attached(source, &format!("/requiredRepos/{i}"), r);
+        }
+    }
+
+    /// Every worker runs in Claude Code, which takes no reasoning level from these tools: a
+    /// harness or level they would drop is refused rather than ignored.
+    fn harness_support(&mut self, source: &Source<'_>, pointer: &str) {
+        let harness = source.doc.value.pointer(pointer);
+        if let Some(kind) = harness
+            .and_then(|h| h.get("type"))
+            .and_then(Value::as_str)
+            .filter(|k| *k != HARNESS)
+        {
+            self.at(
+                Rule::UnsupportedFeature,
+                source,
+                &format!("{pointer}/type"),
+                format!("harness `{kind}` is not supported; these tools run every worker with `{HARNESS}`"),
+            );
+        }
+        if harness
+            .and_then(|h| h.get("reasoningLevel"))
+            .and_then(Value::as_str)
+            .is_some_and(|level| !level.is_empty())
+        {
+            self.at(
+                Rule::UnsupportedFeature,
+                source,
+                &format!("{pointer}/reasoningLevel"),
+                "`reasoningLevel` is not supported; these tools pass no reasoning level to Claude Code".into(),
+            );
+        }
     }
 
     /// `x-tags`, judged by the ORF module's own view rules, so a definition the run's log would
@@ -355,13 +486,18 @@ impl Cx<'_> {
             );
             return None;
         }
-        if decl.get("repository").is_none() {
+        let Some(repository) = decl.get("repository") else {
             self.at(
                 Rule::UnsupportedFeature,
                 source,
                 pointer,
                 "a hook source without `repository` is an absolute path on the runner; only hook directories in the factory's repository are supported".into(),
             );
+            return None;
+        };
+        // OFS gives no way to tell which attached repository holds the factory itself, so
+        // the directory is looked up in this tree; `missing-hook-dir` below covers the rest.
+        if !self.attached(source, &format!("{pointer}/repository"), repository) {
             return None;
         }
         let path = str_at(decl, "/path");
@@ -545,6 +681,8 @@ impl Cx<'_> {
             );
             return None;
         }
+        self.harness_support(&source, "/harness");
+        self.required_repos(&source);
         let own_hooks = fm
             .get("hooks")
             .map(|list| self.hook_list(&source, "/hooks", Some(list)));
@@ -1058,21 +1196,33 @@ impl Cx<'_> {
         }
     }
 
-    /// Runners, benchmarks, skills and automations: what `factory.yaml` and these files name
-    /// must exist, and suites, tasks and skills pass their schemas. Returns the stages
-    /// automations and suites enter, and the suites.
+    /// Runners, webhooks, scorers, benchmarks, skills and automations: what `factory.yaml` and
+    /// these files name must exist, and each file passes its schema. Returns the stages
+    /// automations and suites enter, the suites, and what the tools do not run.
     fn files(
         &mut self,
         source: &Source<'_>,
         workers: &BTreeMap<String, Worker>,
         present: &BTreeSet<String>,
-    ) -> (BTreeSet<String>, Vec<Suite>) {
+    ) -> (BTreeSet<String>, Vec<Suite>, NotRun) {
         let mut entered = BTreeSet::new();
+        let mut not_run = NotRun::default();
         let value = &source.doc.value;
         let runners: BTreeSet<String> = entries(&self.root.join("runners"))
             .into_iter()
             .filter_map(|f| f.strip_suffix(".yaml").map(str::to_string))
             .collect();
+        for runner in &runners {
+            let file = format!("runners/{runner}.yaml");
+            if let Some(doc) = self.yaml_file(&file) {
+                let runner = Source { file, doc: &doc };
+                for e in schema::validate_runner(&doc.value) {
+                    self.at(Rule::RunnerSchema, &runner, &e.pointer, e.message);
+                }
+            }
+        }
+        not_run.runners = runners.iter().cloned().collect();
+        not_run.webhooks = self.webhooks();
         // Without an inline blueprint the stages are unknown, and that is already an error.
         let stages: Option<BTreeSet<String>> = value
             .get("blueprint")
@@ -1094,6 +1244,7 @@ impl Cx<'_> {
                     doc: &doc,
                 };
                 self.runner_ref(&worker_source, "/runner", &runners);
+                self.spawnable_by(&worker_source, present, value.get("blueprint").is_some());
                 self.worker_docs.insert(name.clone(), doc);
             }
         }
@@ -1115,26 +1266,44 @@ impl Cx<'_> {
             if !self.root.join(&file).is_file() {
                 continue;
             }
+            not_run.automations.push(name);
             let Some((doc, _)) = self.markdown(&file) else {
                 continue;
             };
             let automation = Source { file, doc: &doc };
+            let before = self.errors();
+            for e in schema::validate_automation(&doc.value) {
+                self.at(Rule::AutomationSchema, &automation, &e.pointer, e.message);
+            }
+            if self.errors() == before {
+                self.schedules(&automation);
+                self.required_repos(&automation);
+            }
             entered.extend(self.targets(&automation, stages.as_ref(), present));
             self.runner_ref(&automation, "/runner", &runners);
         }
+        not_run.scorers = self.scorers(stages.as_ref(), present, &runners);
 
-        let (suites, unreadable) = self.suites(stages.as_ref(), present, &mut entered);
+        let suites = self.suites(stages.as_ref(), present, &mut entered);
+        // A slug, the folder's name, as the profile schema describes `accept.suite`.
         if let Some(suite) = value
             .pointer("/x-learning/accept/suite")
             .and_then(Value::as_str)
-            && !suites.iter().any(|s| s.name == suite)
-            && !unreadable
+            && !(entries(&self.root.join("benchmarks"))
+                .iter()
+                .any(|s| s == suite)
+                && self
+                    .root
+                    .join(format!("benchmarks/{suite}/suite.yaml"))
+                    .is_file())
         {
             self.at(
                 Rule::MissingBenchmarkSuite,
                 source,
                 "/x-learning/accept/suite",
-                format!("no benchmarks/<slug>/suite.yaml has `name: {suite}`"),
+                format!(
+                    "no benchmarks/{suite}/suite.yaml: `accept.suite` names a suite by its folder"
+                ),
             );
         }
 
@@ -1161,7 +1330,212 @@ impl Cx<'_> {
                 self.at(Rule::SkillSchema, &skill, &e.pointer, e.message);
             }
         }
-        (entered, suites)
+        (entered, suites, not_run)
+    }
+
+    /// OFS §5.2: the names must be workers, and a blueprint decides who spawns whom instead.
+    fn spawnable_by(&mut self, source: &Source<'_>, present: &BTreeSet<String>, blueprint: bool) {
+        let Some(list) = source.doc.value.get("spawnableBy") else {
+            return;
+        };
+        for (i, name) in strings(Some(list)).iter().enumerate() {
+            if !present.contains(name) {
+                self.at(
+                    Rule::MissingWorker,
+                    source,
+                    &format!("/spawnableBy/{i}"),
+                    format!("worker `{name}` has no workers/{name}/worker.md"),
+                );
+            }
+        }
+        if blueprint {
+            self.at(
+                Rule::SpawnableByWithBlueprint,
+                source,
+                "/spawnableBy",
+                "`spawnableBy` is not allowed in a factory with a blueprint: the blueprint decides which worker starts which".into(),
+            );
+        }
+    }
+
+    /// OFS §5.4: one inline schedule of an automation may go without a name, so each is told
+    /// apart.
+    fn schedules(&mut self, source: &Source<'_>) {
+        let mut unnamed = 0;
+        for (i, trigger) in source
+            .doc
+            .value
+            .get("triggers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let Some(schedule) = trigger.get("schedule") else {
+                continue;
+            };
+            if schedule
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| !n.trim().is_empty())
+            {
+                continue;
+            }
+            unnamed += 1;
+            if unnamed > 1 {
+                self.at(
+                    Rule::UnnamedSchedules,
+                    source,
+                    &format!("/triggers/{i}/schedule"),
+                    "a second schedule without `name`; at most one schedule of an automation may omit it".into(),
+                );
+            }
+        }
+    }
+
+    /// Every `webhooks/<name>.yaml` (OFS §5.6). Returns their names.
+    fn webhooks(&mut self) -> Vec<String> {
+        let names: Vec<String> = entries(&self.root.join("webhooks"))
+            .into_iter()
+            .filter_map(|f| f.strip_suffix(".yaml").map(str::to_string))
+            .collect();
+        for name in &names {
+            let file = format!("webhooks/{name}.yaml");
+            let Some(doc) = self.yaml_file(&file) else {
+                continue;
+            };
+            let webhook = Source { file, doc: &doc };
+            for e in schema::validate_webhook(&doc.value) {
+                self.at(Rule::WebhookSchema, &webhook, &e.pointer, e.message);
+            }
+            if let Some(header) = doc.value.get("deliveryIdHeader").and_then(Value::as_str) {
+                let problem = if !is_header_name(header) {
+                    Some(format!("`{header}` is not an HTTP header name"))
+                } else if CREDENTIAL_HEADERS.contains(&header.to_ascii_lowercase().as_str()) {
+                    Some(format!(
+                        "`{header}` carries credentials; a delivery id must come from another header"
+                    ))
+                } else {
+                    None
+                };
+                if let Some(message) = problem {
+                    self.at(
+                        Rule::WebhookDeliveryHeader,
+                        &webhook,
+                        "/deliveryIdHeader",
+                        message,
+                    );
+                }
+            }
+        }
+        names
+    }
+
+    /// Every `scorers/<slug>/scorer.md` (OFS §5.7). Returns their slugs.
+    fn scorers(
+        &mut self,
+        stages: Option<&BTreeSet<String>>,
+        workers: &BTreeSet<String>,
+        runners: &BTreeSet<String>,
+    ) -> Vec<String> {
+        let mut slugs = Vec::new();
+        let mut names: BTreeMap<String, String> = BTreeMap::new();
+        for slug in entries(&self.root.join("scorers")) {
+            let file = format!("scorers/{slug}/scorer.md");
+            if !self.root.join(&file).is_file() {
+                continue;
+            }
+            slugs.push(slug.clone());
+            let Some((doc, body)) = self.markdown(&file) else {
+                continue;
+            };
+            let scorer = Source { file, doc: &doc };
+            let before = self.errors();
+            for e in schema::validate_scorer(&doc.value) {
+                self.at(Rule::ScorerSchema, &scorer, &e.pointer, e.message);
+            }
+            let valid = self.errors() == before;
+            if body.trim().is_empty() {
+                self.report(
+                    Rule::EmptyScorerRubric,
+                    &scorer.file,
+                    None,
+                    "",
+                    "the scorer has no rubric: the text after its frontmatter is empty".into(),
+                );
+            }
+            let value = &doc.value;
+            if let Some(name) = value.get("name").and_then(Value::as_str) {
+                if let Some(first) = names.get(name) {
+                    let message = format!(
+                        "scorer name `{name}` is also the name of scorers/{first}/scorer.md"
+                    );
+                    self.at(Rule::ScorerNamedTwice, &scorer, "/name", message);
+                } else {
+                    names.insert(name.to_string(), slug.clone());
+                }
+            }
+            if valid {
+                self.labels(&scorer);
+            }
+            for (i, worker) in strings(value.get("workers")).iter().enumerate() {
+                if !workers.contains(worker) {
+                    self.at(
+                        Rule::MissingWorker,
+                        &scorer,
+                        &format!("/workers/{i}"),
+                        format!("worker `{worker}` has no workers/{worker}/worker.md"),
+                    );
+                }
+            }
+            if let Some(stages) = stages {
+                for (i, stage) in strings(value.get("stages")).iter().enumerate() {
+                    if !stages.contains(stage) {
+                        self.at(
+                            Rule::UnknownStage,
+                            &scorer,
+                            &format!("/stages/{i}"),
+                            format!("the blueprint has no stage `{stage}`"),
+                        );
+                    }
+                }
+            }
+            self.runner_ref(&scorer, "/runner", runners);
+        }
+        slugs
+    }
+
+    /// OFS §5.7: label values are unique, and `passingScore` splits them into a pass and a fail.
+    fn labels(&mut self, source: &Source<'_>) {
+        let value = &source.doc.value;
+        let passing = value["passingScore"].as_f64().unwrap_or_default();
+        let labels = value["labels"].as_array().cloned().unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        for (i, label) in labels.iter().enumerate() {
+            let text = str_at(label, "/value");
+            if !seen.insert(text.clone()) {
+                self.at(
+                    Rule::ScorerLabels,
+                    source,
+                    &format!("/labels/{i}/value"),
+                    format!("label `{text}` is already a value of an earlier label"),
+                );
+            }
+        }
+        let score = |l: &Value| l["score"].as_f64().unwrap_or_default();
+        let passes = labels.iter().any(|l| score(l) >= passing);
+        let fails = labels.iter().any(|l| score(l) < passing);
+        if !(passes && fails) {
+            self.at(
+                Rule::ScorerLabels,
+                source,
+                "/labels",
+                format!(
+                    "no label scores {} passingScore {passing}; a scorer needs a label that passes and one that fails",
+                    if passes { "below" } else { "at or above" }
+                ),
+            );
+        }
     }
 
     /// Every `benchmarks/<slug>/`: the suite and each task file. Returns the suites that name
@@ -1171,16 +1545,14 @@ impl Cx<'_> {
         stages: Option<&BTreeSet<String>>,
         present: &BTreeSet<String>,
         entered: &mut BTreeSet<String>,
-    ) -> (Vec<Suite>, bool) {
+    ) -> Vec<Suite> {
         let mut suites = Vec::new();
-        let mut unreadable = false;
+        let mut names: BTreeMap<String, String> = BTreeMap::new();
         for slug in entries(&self.root.join("benchmarks")) {
             let file = format!("benchmarks/{slug}/suite.yaml");
             let present_file = self.root.join(&file).is_file();
             let doc = if present_file {
-                let doc = self.yaml_file(&file);
-                unreadable |= doc.is_none();
-                doc
+                self.yaml_file(&file)
             } else {
                 None
             };
@@ -1215,6 +1587,17 @@ impl Cx<'_> {
                 self.at(Rule::BenchmarkSuiteSchema, &suite, &e.pointer, e.message);
             }
             entered.extend(self.targets(&suite, stages, present));
+            if let Some(name) = doc.value.get("name").and_then(Value::as_str) {
+                if let Some(first) = names.get(name) {
+                    let message = format!(
+                        "suite name `{name}` is also the name of benchmarks/{first}/suite.yaml"
+                    );
+                    self.at(Rule::SuiteNamedTwice, &suite, "/name", message);
+                } else {
+                    names.insert(name.to_string(), slug.clone());
+                }
+            }
+            self.configurations(&suite, present);
             for (i, task) in doc
                 .value
                 .get("tasks")
@@ -1260,7 +1643,50 @@ impl Cx<'_> {
                 });
             }
         }
-        (suites, unreadable)
+        suites
+    }
+
+    /// OFS §5.8: configuration names are unique in the suite and name existing workers.
+    fn configurations(&mut self, source: &Source<'_>, workers: &BTreeSet<String>) {
+        let configurations = source
+            .doc
+            .value
+            .get("configurations")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        for (i, configuration) in configurations.iter().enumerate() {
+            if let Some(name) = configuration.get("name").and_then(Value::as_str)
+                && !seen.insert(name.to_string())
+            {
+                self.at(
+                    Rule::ConfigurationNamedTwice,
+                    source,
+                    &format!("/configurations/{i}/name"),
+                    format!("configuration `{name}` is already defined in this suite"),
+                );
+            }
+            for (j, worker) in configuration
+                .get("workers")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                let Some(worker) = worker.get("worker").and_then(Value::as_str) else {
+                    continue;
+                };
+                if !workers.contains(worker) {
+                    self.at(
+                        Rule::MissingWorker,
+                        source,
+                        &format!("/configurations/{i}/workers/{j}/worker"),
+                        format!("worker `{worker}` has no workers/{worker}/worker.md"),
+                    );
+                }
+            }
+        }
     }
 
     /// One task file: its schema, its starting refs and its hidden tests.
@@ -1313,6 +1739,17 @@ impl Cx<'_> {
             from: str_at(h, "/from"),
             to: str_at(h, "/to"),
         });
+        if let Some(HiddenTests { to, .. }) = &hidden_tests
+            && !to.is_empty()
+            && !inside(to)
+        {
+            self.at(
+                Rule::HiddenTestsOutsideWorkspace,
+                &source,
+                "/x-hidden-tests/to",
+                format!("x-hidden-tests.to `{to}` must be relative to the workspace and have no `..` segment"),
+            );
+        }
         if let Some(HiddenTests { from, .. }) = &hidden_tests
             && !from.is_empty()
         {
@@ -1440,6 +1877,14 @@ fn inside(path: &str) -> bool {
         && Path::new(path)
             .components()
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
+/// An HTTP field name: one or more token characters (RFC 9110 §5.1).
+fn is_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c))
 }
 
 /// `<host>:<owner>/<repo>@<commit>`, the short form both starting-ref lists use; the owner may

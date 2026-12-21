@@ -250,7 +250,21 @@ fn a_local_skill_needs_a_skill_md_and_a_unique_name() {
         refused(&dir),
         vec![
             "skills/empty: a skill directory needs a SKILL.md",
-            "skill `write-orf` is defined twice (skills/ and workers/builder/skills/); all skills share .claude/skills/",
+            "skill `write-orf` is in skills/ and in workers/builder/skills/: OFS gives the worker's copy precedence for that worker, but these tools write every skill to the one .claude/skills/ all workers share, so they cannot; rename one of the two",
+        ]
+    );
+}
+
+#[test]
+fn two_workers_with_a_skill_of_one_name_is_a_limit_of_these_tools() {
+    let dir = factory_without_sources();
+    let skill = "---\nname: tdd\ndescription: d\nmetadata:\n  version: \"1.0.0\"\n---\n";
+    write(&dir, "workers/builder/skills/tdd/SKILL.md", skill);
+    write(&dir, "workers/reviewer/skills/tdd/SKILL.md", skill);
+    assert_eq!(
+        refused(&dir),
+        vec![
+            "skill `tdd` is in workers/builder/skills/ and in workers/reviewer/skills/: OFS gives each worker its own, but these tools write every skill to the one .claude/skills/ all workers share, so they cannot; rename one of the two",
         ]
     );
 }

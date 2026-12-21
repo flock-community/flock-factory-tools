@@ -61,18 +61,51 @@ pub struct Factory {
     pub tags: Vec<TagDefinition>,
     /// `x-addons.path`: the product's add-on folder, from its root; `None` without `x-addons`.
     pub addons: Option<String>,
+    /// What the tree declares that these tools check and never start.
+    pub not_run: NotRun,
 }
 
 impl Factory {
-    /// The suite whose `name` is this; `x-learning.accept.suite` names a suite this way.
-    pub fn suite(&self, name: &str) -> Option<&Suite> {
-        self.suites.iter().find(|s| s.name == name)
+    /// The suite in `benchmarks/<slug>/`; `x-learning.accept.suite` names a suite this way.
+    pub fn suite(&self, slug: &str) -> Option<&Suite> {
+        self.suites.iter().find(|s| s.slug == slug)
     }
 
     /// A worker's effective hook sources in OFS order: its own (or `workerDefaults`) list,
     /// then the factory-level list.
     pub fn hooks_for<'a>(&'a self, worker: &'a Worker) -> impl Iterator<Item = &'a HookDir> {
         worker.hooks.iter().chain(&self.hooks)
+    }
+}
+
+/// The automations, runners, webhooks and scorers of a tree, by name: validated, never started
+/// (DESIGN §8).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NotRun {
+    /// `automations/<name>/`.
+    pub automations: Vec<String>,
+    /// `runners/<name>.yaml`.
+    pub runners: Vec<String>,
+    /// `webhooks/<name>.yaml`.
+    pub webhooks: Vec<String>,
+    /// `scorers/<slug>/`.
+    pub scorers: Vec<String>,
+}
+
+impl NotRun {
+    /// `1 automation, 2 runners`, leaving out what the tree has none of; `None` when it has none.
+    pub fn summary(&self) -> Option<String> {
+        let parts: Vec<String> = [
+            (self.automations.len(), "automation"),
+            (self.runners.len(), "runner"),
+            (self.webhooks.len(), "webhook"),
+            (self.scorers.len(), "scorer"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, kind)| format!("{n} {kind}{}", if n == 1 { "" } else { "s" }))
+        .collect();
+        (!parts.is_empty()).then(|| parts.join(", "))
     }
 }
 
@@ -320,7 +353,7 @@ pub enum Check {
 /// `x-learning.accept` (profile §8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Accept {
-    /// `suite`: a suite's `name`.
+    /// `suite`: a suite's slug, the name of its folder.
     pub suite: String,
     /// `runs`: trials per task and version, 3 when omitted.
     pub runs: u64,

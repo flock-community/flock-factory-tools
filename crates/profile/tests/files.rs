@@ -150,9 +150,10 @@ fn a_suite_targeting_a_missing_stage_or_worker() {
 }
 
 #[test]
-fn a_suite_is_found_by_its_name_not_its_folder() {
-    // OFS §2: a suite's identity is its `name`; the folder is only a stable path.
-    let dir = fixture("suite-name");
+fn accept_names_a_suite_by_its_folder_not_its_name() {
+    // The profile schema: `accept.suite` is a slug. OFS §2: the slug is the stable path, the
+    // name only a display identity.
+    let dir = fixture("suite-slug");
     std::fs::rename(dir.join("benchmarks/core"), dir.join("benchmarks/replay")).unwrap();
     edit(
         &dir,
@@ -160,7 +161,21 @@ fn a_suite_is_found_by_its_name_not_its_folder() {
         "from: benchmarks/core/hidden",
         "from: benchmarks/replay/hidden",
     );
-    clean(&dir);
+    let d = single(&dir);
+    assert_eq!(
+        (d.rule, d.file.as_str(), d.line),
+        (Rule::MissingBenchmarkSuite, "factory.yaml", Some(68)),
+        "{d}"
+    );
+    edit(&dir, "factory.yaml", "suite: core", "suite: replay");
+    let factory = clean(&dir);
+    assert_eq!(factory.accept.as_ref().unwrap().suite, "replay");
+    let suite = factory.suite("replay").expect("found by its folder");
+    assert_eq!(
+        (suite.slug.as_str(), suite.name.as_str()),
+        ("replay", "core")
+    );
+    assert!(factory.suite("core").is_none(), "not by its name");
 }
 
 #[test]

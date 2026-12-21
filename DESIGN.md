@@ -217,6 +217,7 @@ Claude Code gives a hook nothing a model couldn't set itself (`CLAUDECODE` is se
 `factory doctor [<repo>] [--factory <dir>] [--offline] [--no-run]` checks what a product repo needs before its first run and prints pass or fail per item, with what to do about a fail; exit 1 on any fail. The factory is the one the repo was synced with unless given. Nothing in it knows Kotlin: what to look for comes from the factory.
 
 - synced, and the synced files match the lock; Claude Code is a version the tools accept; `factory` is on `PATH`;
+- every secret the factory names, or a worker a run starts names, is set where the doctor runs (names only are printed; a worker only an automation names is not counted);
 - every `run` check of the factory names a program that exists, and passes (`--no-run` skips running them);
 - every folder or file a worker's write rule names exists (for flock-factory: `src`, `src/test`, `src/acceptanceTest`, `build.gradle.kts`, `settings.gradle.kts`, `gradle/libs.versions.toml`);
 - every path the factory denies to all workers is also denied in the repo's `.claude/settings.json` (`sync` writes those rules) and has an owner in `CODEOWNERS`;
@@ -224,7 +225,8 @@ Claude Code gives a hook nothing a model couldn't set itself (`CLAUDECODE` is se
 - `docs/adr/`, `GLOSSARY.md`, a product brief (`docs/product-brief.md`) and `AGENTS.md` are present, and none still has a line of `init`'s template to fill in;
 - add-ons: with `x-addons`, the folder exists (the factory's write rule for proposing a lesson names it) and has no rule break, read from the working tree by the reader `run start` uses, review places without an owner included; without `x-addons` it passes with "none";
 - a lock file next to every dependency manifest it knows (Gradle, npm, Cargo, Go, Python);
-- no secrets in the history (`gitleaks git`; a fail lists each finding as file, line and rule, never the secret; not installed is a fail that says how to get it).
+- no secrets in the history (`gitleaks git`; a fail lists each finding as file, line and rule, never the secret; not installed is a fail that says how to get it);
+- isolation: always passes, and says what keeps a worker from the rest of the machine (today: nothing; section 8).
 
 `factory init [<repo>]` writes the files doctor misses from templates: `docs/adr/README.md`, `GLOSSARY.md`, `docs/product-brief.md`, `AGENTS.md`, `CODEOWNERS`, and for a synced factory with `x-addons`, `<path>/README.md` (what the folder is, the three levels, the three kinds, that only accepted files are loaded and that a person accepts a lesson by changing its status) with a `CODEOWNERS` line for `<path>/**`, in the form and for the owner of the protected paths. It never overwrites and says what it wrote and what it left. The Flock Kotlin stack (detekt rules, Byterails, Wirespec, KMapper) is **not** part of init: that's `flock-kotlin-conventions`.
 
@@ -305,11 +307,11 @@ An audit against OFS v0.2.0 and the profile (2026-12-21) found the run semantics
 
 **A worker is not yet isolated from the driver.** A worker's process and the checks run as the user who drives, with that user's environment and home. A command a worker may run that executes code (a build) can therefore read the user's credentials and write the run's own files, answers included, and the quiet point sees neither. Deny rules and the write check stop a worker that follows its tools; they do not stop code it runs. Until this is closed (open decision below) a run is only as safe as the machine it is on: drive on a throwaway machine with only the credentials a run needs.
 
-**Refused by `factory validate`, because the tools can't do them:** a nested scope, an imported scope, `blueprint.extends`; a `harness.type` other than `claude-code`; `reasoningLevel`; a hook source whose `repository` is not attached to the factory or is not the factory's own.
+**Refused by `factory validate`, because the tools can't do them:** a nested scope, an imported scope, `blueprint.extends`; a `harness.type` other than `claude-code`; `reasoningLevel`; a hook source whose `repository` is not attached to the factory (OFS has no way to say which attached repository holds the factory, so the hook directory must also exist in the factory tree). `factory sync` refuses two skills of one name, a worker's and a factory-wide one included: OFS gives the worker's copy precedence, and one shared `.claude/skills/` cannot.
 
 **Validated, and not run:** automations, webhooks, scorers and runners are checked against their OFS schemas (duplicate keys included) and against the names they refer to. The tools start nothing from them, and `validate` says once which of these a factory has.
 
-**Read, and not enforced:** `secrets` (the doctor checks that each named one is set where the run is driven; nothing is injected or withheld), `networkPolicy`, `requiredRepos` beyond its names, hook `onAsk`. `strict` on a hook source: see the open decision.
+**Read, and not enforced:** `secrets` (the doctor checks that each named one is set where the run is driven; nothing is injected or withheld), `harness.auth` (a worker's Claude Code uses the credentials of the environment it is driven in, whatever the source says), `networkPolicy`, `requiredRepos` beyond its names, hook `onAsk`. `strict` on a hook source: see the open decision.
 
 ## Technology
 

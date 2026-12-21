@@ -197,8 +197,13 @@ pub(crate) fn local(
     let mut seen: BTreeMap<String, &Scope> = BTreeMap::new();
     for (scope, skill) in &found {
         if let Some(other) = seen.insert(skill.name.clone(), scope) {
+            // Valid OFS, refused for what this tool writes: one directory per repository.
+            let ofs = match other {
+                Scope::Shared => "gives the worker's copy precedence for that worker",
+                Scope::Worker(_) => "gives each worker its own",
+            };
             problems.push(format!(
-                "skill `{}` is defined twice ({} and {}); all skills share .claude/skills/",
+                "skill `{}` is in {} and in {}: OFS {ofs}, but these tools write every skill to the one .claude/skills/ all workers share, so they cannot; rename one of the two",
                 skill.name,
                 place_name(other),
                 place_name(scope)

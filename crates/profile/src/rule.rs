@@ -53,13 +53,14 @@ macro_rules! rules {
 rules! {
     /// `missing-factory-yaml`: the directory has no `factory.yaml`.
     MissingFactoryYaml => "missing-factory-yaml", Error;
-    /// `invalid-yaml`: `factory.yaml` or a frontmatter block is not valid YAML (duplicate keys included).
+    /// `invalid-yaml`: a YAML file of the tree or a frontmatter block is not valid YAML
+    /// (duplicate keys included).
     InvalidYaml => "invalid-yaml", Error;
     /// `unsupported-yaml`: valid YAML a factory does not need: anchors, aliases, tags,
     /// several documents, non-string keys, `.inf`/`.nan`.
     UnsupportedYaml => "unsupported-yaml", Error;
-    /// `invalid-frontmatter`: a `worker.md`, `automation.md` or `SKILL.md` without its `---`
-    /// fences, or not UTF-8.
+    /// `invalid-frontmatter`: a `worker.md`, `automation.md`, `scorer.md` or `SKILL.md` without
+    /// its `---` fences, or not UTF-8.
     InvalidFrontmatter => "invalid-frontmatter", Error;
     /// `unsupported-schema-version`: `schemaVersion` is missing or not `0.2.0`.
     UnsupportedSchemaVersion => "unsupported-schema-version", Error;
@@ -69,10 +70,13 @@ rules! {
     FactorySchema => "factory-schema", Error;
     /// `worker-schema`: a worker's frontmatter fails the profile's worker schema.
     WorkerSchema => "worker-schema", Error;
-    /// `unsupported-feature`: valid OFS this runtime cannot honour, rejected rather than ignored.
+    /// `unsupported-feature`: valid OFS this runtime cannot honour, rejected rather than ignored:
+    /// a nested or imported scope, `extends`, a hook format or harness other than `claude-code`,
+    /// `reasoningLevel`, a hook directory outside the factory's tree.
     UnsupportedFeature => "unsupported-feature", Error;
-    /// `missing-worker`: a stage, the blueprint, an automation, a benchmark suite or
-    /// `x-learning.proposer` names a worker without `workers/<name>/worker.md`.
+    /// `missing-worker`: a stage, the blueprint, an automation, a benchmark suite or one of its
+    /// configurations, a scorer, a `spawnableBy` list or `x-learning.proposer` names a worker
+    /// without `workers/<name>/worker.md`.
     MissingWorker => "missing-worker", Error;
     /// `missing-prompt-file`: a stage's prompt file does not exist or cannot be read.
     MissingPromptFile => "missing-prompt-file", Error;
@@ -113,7 +117,7 @@ rules! {
     LessCheckingWithoutXWhen => "less-checking-without-x-when", Error;
     /// `missing-runner`: a runner is named without `runners/<name>.yaml`.
     MissingRunner => "missing-runner", Error;
-    /// `missing-benchmark-suite`: `x-learning.accept.suite` names no suite's `name`.
+    /// `missing-benchmark-suite`: `x-learning.accept.suite` names no `benchmarks/<slug>/suite.yaml`.
     MissingBenchmarkSuite => "missing-benchmark-suite", Error;
     /// `missing-benchmark-task`: a suite lists a task without `tasks/<task>.yaml` next to it.
     MissingBenchmarkTask => "missing-benchmark-task", Error;
@@ -131,13 +135,51 @@ rules! {
     MissingHiddenTests => "missing-hidden-tests", Error;
     /// `skill-schema`: a `SKILL.md` frontmatter fails the profile's skill schema.
     SkillSchema => "skill-schema", Error;
-    /// `unknown-stage`: an automation or benchmark suite targets a stage the blueprint lacks.
+    /// `unknown-stage`: an automation, a benchmark suite or a scorer names a stage the blueprint
+    /// lacks.
     UnknownStage => "unknown-stage", Error;
     /// `tag-defined-twice`: two `x-tags` entries have the same `id`; ORF has one definition per id.
     TagDefinedTwice => "tag-defined-twice", Error;
     /// `tag-bands`: an `x-tags` entry's bands are not as ORF defines them: each `min` below its
     /// `max`, sorted, not overlapping.
     TagBands => "tag-bands", Error;
+    /// `automation-schema`: an `automation.md` frontmatter fails OFS's automation schema (§5.4).
+    AutomationSchema => "automation-schema", Error;
+    /// `runner-schema`: a `runners/<name>.yaml` fails OFS's runner schema (§5.5).
+    RunnerSchema => "runner-schema", Error;
+    /// `webhook-schema`: a `webhooks/<name>.yaml` fails OFS's webhook schema (§5.6).
+    WebhookSchema => "webhook-schema", Error;
+    /// `scorer-schema`: a `scorer.md` frontmatter fails OFS's scorer schema (§5.7).
+    ScorerSchema => "scorer-schema", Error;
+    /// `unnamed-schedules`: more than one inline schedule of an automation omits `name` (OFS §5.4).
+    UnnamedSchedules => "unnamed-schedules", Error;
+    /// `webhook-delivery-header`: `deliveryIdHeader` is not an HTTP header name, or names a
+    /// header that carries credentials (OFS §5.6).
+    WebhookDeliveryHeader => "webhook-delivery-header", Error;
+    /// `empty-scorer-rubric`: a `scorer.md` has no text after its frontmatter (OFS §5.7).
+    EmptyScorerRubric => "empty-scorer-rubric", Error;
+    /// `scorer-named-twice`: two scorers have the same `name` (OFS §5.7).
+    ScorerNamedTwice => "scorer-named-twice", Error;
+    /// `scorer-labels`: a scorer's label values repeat, or no label passes or none fails at
+    /// `passingScore` (OFS §5.7).
+    ScorerLabels => "scorer-labels", Error;
+    /// `unknown-repository`: a `requiredRepos` entry or a hook source's `repository` matches no
+    /// entry of `repositories`, or more than one without `codeForge` (OFS §4, §5.1).
+    UnknownRepository => "unknown-repository", Error;
+    /// `missing-code-forge`: `codeForges` lists more than one forge and a repository declares
+    /// none (OFS §5.1).
+    MissingCodeForge => "missing-code-forge", Error;
+    /// `spawnable-by-with-blueprint`: a worker declares `spawnableBy` in a factory with a
+    /// blueprint (OFS §5.2).
+    SpawnableByWithBlueprint => "spawnable-by-with-blueprint", Error;
+    /// `suite-named-twice`: two suites have the same `name` (OFS §5.8).
+    SuiteNamedTwice => "suite-named-twice", Error;
+    /// `configuration-named-twice`: two `configurations` of one suite have the same `name`
+    /// (OFS §5.8).
+    ConfigurationNamedTwice => "configuration-named-twice", Error;
+    /// `hidden-tests-outside-workspace`: a task's `x-hidden-tests.to` is absolute or has a `..`
+    /// segment.
+    HiddenTestsOutsideWorkspace => "hidden-tests-outside-workspace", Error;
 }
 
 /// One finding: which rule, where, and a one-sentence explanation.

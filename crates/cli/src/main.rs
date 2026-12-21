@@ -156,6 +156,10 @@ fn validate(dir: &Path) -> ExitCode {
                 factory.blueprint.stages.len(),
                 factory.workers.len()
             );
+            // On stderr, so stdout stays the one summary line scripts read.
+            if let Some(summary) = factory.not_run.summary() {
+                eprintln!("note: not run by these tools: {summary}");
+            }
             ExitCode::SUCCESS
         }
         None => ExitCode::from(1),

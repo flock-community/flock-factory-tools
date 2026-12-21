@@ -55,8 +55,25 @@ fn the_example_tree_exits_0_with_a_summary() {
     let out = validate(&[&example()]);
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
-        (0, "flock-factory 2.0.0: 11 stages, 9 workers\n", "")
+        (
+            0,
+            "flock-factory 2.0.0: 11 stages, 9 workers\n",
+            "note: not run by these tools: 4 automations, 1 runner\n"
+        )
     );
+}
+
+#[test]
+fn a_tree_without_automations_or_runners_has_no_note() {
+    let dir = scratch("nothing-not-run");
+    copy_tree(&example(), &dir);
+    fs::remove_dir_all(dir.join("automations")).unwrap();
+    fs::remove_dir_all(dir.join("runners")).unwrap();
+    let file = dir.join("factory.yaml");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replacen("  runner: linux-docker\n", "", 1)).unwrap();
+    let out = validate(&[&dir]);
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
 }
 
 #[test]
@@ -173,7 +190,14 @@ fn the_real_flock_factory_tree_exits_0() {
         return;
     }
     let out = validate(&[&tree]);
-    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stderr
+            .lines()
+            .all(|l| l.starts_with("note: not run by these tools: ")),
+        "only the note: {}",
+        out.stderr
+    );
     assert!(out.stdout.starts_with("flock-factory "), "{}", out.stdout);
 }
 

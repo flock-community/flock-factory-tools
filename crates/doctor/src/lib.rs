@@ -160,6 +160,9 @@ pub fn doctor(
     emit(synced(factory, repo));
     emit(claude_code_version());
     emit(factory_on_path());
+    emit(secrets_set(factory, |name| {
+        std::env::var_os(name).is_some_and(|v| !v.is_empty())
+    }));
     let checks = run_checks(factory);
     if checks.is_empty() {
         emit(Item::note("run checks", "the factory has none"));
@@ -182,7 +185,56 @@ pub fn doctor(
     emit(docs(repo));
     emit(lock_files(repo));
     emit(secrets(repo));
+    emit(Item::note(
+        "isolation",
+        "these tools start no container or virtual machine; workers run as this user on this machine",
+    ));
     all_ok
+}
+
+/// The names in the factory's `secrets` and in the effective `secrets` of each worker a run
+/// starts, sorted. A worker only an automation names is never started by these tools.
+fn secret_names(factory: &Factory) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let blueprint = &factory.blueprint;
+    let started = std::iter::once(&blueprint.worker)
+        .chain(blueprint.stages.iter().map(|stage| &stage.worker))
+        .filter_map(|name| factory.workers.get(name));
+    let lists = std::iter::once(&factory.secrets).chain(started.map(|w| &w.secrets));
+    for list in lists.flatten() {
+        names.extend(
+            list.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string),
+        );
+    }
+    names.into_iter().collect()
+}
+
+/// Nothing injects a secret: a worker gets the driver's environment, so every name must be set
+/// there. Only names are printed, never a value.
+fn secrets_set(factory: &Factory, is_set: impl Fn(&str) -> bool) -> Item {
+    const NAME: &str = "secrets";
+    let names = secret_names(factory);
+    if names.is_empty() {
+        return Item::note(NAME, "the factory names none");
+    }
+    let missing: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|n| !is_set(n))
+        .collect();
+    if missing.is_empty() {
+        Item::note(NAME, format!("{} set: {}", names.len(), names.join(", ")))
+    } else {
+        Item::fail(
+            NAME,
+            format!("not set here: {}", missing.join(", ")),
+            "set each in the environment where `factory run drive` runs; the tools pass a worker the driver's environment and inject nothing",
+        )
+    }
 }
 
 /// The factory `repo` was synced with on this machine: the path `.factory/sync.lock` records,

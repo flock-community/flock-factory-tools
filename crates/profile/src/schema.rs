@@ -14,7 +14,7 @@ const OFS_BASE: &str = "https://raw.githubusercontent.com/warpdotdev/open-factor
 const PROFILE_BASE: &str =
     "https://raw.githubusercontent.com/flock-community/open-factory-profile/main/schema/";
 
-const OFS: [(&str, &str); 5] = [
+const OFS: [(&str, &str); 9] = [
     (
         "factory.schema.json",
         include_str!("../spec/open-factory-spec/schemas/factory.schema.json"),
@@ -34,6 +34,22 @@ const OFS: [(&str, &str); 5] = [
     (
         "benchmark-suite.schema.json",
         include_str!("../spec/open-factory-spec/schemas/benchmark-suite.schema.json"),
+    ),
+    (
+        "automation.schema.json",
+        include_str!("../spec/open-factory-spec/schemas/automation.schema.json"),
+    ),
+    (
+        "runner.schema.json",
+        include_str!("../spec/open-factory-spec/schemas/runner.schema.json"),
+    ),
+    (
+        "webhook.schema.json",
+        include_str!("../spec/open-factory-spec/schemas/webhook.schema.json"),
+    ),
+    (
+        "scorer.schema.json",
+        include_str!("../spec/open-factory-spec/schemas/scorer.schema.json"),
     ),
 ];
 
@@ -116,6 +132,10 @@ struct Validators {
     worker: Validator,
     task: Validator,
     suite: Validator,
+    automation: Validator,
+    runner: Validator,
+    webhook: Validator,
+    scorer: Validator,
     skill: Validator,
     lesson: Validator,
     standing: Validator,
@@ -127,14 +147,21 @@ fn validators() -> &'static Validators {
         factory: compile(&json(PROFILE_FACTORY)).expect("factory schema compiles"),
         worker: compile(&json(PROFILE_WORKER)).expect("worker schema compiles"),
         task: compile(&json(PROFILE_TASK)).expect("benchmark task schema compiles"),
-        suite: compile(&serde_json::json!({
-            "$ref": format!("{OFS_BASE}benchmark-suite.schema.json")
-        }))
-        .expect("benchmark suite schema compiles"),
+        suite: ofs("benchmark-suite"),
+        automation: ofs("automation"),
+        runner: ofs("runner"),
+        webhook: ofs("webhook"),
+        scorer: ofs("scorer"),
         skill: compile(&json(PROFILE_SKILL)).expect("skill schema compiles"),
         lesson: compile(&addon_def("lesson")).expect("lesson header schema compiles"),
         standing: compile(&addon_def("standing")).expect("guide header schema compiles"),
     })
+}
+
+/// An OFS schema used as it is: the profile adds no keys to these files.
+fn ofs(name: &str) -> Validator {
+    compile(&serde_json::json!({ "$ref": format!("{OFS_BASE}{name}.schema.json") }))
+        .unwrap_or_else(|e| panic!("OFS {name} schema compiles: {e}"))
 }
 
 /// The add-on schema's `oneOf` can't tell a lesson from a guide; the file name can, so each
@@ -161,6 +188,26 @@ pub(crate) fn validate_task(task: &Value) -> Vec<SchemaError> {
 /// Validate a `suite.yaml` against OFS's suite schema; the profile adds no suite keys.
 pub(crate) fn validate_suite(suite: &Value) -> Vec<SchemaError> {
     run(&validators().suite, suite)
+}
+
+/// Validate an `automation.md` frontmatter against OFS's automation schema.
+pub(crate) fn validate_automation(frontmatter: &Value) -> Vec<SchemaError> {
+    run(&validators().automation, frontmatter)
+}
+
+/// Validate a `runners/<name>.yaml` against OFS's runner schema.
+pub(crate) fn validate_runner(runner: &Value) -> Vec<SchemaError> {
+    run(&validators().runner, runner)
+}
+
+/// Validate a `webhooks/<name>.yaml` against OFS's webhook schema.
+pub(crate) fn validate_webhook(webhook: &Value) -> Vec<SchemaError> {
+    run(&validators().webhook, webhook)
+}
+
+/// Validate a `scorer.md` frontmatter against OFS's scorer schema.
+pub(crate) fn validate_scorer(frontmatter: &Value) -> Vec<SchemaError> {
+    run(&validators().scorer, frontmatter)
 }
 
 /// Validate a `SKILL.md` frontmatter against the profile's skill schema.
@@ -230,9 +277,9 @@ mod tests {
 
     #[test]
     fn a_ref_to_an_unbundled_ofs_schema_is_a_build_error() {
-        let err = compile(&json!({ "$ref": format!("{OFS_BASE}automation.schema.json") }))
-            .expect_err("automation schema is not bundled");
-        assert!(err.contains("automation.schema.json"), "{err}");
+        let err = compile(&json!({ "$ref": format!("{OFS_BASE}blueprint.schema.json") }))
+            .expect_err("OFS has no blueprint schema to bundle");
+        assert!(err.contains("blueprint.schema.json"), "{err}");
     }
 
     #[test]

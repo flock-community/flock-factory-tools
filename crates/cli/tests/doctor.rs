@@ -12,10 +12,11 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 
 const CHECK: &str = "./check.sh";
-const ITEMS: [&str; 13] = [
+const ITEMS: [&str; 14] = [
     "synced",
     "claude code",
     "factory on PATH",
+    "secrets",
     "check program `./check.sh`",
     "check passes `./check.sh`",
     "check program `test -f README.md`",
@@ -27,7 +28,7 @@ const ITEMS: [&str; 13] = [
     "branch protection",
     "project docs",
 ];
-const MORE_ITEMS: [&str; 2] = ["lock files", "no secrets"];
+const MORE_ITEMS: [&str; 3] = ["lock files", "no secrets", "isolation"];
 
 /// What gitleaks 8.21.2 printed for `git --no-banner --no-color --redact --verbose`: on stderr
 /// for a clean repository, and on stdout and stderr for one commit with two secrets.
@@ -256,6 +257,8 @@ esac
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("PATH", std::env::join_paths(dirs).unwrap())
             .env_remove("CLAUDECODE")
+            .env_remove("DOCTOR_TEST_TOKEN")
+            .env_remove("DOCTOR_QA_TOKEN")
             .stdin(Stdio::null());
         command
     }
@@ -371,6 +374,16 @@ fn an_empty_repository_fails_with_every_item_named() {
     }
     assert_eq!(status(&stdout, "claude code"), "ok", "{stdout}");
     assert_eq!(status(&stdout, "lock files"), "ok", "{stdout}");
+    assert_eq!(
+        line(&stdout, "secrets"),
+        Some("ok   secrets: the factory names none")
+    );
+    assert_eq!(
+        line(&stdout, "isolation"),
+        Some(
+            "ok   isolation: these tools start no container or virtual machine; workers run as this user on this machine"
+        )
+    );
     assert_eq!(status(&stdout, "check passes `./check.sh`"), "skip");
     assert_eq!(status(&stdout, "check program `test -f README.md`"), "ok");
     // Every failure says what to do.
@@ -1261,6 +1274,71 @@ fn addon_factory(env: &Env) -> PathBuf {
     )
     .unwrap();
     dir
+}
+
+/// The doctor factory naming `DOCTOR_TEST_TOKEN` for every worker, `DOCTOR_QA_TOKEN` for qa and
+/// `DOCTOR_WATCHER_TOKEN` for a worker no stage names.
+fn secrets_factory(env: &Env) -> PathBuf {
+    let dir = env.root.join("secrets-factory");
+    copy_dir(&fixture(), &dir);
+    for (file, from, to) in [
+        (
+            "factory.yaml",
+            "x-version: \"1.0.0\"\n",
+            "x-version: \"1.0.0\"\nsecrets: [DOCTOR_TEST_TOKEN]\n",
+        ),
+        (
+            "workers/qa/worker.md",
+            "x-version: \"1.0.0\"\n",
+            "x-version: \"1.0.0\"\nsecrets: [DOCTOR_QA_TOKEN]\n",
+        ),
+    ] {
+        let path = dir.join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replacen(from, to, 1)).unwrap();
+    }
+    // No stage names this worker: a run never starts it, so its secret is not asked for.
+    let watcher = dir.join("workers/watcher");
+    fs::create_dir_all(&watcher).unwrap();
+    fs::write(
+        watcher.join("worker.md"),
+        "---\ndescription: Watches production; only an automation would start it.\nx-version: \"1.0.0\"\nsecrets: [DOCTOR_WATCHER_TOKEN]\n---\nYou are the watcher.\n",
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn every_secret_the_factory_names_is_set_where_doctor_runs() {
+    let env = Env::empty("secrets");
+    env.write("README.md", "A price service.\n");
+    env.commit("first");
+    let factory = secrets_factory(&env);
+    env.ok(&["sync", factory.to_str().unwrap()]);
+    env.ok(&["init"]);
+    env.follow_hints();
+    env.commit("ready for the factory");
+
+    let text = env.only_failure("secrets");
+    assert_eq!(
+        text,
+        "FAIL secrets: not set here: DOCTOR_QA_TOKEN, DOCTOR_TEST_TOKEN\n     fix: set each in the environment where `factory run drive` runs; the tools pass a worker the driver's environment and inject nothing"
+    );
+
+    let output = env
+        .command(env!("CARGO_BIN_EXE_factory"))
+        .args(["doctor", "--offline"])
+        .env("DOCTOR_TEST_TOKEN", "value-one")
+        .env("DOCTOR_QA_TOKEN", "value-two")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert_eq!(
+        line(&stdout, "secrets"),
+        Some("ok   secrets: 2 set: DOCTOR_QA_TOKEN, DOCTOR_TEST_TOKEN")
+    );
+    assert!(!stdout.contains("value-"), "never a value: {stdout}");
 }
 
 fn accepted(text: &str) -> String {

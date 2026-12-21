@@ -384,7 +384,7 @@ const LEVELS: &[Level] = &[
     level(
         QA,
         VERSION,
-        "x-version: \"1.0.0\"\nharness: { reasoningLevel: high, $K: 1 }\n",
+        "x-version: \"1.0.0\"\nharness: { model: claude-haiku-5, $K: 1 }\n",
         "/harness",
         5,
     ),
@@ -961,7 +961,7 @@ fn harness_fields_merge_over_worker_defaults() {
         &dir,
         "workers/qa/worker.md",
         "x-version: \"1.0.0\"\n",
-        "x-version: \"1.0.0\"\nharness: { type: null, reasoningLevel: high }\n",
+        "x-version: \"1.0.0\"\nharness: { type: null, reasoningLevel: null }\n",
     );
     edit(
         &dir,
@@ -977,7 +977,7 @@ fn harness_fields_merge_over_worker_defaults() {
             qa.model.as_deref(),
             qa.reasoning_level.as_deref()
         ),
-        (Some("claude-code"), Some("claude-opus-5-5"), Some("high"))
+        (Some("claude-code"), Some("claude-opus-5-5"), None)
     );
     let verifier = &factory.workers["verifier"].harness;
     assert_eq!(
@@ -1073,6 +1073,51 @@ fn a_worker_extending_a_shared_worker_is_unsupported() {
         "x-version: \"1.0.0\"\nextends: warp/core/qa@^1\n",
         "/extends",
     );
+}
+
+#[test]
+fn a_harness_other_than_claude_code_is_unsupported() {
+    unsupported(
+        "harness-defaults",
+        "factory.yaml",
+        "harness: { type: claude-code, model: claude-opus-5-5 }",
+        "harness: { type: codex, model: gpt-6 }",
+        "/workerDefaults/harness/type",
+    );
+    unsupported(
+        "harness-worker",
+        "workers/qa/worker.md",
+        "x-version: \"1.0.0\"\n",
+        "x-version: \"1.0.0\"\nharness: { type: gemini }\n",
+        "/harness/type",
+    );
+}
+
+#[test]
+fn a_reasoning_level_is_unsupported() {
+    unsupported(
+        "reasoning-defaults",
+        "factory.yaml",
+        "harness: { type: claude-code, model: claude-opus-5-5 }",
+        "harness: { type: claude-code, model: claude-opus-5-5, reasoningLevel: high }",
+        "/workerDefaults/harness/reasoningLevel",
+    );
+    unsupported(
+        "reasoning-worker",
+        "workers/qa/worker.md",
+        "x-version: \"1.0.0\"\n",
+        "x-version: \"1.0.0\"\nharness: { reasoningLevel: low }\n",
+        "/harness/reasoningLevel",
+    );
+    // An empty level clears an inherited one (OFS §4): nothing is set, so nothing is dropped.
+    let dir = fixture("reasoning-cleared");
+    edit(
+        &dir,
+        "workers/qa/worker.md",
+        "x-version: \"1.0.0\"\n",
+        "x-version: \"1.0.0\"\nharness: { reasoningLevel: \"\" }\n",
+    );
+    clean(&dir);
 }
 
 // --- edges and joins ---

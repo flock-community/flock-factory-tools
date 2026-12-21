@@ -35,6 +35,20 @@ const TAGS: &str = "x-tags:
       - { min: 0.3, max: 1.0, meaning: Read }
 ";
 
+/// A scorer of the reviewer: its name at line 2, its labels at 5, the rubric at 9.
+const SCORER: &str = "---
+name: review-quality
+workers: [reviewer]
+passingScore: 0.5
+labels:
+  - { value: good, score: 1.0 }
+  - { value: poor, score: 0.0 }
+---
+Did the review find the problems a person found later?
+";
+
+const SECOND_SCHEDULE: &str = "    schedule: { cron: \"0 7 * * 1-5\" }\n";
+
 fn case(rule: Rule) -> Case {
     let dir = fixture(rule.code());
     let (file, line) = match rule {
@@ -346,6 +360,132 @@ fn case(rule: Rule) -> Case {
             );
             ("factory.yaml", Some(12))
         }
+        Rule::AutomationSchema => {
+            edit(
+                &dir,
+                "automations/ops-watch/automation.md",
+                "displayName: Production watch\n",
+                "displayName: Production watch\npriority: high\n",
+            );
+            ("automations/ops-watch/automation.md", Some(3))
+        }
+        Rule::RunnerSchema => {
+            edit(&dir, "runners/linux-docker.yaml", "os: linux", "os: macos");
+            ("runners/linux-docker.yaml", Some(3))
+        }
+        Rule::WebhookSchema => {
+            write(
+                &dir,
+                "webhooks/jira.yaml",
+                "secretName: JIRA_WEBHOOK_SECRET\nsignatureScheme: github\n",
+            );
+            ("webhooks/jira.yaml", Some(1))
+        }
+        Rule::ScorerSchema => {
+            write(
+                &dir,
+                "scorers/review-quality/scorer.md",
+                &SCORER.replace("workers:", "colour: red\nworkers:"),
+            );
+            ("scorers/review-quality/scorer.md", Some(3))
+        }
+        Rule::UnnamedSchedules => {
+            edit(
+                &dir,
+                "automations/ops-watch/automation.md",
+                SECOND_SCHEDULE,
+                &format!(
+                    "{SECOND_SCHEDULE}  - provider: schedule\n    event: cron_fired\n    schedule: {{ cron: \"0 12 * * 1-5\" }}\n"
+                ),
+            );
+            ("automations/ops-watch/automation.md", Some(10))
+        }
+        Rule::WebhookDeliveryHeader => {
+            write(
+                &dir,
+                "webhooks/jira.yaml",
+                "secretName: JIRA_WEBHOOK_SECRET\ndeliveryIdHeader: Authorization\n",
+            );
+            ("webhooks/jira.yaml", Some(2))
+        }
+        Rule::EmptyScorerRubric => {
+            write(
+                &dir,
+                "scorers/review-quality/scorer.md",
+                SCORER
+                    .split_inclusive('\n')
+                    .take(8)
+                    .collect::<String>()
+                    .as_str(),
+            );
+            ("scorers/review-quality/scorer.md", None)
+        }
+        Rule::ScorerNamedTwice => {
+            write(&dir, "scorers/a/scorer.md", SCORER);
+            write(&dir, "scorers/b/scorer.md", SCORER);
+            ("scorers/b/scorer.md", Some(2))
+        }
+        Rule::ScorerLabels => {
+            write(
+                &dir,
+                "scorers/review-quality/scorer.md",
+                &SCORER.replace("score: 0.0", "score: 0.7"),
+            );
+            ("scorers/review-quality/scorer.md", Some(5))
+        }
+        Rule::UnknownRepository => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "    repository: { owner: flock-community, name: flock-factory }\n",
+                "    repository: { owner: flock-community, name: flock-hooks }\n",
+            );
+            ("factory.yaml", Some(21))
+        }
+        Rule::MissingCodeForge => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "  - { owner: flock, name: price-service }\n\nsecrets:",
+                "  - { owner: flock, name: price-service, codeForge: github }\ncodeForges: [github, gitlab]\nsecrets:",
+            );
+            ("factory.yaml", Some(9))
+        }
+        Rule::SpawnableByWithBlueprint => {
+            edit(
+                &dir,
+                "workers/qa/worker.md",
+                "x-version: \"1.0.0\"\n",
+                "x-version: \"1.0.0\"\nspawnableBy: [foreman]\n",
+            );
+            ("workers/qa/worker.md", Some(5))
+        }
+        Rule::SuiteNamedTwice => {
+            write(
+                &dir,
+                "benchmarks/smoke/suite.yaml",
+                "name: core\nstage: prepare\ntasks: []\n",
+            );
+            ("benchmarks/smoke/suite.yaml", Some(1))
+        }
+        Rule::ConfigurationNamedTwice => {
+            edit(
+                &dir,
+                "benchmarks/core/suite.yaml",
+                "tasks: [unknown-store]\n",
+                "tasks: [unknown-store]\nconfigurations:\n  - name: opus\n  - name: opus\n",
+            );
+            ("benchmarks/core/suite.yaml", Some(7))
+        }
+        Rule::HiddenTestsOutsideWorkspace => {
+            edit(
+                &dir,
+                "benchmarks/core/tasks/unknown-store.yaml",
+                "to: src/acceptanceTest/kotlin/hidden",
+                "to: ../hidden",
+            );
+            ("benchmarks/core/tasks/unknown-store.yaml", Some(12))
+        }
     };
     let loaded = profile::load(&dir);
     assert!(
@@ -434,4 +574,19 @@ rule_tests! {
     unknown_stage => UnknownStage,
     tag_defined_twice => TagDefinedTwice,
     tag_bands => TagBands,
+    automation_schema => AutomationSchema,
+    runner_schema => RunnerSchema,
+    webhook_schema => WebhookSchema,
+    scorer_schema => ScorerSchema,
+    unnamed_schedules => UnnamedSchedules,
+    webhook_delivery_header => WebhookDeliveryHeader,
+    empty_scorer_rubric => EmptyScorerRubric,
+    scorer_named_twice => ScorerNamedTwice,
+    scorer_labels => ScorerLabels,
+    unknown_repository => UnknownRepository,
+    missing_code_forge => MissingCodeForge,
+    spawnable_by_with_blueprint => SpawnableByWithBlueprint,
+    suite_named_twice => SuiteNamedTwice,
+    configuration_named_twice => ConfigurationNamedTwice,
+    hidden_tests_outside_workspace => HiddenTestsOutsideWorkspace,
 }
