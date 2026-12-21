@@ -74,10 +74,12 @@ enum Command {
         /// Skip what needs the network: branch protection.
         #[arg(long)]
         offline: bool,
-        /// Don't run the factory's `run` checks; still check that their programs exist.
+        /// Don't run the factory's `run` checks or its stacks' gate; still check that the checks'
+        /// programs exist.
         #[arg(long)]
         no_run: bool,
-        /// The `run` checks run confined as `run start` with these options would confine them.
+        /// The `run` checks and the gate run confined as `run start` with these options would
+        /// confine them.
         #[command(flatten)]
         isolation: run::IsolationArgs,
     },

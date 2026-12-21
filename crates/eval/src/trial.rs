@@ -246,6 +246,7 @@ pub(crate) fn check(
                 command: command.clone(),
                 timeout: *timeout,
                 worktree: clone.to_path_buf(),
+                env: Vec::new(),
             })
             .map_err(|e| format!("check `{command}` could not run: {e}"))?;
         outcomes.push(CheckOutcome {

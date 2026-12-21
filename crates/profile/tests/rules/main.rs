@@ -486,6 +486,19 @@ fn case(rule: Rule) -> Case {
             );
             ("benchmarks/core/tasks/unknown-store.yaml", Some(12))
         }
+        Rule::RequirementNamedTwice => {
+            with_tags(
+                &dir,
+                "x-stacks:
+  shell:
+    when: \"*.sh\"
+    gate:
+      - { kind: lint, name: shellcheck, run: \"true\" }
+      - { kind: static-analysis, name: shellcheck, run: \"true\" }
+",
+            );
+            ("factory.yaml", Some(12))
+        }
     };
     let loaded = profile::load(&dir);
     assert!(
@@ -589,4 +602,5 @@ rule_tests! {
     suite_named_twice => SuiteNamedTwice,
     configuration_named_twice => ConfigurationNamedTwice,
     hidden_tests_outside_workspace => HiddenTestsOutsideWorkspace,
+    requirement_named_twice => RequirementNamedTwice,
 }

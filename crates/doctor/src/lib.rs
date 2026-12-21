@@ -2,6 +2,7 @@
 //! first run. Nothing here knows a language or a build tool by name beyond the generic lists of
 //! manifests: what to look for comes from the factory.
 
+mod gate;
 mod github;
 mod gitleaks;
 mod init;
@@ -175,6 +176,7 @@ pub fn doctor(
         emit(program);
         emit(passes);
     }
+    gate::gate(factory, repo, options, &mut emit);
     emit(write_folders(factory, repo));
     emit(addons(factory, repo));
     let protected = protected_paths(factory);
@@ -480,6 +482,7 @@ fn run_check(repo: &Path, command: &str, timeout: u64, options: &Options) -> (It
         command: command.to_string(),
         timeout: Some(timeout),
         worktree: repo.to_path_buf(),
+        env: Vec::new(),
     };
     let commands = ConfinedCommands(Confinement {
         isolation: options.isolation.clone(),

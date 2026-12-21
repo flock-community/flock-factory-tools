@@ -491,6 +491,70 @@
         }
       }
     },
+    "x-stacks": {
+      "appliesTo": [
+        "factory.yaml"
+      ],
+      "description": "The gate each stack owes: what the check of a product on the stack must contain. A runtime's check of a product repository runs it.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z0-9][a-z0-9-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "when",
+          "gate"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "when": {
+            "type": "string",
+            "pattern": "^(?![/~])(?!.*(^|/)\\.\\.(/|$))(?!.*//)(?!.*/$).+$",
+            "description": "Path pattern, relative to the repository root, as a write rule reads it. The stack applies to a repository with a tracked file it matches"
+          },
+          "gate": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "kind",
+                "name",
+                "run"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "lint",
+                    "static-analysis",
+                    "architecture-test",
+                    "coverage"
+                  ]
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Unique within the gate"
+                },
+                "run": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Shell command; the requirement holds when it exits 0"
+                },
+                "timeout": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Seconds"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "x-hidden-tests": {
       "appliesTo": [
         "benchmarks/<suite>/tasks/<task>.yaml"

@@ -390,6 +390,7 @@ fn check(worktree: &Path, command: &str, timeout: Option<u64>) -> runtime::Comma
             command: command.to_string(),
             timeout,
             worktree: worktree.to_path_buf(),
+            env: Vec::new(),
         })
         .unwrap()
 }
@@ -408,6 +409,21 @@ fn a_check_runs_in_the_worktree_with_its_output() {
     let failed = check(&dir.0, "echo nope; exit 3", None);
     assert!(!failed.passed);
     assert_eq!(failed.output, "nope\n");
+}
+
+#[test]
+fn a_check_gets_the_variables_its_request_sets() {
+    let dir = Repo::new("check-env");
+    let result = ShellCommands
+        .run(&CommandRequest {
+            command: "printf '%s' \"$FACTORY_DIR\"".to_string(),
+            timeout: None,
+            worktree: dir.0.clone(),
+            env: vec![("FACTORY_DIR".into(), "/the/factory".into())],
+        })
+        .unwrap();
+    assert!(result.passed);
+    assert_eq!(result.output, "/the/factory");
 }
 
 #[test]

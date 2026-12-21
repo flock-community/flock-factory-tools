@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 
 const CHECK: &str = "./check.sh";
-const ITEMS: [&str; 14] = [
+const ITEMS: [&str; 15] = [
     "synced",
     "claude code",
     "factory on PATH",
@@ -21,6 +21,7 @@ const ITEMS: [&str; 14] = [
     "check passes `./check.sh`",
     "check program `test -f README.md`",
     "check passes `test -f README.md`",
+    "gate",
     "write folders",
     "add-ons",
     "protected paths denied",
@@ -1540,4 +1541,329 @@ fn init_sync_and_the_hints_make_doctor_pass_with_add_ons() {
         line(&stdout, "add-ons"),
         Some("ok   add-ons: `factory/`, 0 accepted")
     );
+}
+
+// ---- the gate a stack owes (profile §12, DESIGN §11.1)
+
+/// The doctor's factory with `stacks` (an `x-stacks` block) after `x-version`, beside the
+/// repository, as `gate-factory`.
+fn stack_factory(env: &Env, stacks: &str) -> PathBuf {
+    let dir = env.root.join("gate-factory");
+    let _ = fs::remove_dir_all(&dir);
+    copy_dir(&fixture(), &dir);
+    let yaml = dir.join("factory.yaml");
+    let text = fs::read_to_string(&yaml).unwrap();
+    fs::write(
+        &yaml,
+        text.replacen(
+            "x-version: \"1.0.0\"\n",
+            &format!("x-version: \"1.0.0\"\n{stacks}"),
+            1,
+        ),
+    )
+    .unwrap();
+    dir
+}
+
+/// One stack, `shell`, that applies to every repository here (`check.sh` is tracked), with
+/// `gate` as its YAML list.
+fn shell(gate: &str) -> String {
+    format!("x-stacks:\n  shell:\n    when: \"*.sh\"\n    gate:\n{gate}")
+}
+
+impl Env {
+    /// A repository that passes `doctor --offline`, synced with a factory declaring `stacks`.
+    fn gated(name: &str, stacks: &str) -> Env {
+        let env = Env::empty(name);
+        env.write("README.md", "A price service.\n");
+        env.commit("first");
+        let factory = stack_factory(&env, stacks);
+        env.ok(&["sync", factory.to_str().unwrap()]);
+        env.ok(&["init"]);
+        env.follow_hints();
+        env.commit("ready for the factory");
+        env
+    }
+
+    /// The gate's lines: the item `gate` and every `gate <stack> …`, with their indented lines.
+    fn gate_lines(stdout: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut inside = false;
+        for line in stdout.lines() {
+            if ["ok   gate", "FAIL gate", "skip gate"]
+                .iter()
+                .any(|p| line.starts_with(p))
+            {
+                inside = true;
+                found.push(line.to_string());
+            } else if inside && line.starts_with("     ") {
+                found.push(line.to_string());
+            } else {
+                inside = false;
+            }
+        }
+        found
+    }
+
+    /// What git knows of the repository's files, ignored ones included, and its worktrees.
+    fn untouched(&self) -> (String, String) {
+        (
+            self.git(&[
+                "status",
+                "--porcelain",
+                "--ignored",
+                "--untracked-files=all",
+            ]),
+            self.git(&["worktree", "list", "--porcelain"]),
+        )
+    }
+}
+
+#[test]
+fn the_gate_passes_with_none_when_the_factory_declares_no_stack() {
+    let env = Env::passing("gate-none");
+    let (code, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(
+        Env::gate_lines(&stdout),
+        ["ok   gate: the factory declares none"]
+    );
+}
+
+#[test]
+fn a_repository_no_stack_applies_to_fails_as_unverified() {
+    let env = Env::gated(
+        "gate-unmatched",
+        "x-stacks:
+  kotlin-gradle:
+    when: gradlew
+    gate: [{ kind: lint, name: detekt, run: \"touch ran\" }]
+  node:
+    when: \"web/**/package.json\"
+    gate: [{ kind: coverage, name: a threshold, run: \"touch ran\" }]
+",
+    );
+    for args in [&["--offline"][..], &["--offline", "--no-run"]] {
+        let (code, stdout) = env.doctor(args);
+        assert_eq!(code, 1, "{stdout}");
+        assert_eq!(
+            Env::gate_lines(&stdout),
+            [
+                "FAIL gate: no stack of the factory applies to this repository, so its check is unverified: `kotlin-gradle` (when `gradlew`), `node` (when `web/**/package.json`)",
+                "     fix: add a stack to the factory's x-stacks whose `when` matches a tracked file of this repository, or correct the `when` of the stack it is on",
+            ],
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn each_requirement_holds_or_fails_with_its_output_and_the_missing_kinds_are_named() {
+    let env = Env::gated(
+        "gate-hold-fail",
+        &shell(
+            "      - { kind: lint, name: shellcheck is clean, run: \"echo all clean\" }
+      - { kind: static-analysis, name: warnings fail, run: \"echo line one; echo rule SC2086 broken >&2; exit 3\" }
+",
+        ),
+    );
+    let before = env.untouched();
+    let (code, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(code, 1, "{stdout}");
+    let failed: Vec<&str> = stdout.lines().filter(|l| l.starts_with("FAIL")).collect();
+    assert_eq!(failed.len(), 1, "{stdout}");
+    let lines = Env::gate_lines(&stdout);
+    assert_eq!(
+        lines[..3],
+        [
+            "ok   gate shell: applies by `*.sh`; not required by the factory: architecture-test, coverage",
+            "ok   gate shell lint `shellcheck is clean`",
+            "FAIL gate shell static-analysis `warnings fail`: it did not hold; the last lines of its output",
+        ],
+        "{stdout}"
+    );
+    assert!(
+        lines[3].starts_with(
+            "     fix: make it hold in the repository, or correct the requirement in the factory: stack `shell` requires it of every product on it; it ran in a worktree of HEAD"
+        ),
+        "{stdout}"
+    );
+    assert_eq!(
+        lines[4..],
+        ["     | line one", "     | rule SC2086 broken"],
+        "{stdout}"
+    );
+    assert_eq!(
+        env.untouched(),
+        before,
+        "a failed gate left something behind"
+    );
+}
+
+#[test]
+fn every_command_starts_from_head_and_build_output_is_shared() {
+    let env = Env::gated(
+        "gate-reset",
+        &shell(
+            "      - { kind: lint, name: changes files, run: \"echo changed >> README.md && echo new > untracked.txt && mkdir -p build && echo cached > build/out.txt && echo $PWD > worktree.txt && cp worktree.txt build/\" }
+      - { kind: coverage, name: sees head, run: \"test \\\"$(cat README.md)\\\" = 'A price service.' && test ! -e untracked.txt && test ! -e worktree.txt && test \\\"$(cat build/out.txt)\\\" = cached\" }
+",
+        ),
+    );
+    env.write(".gitignore", "build/\n");
+    env.commit("build output is ignored");
+    let before = env.untouched();
+    let (code, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(
+        Env::gate_lines(&stdout),
+        [
+            "ok   gate shell: applies by `*.sh`; not required by the factory: static-analysis, architecture-test",
+            "ok   gate shell lint `changes files`",
+            "ok   gate shell coverage `sees head`",
+        ]
+    );
+    // The repository's own checkout and its list of worktrees are as they were.
+    assert_eq!(env.untouched(), before);
+    assert_eq!(
+        fs::read_to_string(env.repo.join("README.md")).unwrap(),
+        "A price service.\n"
+    );
+    assert!(!env.repo.join("build").exists());
+    assert!(!env.repo.join(".factory/doctor").exists());
+}
+
+#[test]
+fn factory_dir_names_the_factory_for_the_command() {
+    let env = Env::gated(
+        "gate-factory-dir",
+        &shell(
+            "      - { kind: architecture-test, name: a script of the factory, run: \"sh \\\"$FACTORY_DIR/gate/layers.sh\\\"\" }\n",
+        ),
+    );
+    let factory = env.root.join("gate-factory");
+    fs::create_dir_all(factory.join("gate")).unwrap();
+    fs::write(
+        factory.join("gate/layers.sh"),
+        format!(
+            "test \"$FACTORY_DIR\" = '{}' && test -f \"$FACTORY_DIR/factory.yaml\" && test -f check.sh\n",
+            factory.display()
+        ),
+    )
+    .unwrap();
+    // Given as a relative path: the command runs elsewhere and still finds it.
+    let (code, stdout, stderr) = env.factory_in(
+        &env.root,
+        &[
+            "doctor",
+            "product",
+            "--offline",
+            "--factory",
+            "gate-factory",
+        ],
+    );
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert_eq!(
+        status(
+            &stdout,
+            "gate shell architecture-test `a script of the factory`"
+        ),
+        "ok",
+        "{stdout}"
+    );
+}
+
+#[test]
+fn no_run_skips_the_commands_and_says_so() {
+    let mark = "touch \\\"$FACTORY_DIR/../ran\\\"";
+    let env = Env::gated(
+        "gate-no-run",
+        &shell(&format!(
+            "      - {{ kind: lint, name: leaves a mark, run: \"{mark}\" }}\n"
+        )),
+    );
+    let before = env.untouched();
+    let (code, stdout) = env.doctor(&["--offline", "--no-run"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(
+        Env::gate_lines(&stdout),
+        [
+            "ok   gate shell: applies by `*.sh`; not required by the factory: static-analysis, architecture-test, coverage",
+            "skip gate shell lint `leaves a mark` (--no-run)",
+        ]
+    );
+    assert!(
+        !env.root.join("ran").exists(),
+        "--no-run ran a gate command"
+    );
+    assert_eq!(env.untouched(), before);
+
+    // Unconfined: under bwrap the mark beside the checkout could not be written.
+    let (code, stdout) = env.doctor(&["--offline", "--isolation", "none"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(env.root.join("ran").exists(), "{stdout}");
+}
+
+#[test]
+fn a_requirement_past_its_timeout_fails() {
+    let env = Env::gated(
+        "gate-timeout",
+        &shell(
+            "      - { kind: lint, name: hangs, run: \"echo started; sleep 30\", timeout: 1 }\n",
+        ),
+    );
+    let before = env.untouched();
+    let started = std::time::Instant::now();
+    let (code, stdout) = env.doctor(&["--offline"]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(25));
+    assert_eq!(code, 1, "{stdout}");
+    let failed = block(&stdout, "gate shell lint `hangs`");
+    assert!(failed.starts_with("FAIL "), "{failed}");
+    assert!(failed.contains("     | started"), "{failed}");
+    assert!(
+        failed.contains("     | timed out after 1 s; its process group was ended"),
+        "{failed}"
+    );
+    assert_eq!(env.untouched(), before);
+}
+
+/// Under bwrap a gate command writes its worktree and nothing else, as a run's check would.
+#[test]
+fn a_confined_gate_command_cannot_write_outside_its_worktree() {
+    if runtime::find_bwrap().is_none() {
+        eprintln!(
+            "skipped a_confined_gate_command_cannot_write_outside_its_worktree: `bwrap` is not on the PATH"
+        );
+        return;
+    }
+    // The factory is `gate-factory` beside the checkout `product`.
+    let env = Env::gated(
+        "gate-confined",
+        &shell(
+            "      - { kind: lint, name: writes the checkout, run: \"touch here.txt && touch \\\"$FACTORY_DIR/../product/escaped.txt\\\"\" }
+      - { kind: coverage, name: writes beside it, run: \"touch here.txt && touch \\\"$FACTORY_DIR/../escaped.txt\\\"\" }
+",
+        ),
+    );
+    let before = env.untouched();
+    let (code, stdout) = env.doctor(&["--offline", "--isolation", "bwrap"]);
+    assert_eq!(code, 1, "{stdout}");
+    for name in [
+        "gate shell lint `writes the checkout`",
+        "gate shell coverage `writes beside it`",
+    ] {
+        let failed = block(&stdout, name);
+        assert!(failed.starts_with("FAIL "), "{failed}");
+        assert!(failed.contains("Read-only file system"), "{failed}");
+        assert!(failed.contains("in bwrap (bwrap)"), "{failed}");
+    }
+    assert!(!env.repo.join("escaped.txt").exists());
+    assert!(!env.root.join("escaped.txt").exists());
+    assert_eq!(env.untouched(), before);
+
+    // Unconfined, the same commands write where they like.
+    let (code, stdout) = env.doctor(&["--offline", "--isolation", "none"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(env.root.join("escaped.txt").exists());
+    assert!(env.repo.join("escaped.txt").exists());
 }

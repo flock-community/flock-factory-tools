@@ -180,6 +180,9 @@ rules! {
     /// `hidden-tests-outside-workspace`: a task's `x-hidden-tests.to` is absolute or has a `..`
     /// segment.
     HiddenTestsOutsideWorkspace => "hidden-tests-outside-workspace", Error;
+    /// `requirement-named-twice`: two requirements of one stack's gate in `x-stacks` have the
+    /// same `name`, so a report could not tell them apart (profile §12).
+    RequirementNamedTwice => "requirement-named-twice", Error;
 }
 
 /// One finding: which rule, where, and a one-sentence explanation.

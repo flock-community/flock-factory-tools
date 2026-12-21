@@ -68,6 +68,7 @@ pub fn run_check(request: &CommandRequest, confinement: &Confinement) -> SeamRes
     command
         .arg("-c")
         .arg(&request.command)
+        .envs(request.env.iter().map(|(name, value)| (name, value)))
         .current_dir(&request.worktree);
     let process = Process {
         worktree: &request.worktree,

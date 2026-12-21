@@ -61,6 +61,8 @@ pub struct Factory {
     pub tags: Vec<TagDefinition>,
     /// `x-addons.path`: the product's add-on folder, from its root; `None` without `x-addons`.
     pub addons: Option<String>,
+    /// `x-stacks`, in the order written; `None` without `x-stacks`.
+    pub stacks: Option<Vec<Stack>>,
     /// What the tree declares that these tools check and never start.
     pub not_run: NotRun,
 }
@@ -120,6 +122,78 @@ pub struct TagDefinition {
     pub bands: Vec<Band>,
     /// The entry as written, which is what goes into the log.
     pub raw: Value,
+}
+
+/// One `x-stacks` entry (profile §12): what the check of a product on the stack must contain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stack {
+    /// The key.
+    pub name: String,
+    /// `when`: the stack applies to a repository with a tracked file this pattern matches.
+    pub when: String,
+    /// `gate`, in the order written; never empty.
+    pub gate: Vec<Requirement>,
+}
+
+impl Stack {
+    /// The kinds no requirement of the gate has, in [`Checker::ALL`]'s order.
+    pub fn not_required(&self) -> Vec<Checker> {
+        Checker::ALL
+            .into_iter()
+            .filter(|kind| self.gate.iter().all(|r| r.kind != *kind))
+            .collect()
+    }
+}
+
+/// One requirement of a stack's gate: it holds when `run` exits 0 within `timeout`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Requirement {
+    /// `kind`.
+    pub kind: Checker,
+    /// `name`, unique within the gate.
+    pub name: String,
+    /// `run`, a shell command.
+    pub run: String,
+    /// `timeout` in seconds, when set.
+    pub timeout: Option<u64>,
+}
+
+/// The four kinds of check that need no input chosen for a defect (profile §12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Checker {
+    /// `lint`.
+    Lint,
+    /// `static-analysis`.
+    StaticAnalysis,
+    /// `architecture-test`.
+    ArchitectureTest,
+    /// `coverage`.
+    Coverage,
+}
+
+impl Checker {
+    /// All four, in the profile's order.
+    pub const ALL: [Checker; 4] = [
+        Checker::Lint,
+        Checker::StaticAnalysis,
+        Checker::ArchitectureTest,
+        Checker::Coverage,
+    ];
+
+    /// The word `kind` takes.
+    pub fn word(self) -> &'static str {
+        match self {
+            Checker::Lint => "lint",
+            Checker::StaticAnalysis => "static-analysis",
+            Checker::ArchitectureTest => "architecture-test",
+            Checker::Coverage => "coverage",
+        }
+    }
+
+    /// The kind `word` names.
+    pub fn from_word(word: &str) -> Option<Checker> {
+        Checker::ALL.into_iter().find(|kind| kind.word() == word)
+    }
 }
 
 /// One band of a [`TagDefinition`]: `min` inclusive, `max` exclusive, except 1 in the last.

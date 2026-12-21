@@ -784,6 +784,7 @@ impl<'a> Driver<'a> {
                         command: command.clone(),
                         timeout: *timeout,
                         worktree: self.store.worktree(),
+                        env: Vec::new(),
                     };
                     let result = self.seams.commands.run(&request);
                     let result = result.map_err(seam("commands"))?;

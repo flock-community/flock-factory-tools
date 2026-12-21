@@ -8,9 +8,9 @@ use std::path::{Component, Path};
 use serde_json::{Map, Value};
 
 use crate::model::{
-    Accept, AcceptRule, Band, Blueprint, Check, Edge, Edges, Factory, Gate, Harness, HiddenTests,
-    HookDir, Loaded, NotRun, RepoRef, Stage, StageCheck, Suite, SuiteTarget, TagDefinition, Target,
-    Task, When, Worker,
+    Accept, AcceptRule, Band, Blueprint, Check, Checker, Edge, Edges, Factory, Gate, Harness,
+    HiddenTests, HookDir, Loaded, NotRun, RepoRef, Requirement, Stack, Stage, StageCheck, Suite,
+    SuiteTarget, TagDefinition, Target, Task, When, Worker,
 };
 use crate::rule::{self, Diagnostic, Rule};
 use crate::schema;
@@ -135,6 +135,7 @@ impl Cx<'_> {
         } else {
             Vec::new()
         };
+        let stacks = if valid { self.stacks(&source) } else { None };
         let defaults = value.get("workerDefaults").cloned().unwrap_or(Value::Null);
         let (workers, present) = self.workers(valid.then_some((&defaults, &default_hooks)));
         let (entries, suites, not_run) = if valid {
@@ -189,6 +190,7 @@ impl Cx<'_> {
                 .pointer("/x-addons/path")
                 .and_then(Value::as_str)
                 .map(|path| path.trim_end_matches('/').to_string()),
+            stacks,
             not_run,
         })
     }
@@ -298,6 +300,43 @@ impl Cx<'_> {
                 "`reasoningLevel` is not supported; these tools pass no reasoning level to Claude Code".into(),
             );
         }
+    }
+
+    /// `x-stacks`, after the schema: what it cannot say is a name used twice in one gate.
+    fn stacks(&mut self, source: &Source<'_>) -> Option<Vec<Stack>> {
+        let written = source.doc.value.get("x-stacks")?.as_object()?.clone();
+        let mut stacks = Vec::new();
+        for (name, stack) in &written {
+            let mut gate = Vec::new();
+            let mut first: BTreeMap<String, usize> = BTreeMap::new();
+            for (i, requirement) in stack["gate"].as_array().into_iter().flatten().enumerate() {
+                let named = str_at(requirement, "/name");
+                if let Some(earlier) = first.get(&named) {
+                    self.at(
+                        Rule::RequirementNamedTwice,
+                        source,
+                        &format!("/x-stacks/{name}/gate/{i}"),
+                        format!(
+                            "stack `{name}` already has a requirement `{named}`, at /x-stacks/{name}/gate/{earlier}"
+                        ),
+                    );
+                } else {
+                    first.insert(named.clone(), i);
+                }
+                gate.push(Requirement {
+                    kind: Checker::from_word(&str_at(requirement, "/kind"))?,
+                    name: named,
+                    run: str_at(requirement, "/run"),
+                    timeout: requirement.get("timeout").and_then(Value::as_u64),
+                });
+            }
+            stacks.push(Stack {
+                name: name.clone(),
+                when: str_at(stack, "/when"),
+                gate,
+            });
+        }
+        Some(stacks)
     }
 
     /// `x-tags`, judged by the ORF module's own view rules, so a definition the run's log would

@@ -1,5 +1,6 @@
 //! The seams: every effect the driver has on the world outside the run directory.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::Read;
@@ -326,6 +327,9 @@ pub struct CommandRequest {
     pub timeout: Option<u64>,
     /// Where to run it.
     pub worktree: PathBuf,
+    /// Set for this command alone. Under confinement too: a variable the caller sets wins
+    /// over the lists passed from the driver's environment.
+    pub env: Vec<(String, OsString)>,
 }
 
 /// How a `run` check ended.

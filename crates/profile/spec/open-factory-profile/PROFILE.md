@@ -10,6 +10,7 @@ A profile of the [Open Factory Spec](https://github.com/warpdotdev/open-factory-
 - versions for the factory, its workers and its skills, and a changelog;
 - a learning loop: lessons become pull requests on the factory, accepted only when the eval holds;
 - product add-ons: text a product adds to the factory's prompts, loaded by the runtime;
+- stacks: the checks a product on a stack must have, verified by the runtime;
 - a `claude-code` hook format.
 
 Everything is an OFS `x-` extension, so a factory using this profile is still a valid OFS tree. The key words MUST, SHOULD and MAY are used as in RFC 2119. Schemas: `schema/factory.schema.json`, `worker.schema.json`, `benchmark-task.schema.json` and `skill.schema.json` combine the OFS schema of each file with the profile keys and reject unknown `x-` keys (except `x-warp`). In `factory.yaml` and worker frontmatter that holds for every object in which OFS allows extension keys: a profile key is valid only where its section places it. A name in a free-form map (an MCP server, its `env` and `headers`, a stage, a gate, a param) is not an extension key. `open-factory-profile-0.1.schema.json` defines the keys themselves.
@@ -20,7 +21,7 @@ Everything is an OFS `x-` extension, so a factory using this profile is still a 
 
 `factory.yaml` declares `x-profile: "open-factory-profile@0.1"`.
 
-A runtime that implements this profile MUST enforce every profile key that governs a run (checks, stage, gate and edge keys, skill sources, add-ons, hooks), or reject the run before any worker starts. `x-learning` and the benchmark keys govern how the factory changes, not a run. A runtime that doesn't implement it will ignore the `x-` keys (OFS lets it), so authors SHOULD back their most important checks with [hooks](#10-hook-format-claude-code) as well, which OFS runtimes must enforce or reject.
+A runtime that implements this profile MUST enforce every profile key that governs a run (checks, stage, gate and edge keys, skill sources, add-ons, hooks), or reject the run before any worker starts. `x-learning` and the benchmark keys govern how the factory changes, not a run; `x-stacks` governs a product repository, not a run. A runtime that doesn't implement it will ignore the `x-` keys (OFS lets it), so authors SHOULD back their most important checks with [hooks](#10-hook-format-claude-code) as well, which OFS runtimes must enforce or reject.
 
 ## 2. Checks
 
@@ -305,7 +306,44 @@ A trial is one run of the factory on one task, and nobody watches it:
 
 A suite's result for one version of the factory is, per task, the share of its trials that passed (the pass rate) and the means of the other numbers.
 
-## 12. Out of scope
+## 12. Stacks and their gate
+
+`x-stacks` in `factory.yaml` says what the check of a product on a stack must contain. What a product's check contains is the product's; what it must contain on a stack is the same for every product on it, so the factory declares it.
+
+```yaml
+x-stacks:
+  kotlin-gradle:
+    when: "gradlew"
+    gate:
+      - kind: lint
+        name: detekt runs in check for every module and fails it
+        run: "<command>"
+        timeout: 900
+```
+
+A map from a stack's name to `{ when, gate }`:
+
+- `when`: a path pattern, relative to the product repository's root, read as a write rule's: `**` is any number of path segments, `*` any characters within one segment, `?` one character. A pattern without a `/` matches at any depth; one with a `/` is anchored at the root. It doesn't start with `/` or `~`, has no `..` segment and doesn't end with `/`. The stack **applies** to a repository that has a tracked file the pattern matches.
+- `gate`: one or more requirements `{ kind, name, run, timeout? }`. `name` is unique within the gate. `run` is a shell command, `timeout` its limit in seconds. A requirement **holds** when `run` exits 0 within it.
+- `kind` is one of four **checkers**, which need no input chosen for a defect:
+
+| Kind | Catches |
+|---|---|
+| `lint` | what a rule over the source text or its syntax can tell |
+| `static-analysis` | what a rule that needs types or data flow can tell, compiler warnings included |
+| `architecture-test` | what a rule about what may depend on what, and about names and places of files, can tell |
+| `coverage` | changed lines that no test ran |
+
+The runtime's check of a product repository (a doctor, run before a product's first run and when the factory changes) MUST:
+
+- run every requirement of every stack that applies, in a copy of the repository's `HEAD` that it throws away afterwards, so a command may change files: it can ask the build what its check runs, or break a rule and see the check fail. Between two commands the copy is put back to `HEAD`; files the repository ignores stay;
+- set `FACTORY_DIR` for the command to the factory's tree, so a command can run a file of the factory;
+- report each requirement by kind, name and whether it holds, and per stack that applies the kinds it has no requirement for;
+- fail when the factory has `x-stacks` and no stack applies to the repository: its check is unverified.
+
+A gate is a check: `x-stacks` is in `factory.yaml`, which no worker changes.
+
+## 13. Out of scope
 
 Run state, evidence storage, the controller's API, and the GitHub or Jira wiring are runtime concerns. This profile defines files, not tooling.
 

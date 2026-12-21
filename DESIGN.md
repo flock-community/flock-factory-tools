@@ -222,6 +222,7 @@ Claude Code gives a hook nothing a model couldn't set itself (`CLAUDECODE` is se
 - synced, and the synced files match the lock; Claude Code is a version the tools accept; `factory` is on `PATH`;
 - every secret the factory names, or a worker a run starts names, is set where the doctor runs (names only are printed; a worker only an automation names is not counted);
 - every `run` check of the factory names a program that exists, and passes (`--no-run` skips running them). It runs through the runtime's check runner in the confinement `run start` with the same `--isolation`, `--writable` and `--env` would give (the same default; where bubblewrap is missing and no kind is given, `none`), so a build that cannot run confined fails here and not in a run;
+- gate (profile §12, section 11): without `x-stacks` it passes with "the factory declares none"; it fails as unverified when no stack's `when` matches a tracked file. For each stack that applies it names the kinds "not required by the factory" and gives each requirement a line, run through the check runner and confinement of the item above, with `FACTORY_DIR` set to the factory's tree, in a worktree of `HEAD` under `.factory/doctor/` that goes back to `HEAD` between commands (ignored files kept) and is removed after. `--no-run` skips the commands;
 - every folder or file a worker's write rule names exists (for flock-factory: `src`, `src/test`, `src/acceptanceTest`, `build.gradle.kts`, `settings.gradle.kts`, `gradle/libs.versions.toml`);
 - every path the factory denies to all workers is also denied in the repo's `.claude/settings.json` (`sync` writes those rules) and has an owner in `CODEOWNERS`;
 - the default branch is protected, by classic branch protection or by rulesets: required checks, approvals dismissed on new commits (`gh api`; `--offline` skips it and says so). Where GitHub does not offer protection for the repository (a private repository on a plan without it), the item fails with that reason and the two ways out: make the repository public or change the plan;
@@ -397,9 +398,9 @@ Design only, recorded 2026-12-21, after a question about running workers on Deep
 
 **Another agent program** (`codex`, `pi`) is a second launcher behind the same start function, and every worker's permissions and hooks in that program's format (OFS hook sources already carry a `format`). Only when a model that matters cannot be reached through Claude Code.
 
-## 11. The gate before the reviewers (planned)
+## 11. The gate before the reviewers (part 1 built)
 
-Design only, recorded 2026-12-21. A finding that a checker could have raised is no reason to change a reviewer: it is a reason to add the check. So before review stages are tuned (the delegation and the specialised reviewers of section 9), three things show how much of the work is a checker's and move it there. The first two are code. The third is a worker the factory has and that never ran. The keys are proposals in the profile repository (`proposals/quality-gate.md`, and `require` in `proposals/hunk-delegation.md`). ORF does not change: a tag may go on any comment, and `untested` is a core tag.
+Recorded 2026-12-21; part 1 built 2026-12-21, parts 2 and 3 planned. A finding that a checker could have raised is no reason to change a reviewer: it is a reason to add the check. So before review stages are tuned (the delegation and the specialised reviewers of section 9), three things show how much of the work is a checker's and move it there. The first two are code. The third is a worker the factory has and that never ran. `x-stacks` is profile text (§12); the other keys are proposals in the profile repository (`proposals/quality-gate.md`, and `require` in `proposals/hunk-delegation.md`). ORF does not change: a tag may go on any comment, and `untested` is a core tag.
 
 **Measured by hand first**, on storm-review and its five delivery runs:
 
@@ -410,7 +411,7 @@ So on this product the checkable share is 0.1, and closing the gate will not mak
 
 **Four kinds of check**, fixed by the profile and used by all three parts: `lint`, `static-analysis`, `architecture-test`, `coverage`. With `test` (a test with the right input) and `review` (no check could) they are the six things that can catch a defect.
 
-### 1. Doctor item `gate`
+### 1. Doctor item `gate` (built 2026-12-21)
 
 The factory declares its stacks (`x-stacks`): a name, a path pattern that says a repository is on the stack, and the stack's gate, a list of requirements. A requirement has one of the four kinds, a name and a command.
 
