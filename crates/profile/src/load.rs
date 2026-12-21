@@ -8,8 +8,9 @@ use std::path::{Component, Path};
 use serde_json::{Map, Value};
 
 use crate::model::{
-    Band, Blueprint, Check, Edge, Edges, Factory, Gate, Harness, HookDir, Loaded, Stage,
-    StageCheck, TagDefinition, Target, When, Worker,
+    Accept, AcceptRule, Band, Blueprint, Check, Edge, Edges, Factory, Gate, Harness, HiddenTests,
+    HookDir, Loaded, RepoRef, Stage, StageCheck, Suite, SuiteTarget, TagDefinition, Target, Task,
+    When, Worker,
 };
 use crate::rule::{self, Diagnostic, Rule};
 use crate::schema;
@@ -20,6 +21,7 @@ const SCHEMA_VERSION: &str = "0.2.0";
 const PROFILE: &str = "open-factory-profile@0.1";
 const HOOK_FORMAT: &str = "claude-code";
 const DEFAULT_MAX_ROUNDS: u64 = 3;
+const DEFAULT_ACCEPT_RUNS: u64 = 3;
 
 /// Load the factory tree rooted at `dir` and check what a run depends on.
 ///
@@ -112,10 +114,10 @@ impl Cx<'_> {
         };
         let defaults = value.get("workerDefaults").cloned().unwrap_or(Value::Null);
         let (workers, present) = self.workers(valid.then_some((&defaults, &default_hooks)));
-        let entries = if valid {
+        let (entries, suites) = if valid {
             self.files(&source, &workers, &present)
         } else {
-            BTreeSet::new()
+            (BTreeSet::new(), Vec::new())
         };
         let blueprint = if valid {
             let before = self.errors();
@@ -145,6 +147,19 @@ impl Cx<'_> {
             mcp_servers: value.get("mcpServers").cloned(),
             secrets: value.get("secrets").cloned(),
             learning: value.get("x-learning").cloned(),
+            accept: value.pointer("/x-learning/accept").map(|a| Accept {
+                suite: str_at(a, "/suite"),
+                runs: a
+                    .get("runs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(DEFAULT_ACCEPT_RUNS),
+                rule: if a["rule"] == "improves" {
+                    AcceptRule::Improves
+                } else {
+                    AcceptRule::NoRegression
+                },
+            }),
+            suites,
             skill_sources: value.get("x-skill-sources").cloned(),
             tags,
             addons: value
@@ -1044,14 +1059,14 @@ impl Cx<'_> {
     }
 
     /// Runners, benchmarks, skills and automations: what `factory.yaml` and these files name
-    /// must exist, and tasks and skills pass their schemas. Returns the stages automations and
-    /// suites enter.
+    /// must exist, and suites, tasks and skills pass their schemas. Returns the stages
+    /// automations and suites enter, and the suites.
     fn files(
         &mut self,
         source: &Source<'_>,
         workers: &BTreeMap<String, Worker>,
         present: &BTreeSet<String>,
-    ) -> BTreeSet<String> {
+    ) -> (BTreeSet<String>, Vec<Suite>) {
         let mut entered = BTreeSet::new();
         let value = &source.doc.value;
         let runners: BTreeSet<String> = entries(&self.root.join("runners"))
@@ -1108,69 +1123,11 @@ impl Cx<'_> {
             self.runner_ref(&automation, "/runner", &runners);
         }
 
-        let mut suites = BTreeSet::new();
-        let mut unreadable = false;
-        for slug in entries(&self.root.join("benchmarks")) {
-            let file = format!("benchmarks/{slug}/suite.yaml");
-            let doc = if self.root.join(&file).is_file() {
-                let doc = self.yaml_file(&file);
-                unreadable |= doc.is_none();
-                doc
-            } else {
-                None
-            };
-            if let Some(doc) = doc {
-                let suite = Source { file, doc: &doc };
-                if let Some(name) = doc.value.get("name").and_then(Value::as_str) {
-                    suites.insert(name.to_string());
-                }
-                entered.extend(self.targets(&suite, stages.as_ref(), present));
-                for (i, task) in doc
-                    .value
-                    .get("tasks")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .enumerate()
-                {
-                    let Some(task) = task.as_str() else { continue };
-                    if !self
-                        .root
-                        .join(format!("benchmarks/{slug}/tasks/{task}.yaml"))
-                        .is_file()
-                    {
-                        self.at(
-                            Rule::MissingBenchmarkTask,
-                            &suite,
-                            &format!("/tasks/{i}"),
-                            format!("task `{task}` has no benchmarks/{slug}/tasks/{task}.yaml"),
-                        );
-                    }
-                }
-            }
-            for task in entries(&self.root.join(format!("benchmarks/{slug}/tasks"))) {
-                if !task.ends_with(".yaml") {
-                    continue;
-                }
-                let file = format!("benchmarks/{slug}/tasks/{task}");
-                let Some(doc) = self.yaml_file(&file) else {
-                    continue;
-                };
-                let task_source = Source { file, doc: &doc };
-                for e in schema::validate_task(&doc.value) {
-                    self.at(
-                        Rule::BenchmarkTaskSchema,
-                        &task_source,
-                        &e.pointer,
-                        e.message,
-                    );
-                }
-            }
-        }
+        let (suites, unreadable) = self.suites(stages.as_ref(), present, &mut entered);
         if let Some(suite) = value
             .pointer("/x-learning/accept/suite")
             .and_then(Value::as_str)
-            && !suites.contains(suite)
+            && !suites.iter().any(|s| s.name == suite)
             && !unreadable
         {
             self.at(
@@ -1204,7 +1161,192 @@ impl Cx<'_> {
                 self.at(Rule::SkillSchema, &skill, &e.pointer, e.message);
             }
         }
-        entered
+        (entered, suites)
+    }
+
+    /// Every `benchmarks/<slug>/`: the suite and each task file. Returns the suites that name
+    /// a target, and whether a `suite.yaml` could not be read.
+    fn suites(
+        &mut self,
+        stages: Option<&BTreeSet<String>>,
+        present: &BTreeSet<String>,
+        entered: &mut BTreeSet<String>,
+    ) -> (Vec<Suite>, bool) {
+        let mut suites = Vec::new();
+        let mut unreadable = false;
+        for slug in entries(&self.root.join("benchmarks")) {
+            let file = format!("benchmarks/{slug}/suite.yaml");
+            let present_file = self.root.join(&file).is_file();
+            let doc = if present_file {
+                let doc = self.yaml_file(&file);
+                unreadable |= doc.is_none();
+                doc
+            } else {
+                None
+            };
+            let mut tasks = BTreeMap::new();
+            for name in entries(&self.root.join(format!("benchmarks/{slug}/tasks"))) {
+                let Some(task) = name.strip_suffix(".yaml") else {
+                    continue;
+                };
+                if let Some(task) = self.task(&slug, task) {
+                    tasks.insert(task.slug.clone(), task);
+                }
+            }
+            if present_file && doc.is_none() {
+                continue;
+            }
+            let listed: Vec<String> = doc
+                .as_ref()
+                .map(|d| strings(d.value.get("tasks")))
+                .unwrap_or_default();
+            for task in tasks.keys().filter(|t| !listed.contains(t)) {
+                self.report(
+                    Rule::UnlistedBenchmarkTask,
+                    &format!("benchmarks/{slug}/tasks/{task}.yaml"),
+                    Some(1),
+                    "",
+                    format!("task `{task}` is not in the `tasks` list of {file}"),
+                );
+            }
+            let Some(doc) = doc else { continue };
+            let suite = Source { file, doc: &doc };
+            for e in schema::validate_suite(&doc.value) {
+                self.at(Rule::BenchmarkSuiteSchema, &suite, &e.pointer, e.message);
+            }
+            entered.extend(self.targets(&suite, stages, present));
+            for (i, task) in doc
+                .value
+                .get("tasks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                let Some(task) = task.as_str() else { continue };
+                if !self
+                    .root
+                    .join(format!("benchmarks/{slug}/tasks/{task}.yaml"))
+                    .is_file()
+                {
+                    self.at(
+                        Rule::MissingBenchmarkTask,
+                        &suite,
+                        &format!("/tasks/{i}"),
+                        format!("task `{task}` has no benchmarks/{slug}/tasks/{task}.yaml"),
+                    );
+                }
+            }
+            let value = &doc.value;
+            let target = [
+                ("stage", SuiteTarget::Stage as fn(String) -> SuiteTarget),
+                ("worker", SuiteTarget::Worker),
+                ("scopeMode", SuiteTarget::ScopeMode),
+            ]
+            .into_iter()
+            .find_map(|(key, make)| {
+                value
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(|v| make(v.into()))
+            });
+            // The suite schema has already reported a suite with no target.
+            if let Some(target) = target {
+                suites.push(Suite {
+                    slug: slug.clone(),
+                    name: str_at(value, "/name"),
+                    target,
+                    tasks: listed.iter().filter_map(|t| tasks.remove(t)).collect(),
+                });
+            }
+        }
+        (suites, unreadable)
+    }
+
+    /// One task file: its schema, its starting refs and its hidden tests.
+    fn task(&mut self, suite: &str, slug: &str) -> Option<Task> {
+        let file = format!("benchmarks/{suite}/tasks/{slug}.yaml");
+        let doc = self.yaml_file(&file)?;
+        let source = Source { file, doc: &doc };
+        for e in schema::validate_task(&doc.value) {
+            self.at(Rule::BenchmarkTaskSchema, &source, &e.pointer, e.message);
+        }
+        let value = &doc.value;
+        let ofs: Vec<RepoRef> = value
+            .get("startingRepoRefs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| match r {
+                Value::String(short) => short_ref(short),
+                object => Some(RepoRef {
+                    forge: str_at(object, "/codeForge"),
+                    owner: str_at(object, "/owner"),
+                    repo: str_at(object, "/repo"),
+                    commit: str_at(object, "/ref"),
+                }),
+            })
+            .collect();
+        let mut starting_refs = ofs.clone();
+        for (i, short) in strings(value.get("x-starting-repo-refs"))
+            .iter()
+            .enumerate()
+        {
+            let Some(r) = short_ref(short) else { continue };
+            if ofs
+                .iter()
+                .any(|o| (&o.forge, &o.owner, &o.repo) == (&r.forge, &r.owner, &r.repo))
+            {
+                self.at(
+                    Rule::StartingRepoInBothLists,
+                    &source,
+                    &format!("/x-starting-repo-refs/{i}"),
+                    format!(
+                        "repository {}:{}/{} is also in startingRepoRefs; a task names it in one of the two lists",
+                        r.forge, r.owner, r.repo
+                    ),
+                );
+            }
+            starting_refs.push(r);
+        }
+        let hidden_tests = value.get("x-hidden-tests").map(|h| HiddenTests {
+            from: str_at(h, "/from"),
+            to: str_at(h, "/to"),
+        });
+        if let Some(HiddenTests { from, .. }) = &hidden_tests
+            && !from.is_empty()
+        {
+            let pointer = "/x-hidden-tests/from";
+            if !inside(from) {
+                self.at(
+                    Rule::PathOutsideFactory,
+                    &source,
+                    pointer,
+                    format!(
+                        "x-hidden-tests.from `{from}` must be relative and have no `..` segment"
+                    ),
+                );
+            } else if !self.root.join(from).is_dir() {
+                self.at(
+                    Rule::MissingHiddenTests,
+                    &source,
+                    pointer,
+                    format!("x-hidden-tests.from `{from}` is not a folder of the factory"),
+                );
+            }
+        }
+        Some(Task {
+            slug: slug.to_string(),
+            title: str_at(value, "/title"),
+            prompt: str_at(value, "/prompt"),
+            starting_refs,
+            hidden_tests,
+            checks: value
+                .pointer("/x-check/checks")
+                .and_then(Value::as_array)
+                .map(|checks| checks.iter().map(check).collect()),
+            raw: value.clone(),
+        })
     }
 
     fn runner_ref(&mut self, source: &Source<'_>, pointer: &str, runners: &BTreeSet<String>) {
@@ -1298,6 +1440,20 @@ fn inside(path: &str) -> bool {
         && Path::new(path)
             .components()
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
+/// `<host>:<owner>/<repo>@<commit>`, the short form both starting-ref lists use; the owner may
+/// be a nested namespace. `None` for a string the task schema has already refused.
+fn short_ref(short: &str) -> Option<RepoRef> {
+    let (place, commit) = short.rsplit_once('@')?;
+    let (forge, path) = place.split_once(':')?;
+    let (owner, repo) = path.rsplit_once('/')?;
+    Some(RepoRef {
+        forge: forge.to_string(),
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+        commit: commit.to_string(),
+    })
 }
 
 fn target(name: &str) -> Target {

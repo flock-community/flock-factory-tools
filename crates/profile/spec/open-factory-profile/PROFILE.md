@@ -168,6 +168,8 @@ x-learning:
 
 A proposal is a pull request with a version bump and a changelog entry. A human merges it; the eval result is attached as evidence. Auto-merge is out of scope for 0.1.
 
+What `accept` compares is defined in [Benchmarks](#11-benchmarks-with-hidden-tests). A task gets worse when its pass rate on the new version is lower than on the old one. `no-regression` holds when no task got worse; `improves` holds when no task got worse and the mean of the tasks' pass rates is higher. Cost, time and rework are reported next to the verdict and don't decide it. With few runs one unlucky trial fails the rule: that is a reason to run again or for a person to decide, not to loosen the rule.
+
 ### Where a lesson goes
 
 One question decides it: **would this lesson still hold for a different product on a different stack?**
@@ -291,8 +293,20 @@ An add-on that is skipped without a word looks the same as one that didn't help,
 A benchmark task MAY add:
 
 - `x-hidden-tests`: `{ from, to }`. The directory `from` (relative to the factory root) is copied to `to` (relative to the workspace) **after** the trial's worker finishes, so the worker never sees it;
-- `x-check`: [checks](#2-checks) that decide success deterministically. When present, `successCriteria` is only the human-readable description.
+- `x-check`: [checks](#2-checks) that decide success deterministically. When present, `successCriteria` is only the human-readable description;
+- `x-starting-repo-refs`: like OFS's `startingRepoRefs` in its short form, `"<host>:<owner>/<repo>@<commit>"`, for a repository whose commit names are SHA-256: 64 hexadecimal characters, which OFS's 40 cannot hold. A task names a repository in one of the two lists, not in both.
+
+A trial is one run of the factory on one task, and nobody watches it:
+
+- It starts from the task's commit, enters at the suite's `stage` (or runs the suite's `worker` alone) with the task's `prompt` as input, and publishes nothing: no branch, no pull request, no review.
+- A trial whose run waits for a person (a gate, a question, an escalation) ends there as `escalated`. Nothing answers for the person.
+- A trial passes when its run ended `done` and, with the hidden tests copied in, every check of `x-check` passes. An `escalated` or failed run has not passed; its checks are not run.
+- A trial's result says, besides passed or not: how the run ended, how often a stage started again after its first start, the escalations, the cost, the turns, the time, and the [add-ons](#9-product-add-ons) each start was given.
+
+A suite's result for one version of the factory is, per task, the share of its trials that passed (the pass rate) and the means of the other numbers.
 
 ## 12. Out of scope
 
 Run state, evidence storage, the controller's API, and the GitHub or Jira wiring are runtime concerns. This profile defines files, not tooling.
+
+So is isolation. An OFS runner says which environment a worker needs; for Linux it names an image, which describes a file system and its tools. Whether a runtime gives that environment as a process on a prepared machine, a container or a virtual machine is the runtime's choice, made where a run is started. A factory says nothing about it and works the same under each.

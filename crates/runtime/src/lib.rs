@@ -41,11 +41,14 @@ pub use program::{
     CHECK_TIMEOUT, INTERRUPT_GRACE, ProgramLauncher, ShellCommands, WORKER_TIMEOUT, WorkerRun,
     not_started, run_worker,
 };
-pub use publish::{GitPublisher, Spent, pull_request, result};
+pub use publish::{
+    Ending, GitPublisher, NoPublisher, RunNumbers, Spent, StartAddons, numbers, pull_request,
+    result,
+};
 pub use review::{current_annotations, fill_head, open_threads, sign};
 pub use run::{
-    FailedCheck, Keep, NewRun, StatusReport, answer, close, create, pending_closes, publish,
-    questions, status,
+    FailedCheck, Keep, NewRun, StatusReport, addons_at, answer, close, create, pending_closes,
+    publish, questions, start, start_commit, status,
 };
 pub use seam::{
     Answered, AnyPath, ChangedFile, Clock, CommandRequest, CommandResult, Commands, Denial, Ids,

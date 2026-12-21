@@ -49,8 +49,12 @@ pub struct Factory {
     pub mcp_servers: Option<Value>,
     /// Factory-level `secrets` (names only), raw.
     pub secrets: Option<Value>,
-    /// `x-learning`, passed on unchecked.
+    /// `x-learning`, as written.
     pub learning: Option<Value>,
+    /// `x-learning.accept`: how the eval decides whether a version of the factory is worse.
+    pub accept: Option<Accept>,
+    /// Every `benchmarks/<slug>/suite.yaml`, by slug.
+    pub suites: Vec<Suite>,
     /// `x-skill-sources`, passed on unchecked.
     pub skill_sources: Option<Value>,
     /// `x-tags`, in the order written; empty when omitted.
@@ -60,6 +64,11 @@ pub struct Factory {
 }
 
 impl Factory {
+    /// The suite whose `name` is this; `x-learning.accept.suite` names a suite this way.
+    pub fn suite(&self, name: &str) -> Option<&Suite> {
+        self.suites.iter().find(|s| s.name == name)
+    }
+
     /// A worker's effective hook sources in OFS order: its own (or `workerDefaults`) list,
     /// then the factory-level list.
     pub fn hooks_for<'a>(&'a self, worker: &'a Worker) -> impl Iterator<Item = &'a HookDir> {
@@ -306,4 +315,90 @@ pub enum Check {
         /// The exact tag id.
         id: String,
     },
+}
+
+/// `x-learning.accept` (profile §8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accept {
+    /// `suite`: a suite's `name`.
+    pub suite: String,
+    /// `runs`: trials per task and version, 3 when omitted.
+    pub runs: u64,
+    /// `rule`.
+    pub rule: AcceptRule,
+}
+
+/// `x-learning.accept.rule`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcceptRule {
+    /// `no-regression`: no task got worse.
+    NoRegression,
+    /// `improves`: no task got worse and the mean pass rate is higher.
+    Improves,
+}
+
+/// One `benchmarks/<slug>/suite.yaml` (OFS §5.8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Suite {
+    /// The folder name.
+    pub slug: String,
+    /// `name`, the suite's identity.
+    pub name: String,
+    /// What the suite benchmarks.
+    pub target: SuiteTarget,
+    /// The tasks in the order the suite's `tasks` lists them.
+    pub tasks: Vec<Task>,
+}
+
+/// What a suite benchmarks: exactly one of `stage`, `worker` and `scopeMode`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SuiteTarget {
+    /// `stage`: a trial's run enters the blueprint at this stage.
+    Stage(String),
+    /// `worker`: a trial runs this worker alone.
+    Worker(String),
+    /// `scopeMode`: the whole task tree.
+    ScopeMode(String),
+}
+
+/// One `benchmarks/<slug>/tasks/<task>.yaml`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Task {
+    /// The file name without `.yaml`.
+    pub slug: String,
+    /// `title`.
+    pub title: String,
+    /// `prompt`: the run's input.
+    pub prompt: String,
+    /// `startingRepoRefs`, then `x-starting-repo-refs`, in the order written.
+    pub starting_refs: Vec<RepoRef>,
+    /// `x-hidden-tests`.
+    pub hidden_tests: Option<HiddenTests>,
+    /// `x-check`'s checks; `None` without `x-check`. A task's `x-check` has no `onFail`: no
+    /// stage follows a trial.
+    pub checks: Option<Vec<Check>>,
+    /// The file as written.
+    pub raw: Value,
+}
+
+/// A repository at a commit, from either starting-ref list and either OFS form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoRef {
+    /// The host of the short form, or `codeForge`.
+    pub forge: String,
+    /// The owner, possibly a nested namespace.
+    pub owner: String,
+    /// The repository name.
+    pub repo: String,
+    /// The full commit name: 40 or 64 hexadecimal characters.
+    pub commit: String,
+}
+
+/// `x-hidden-tests`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenTests {
+    /// A folder of the factory, from its root.
+    pub from: String,
+    /// Where it goes, from the workspace's root.
+    pub to: String,
 }

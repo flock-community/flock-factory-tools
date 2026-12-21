@@ -402,12 +402,12 @@ fn start(
     };
     let synced = synced_for_start(&repo, &factory)?;
     let seam = |e: runtime::SeamError| Fail::usage(e.to_string());
-    // The add-ons are read at the commit the branch is cut at, not from the working tree.
-    let commit = runtime::head_commit(&repo).map_err(seam)?;
-    let addons = start_addons(&repo, &commit, &factory)?;
+    let commit = runtime::start_commit(&repo, None).map_err(start_failed)?;
+    // Refused before anything is written; `runtime::start` reads them again at the same commit.
+    runtime::addons_at(&repo, &commit, &factory).map_err(start_failed)?;
     // DESIGN §3: after `run start` a run reads nothing that can change under it.
     let keep = runtime::Keep {
-        addons,
+        addons: Vec::new(),
         factory: factory_dir.clone(),
         synced: if synced {
             let files =
@@ -434,7 +434,7 @@ fn start(
     // The pull request goes back to this branch (DESIGN §3 rule 11); a detached HEAD has none.
     let started_from = started_from(&repo);
     let mut number = 1;
-    let (id, store) = loop {
+    let id = loop {
         let id = match number {
             1 => base.clone(),
             n => format!("{base}-{n}"),
@@ -454,20 +454,14 @@ fn start(
             branch: &branch,
             started_from: started_from.as_deref(),
             keep: Some(&keep),
+            entry: None,
         };
-        match runtime::create(&runs, &new, &SystemClock) {
-            Ok(store) => break (id, store),
+        match runtime::start(&runs, &new, &repo, &commit, &SystemClock) {
+            Ok(_) => break id,
             Err(Error::RunExists { .. }) => continue,
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(start_failed(error)),
         }
     };
-    if let Err(error) =
-        GitWorkspace::create_at(&repo, &format!("factory/{id}"), &store.worktree(), &commit)
-    {
-        // A run without its worktree can't be driven; leave nothing that looks like one.
-        let _ = fs::remove_dir_all(store.dir());
-        return Err(Fail::usage(error.to_string()));
-    }
     println!("{id}");
     // stdout is the id alone, for scripts; what to do next is for the person.
     if synced {
@@ -480,30 +474,13 @@ fn start(
     Ok(0)
 }
 
-/// Profile §9: the accepted add-ons at `commit`, or a refusal that lists every break. None
-/// without `x-addons` or without the folder.
-fn start_addons(
-    repo: &Path,
-    commit: &str,
-    factory: &Factory,
-) -> Result<Vec<(String, Vec<u8>)>, Fail> {
-    let Some(root) = factory.addons.as_deref() else {
-        return Ok(Vec::new());
-    };
-    let mut paths = vec![root];
-    paths.extend(profile::CODEOWNERS);
-    let files = runtime::files_at(repo, commit, &paths).map_err(|e| Fail::usage(e.to_string()))?;
-    runtime::accepted_addons(factory, &files).map_err(|breaks| {
-        let list: Vec<String> = breaks.iter().map(|b| format!("- {b}")).collect();
-        Fail(
-            1,
-            format!(
-                "the add-on folder `{root}/` at {} breaks the rules of profile §9; fix and commit it, then start again (`factory doctor` lists the same):\n{}",
-                &commit[..commit.len().min(12)],
-                list.join("\n")
-            ),
-        )
-    })
+/// A refused start is the person's to fix (1); a seam that failed is not (2).
+fn start_failed(error: Error) -> Fail {
+    match error {
+        Error::Refused(message) => Fail(1, message),
+        Error::Seam { source, .. } => Fail::usage(source.to_string()),
+        other => other.into(),
+    }
 }
 
 /// DESIGN §4: when the repository was synced, a run starts only from what `sync` wrote, for

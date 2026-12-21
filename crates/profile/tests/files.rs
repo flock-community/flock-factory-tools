@@ -185,15 +185,24 @@ fn every_task_file_is_checked_even_one_no_suite_lists() {
         "benchmarks/core/tasks/extra.yaml",
         "title: Extra\nprompt: Do it.\n",
     );
-    let d = single(&dir);
+    let loaded = profile::load(&dir);
+    let found: Vec<_> = loaded.diagnostics.iter().map(place).collect();
     assert_eq!(
-        place(&d),
-        (
-            Rule::BenchmarkTaskSchema,
-            "benchmarks/core/tasks/extra.yaml",
-            Some(1),
-            ""
-        )
+        found,
+        [
+            (
+                Rule::BenchmarkTaskSchema,
+                "benchmarks/core/tasks/extra.yaml",
+                Some(1),
+                ""
+            ),
+            (
+                Rule::UnlistedBenchmarkTask,
+                "benchmarks/core/tasks/extra.yaml",
+                Some(1),
+                ""
+            ),
+        ]
     );
 }
 

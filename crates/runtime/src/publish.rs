@@ -18,7 +18,7 @@ use crate::markdown::demote;
 use crate::process::unlocated;
 use crate::review;
 use crate::seam::{Denial, Missing, Publication, PublishRequest, Publisher, SeamResult};
-use crate::state::{AnswerSource, ItemKind, Outcome, RunState, track_route};
+use crate::state::{AnswerSource, ItemKind, Outcome, RunState, Status, track_route};
 
 /// A title longer than this is cut: GitHub shows titles on one line.
 const TITLE_CHARS: usize = 100;
@@ -45,6 +45,7 @@ pub fn result(state: &RunState, records: &[Record], review: &str) -> String {
 
 fn body(state: &RunState, records: &[Record], review: &str, published: bool) -> String {
     let starts = starts(records);
+    let numbers = numbers(state, records);
 
     let mut body = String::new();
     let last = state.summaries.last();
@@ -56,7 +57,7 @@ fn body(state: &RunState, records: &[Record], review: &str, published: bool) -> 
         let _ = writeln!(body, "Ticket: {ticket}");
     }
     let _ = writeln!(body, "Run: {}", state.id);
-    let _ = writeln!(body, "Cost: {}", Spent::of(records));
+    let _ = writeln!(body, "Cost: {}", numbers.spent);
     if let Some(failure) = &state.failure {
         let _ = writeln!(body, "Failed: {}", failure.trim().replace('\n', " / "));
     }
@@ -172,32 +173,26 @@ fn body(state: &RunState, records: &[Record], review: &str, published: bool) -> 
 
     body.push_str("\n## Review\n\n");
     body.push_str(&review_summary(review));
-    body.push_str(&addons_given(records));
+    body.push_str(&addons_given(&numbers.addons));
     body
 }
 
 /// Profile §9: what each start was given, so the eval can tell which add-ons help.
-fn addons_given(records: &[Record]) -> String {
+fn addons_given(starts: &[StartAddons]) -> String {
     let mut text = String::from("\n## Add-ons\n\n");
     let mut any = false;
-    for record in records {
-        if let Event::StageStarted {
-            stage,
-            round,
-            launch,
-            addons,
-            ..
-        } = &record.event
-            && !addons.is_empty()
-        {
-            any = true;
-            let mut what = format!("`{stage}`, round {round}");
-            if *launch > 1 {
-                let _ = write!(what, ", start {launch}");
-            }
-            let paths: Vec<String> = addons.iter().map(|path| format!("`{path}`")).collect();
-            let _ = writeln!(text, "- {what}: {}", paths.join(", "));
+    for start in starts.iter().filter(|start| !start.addons.is_empty()) {
+        any = true;
+        let mut what = format!("`{}`, round {}", start.stage, start.round);
+        if start.launch > 1 {
+            let _ = write!(what, ", start {}", start.launch);
         }
+        let paths: Vec<String> = start
+            .addons
+            .iter()
+            .map(|path| format!("`{path}`"))
+            .collect();
+        let _ = writeln!(text, "- {what}: {}", paths.join(", "));
     }
     if !any {
         text.push_str("None.\n");
@@ -479,8 +474,12 @@ pub struct Spent {
 impl Spent {
     /// From the run's events.
     pub fn of(records: &[Record]) -> Spent {
+        Spent::sum(&starts(records))
+    }
+
+    fn sum(starts: &[Start]) -> Spent {
         let mut spent = Spent::default();
-        for start in starts(records) {
+        for start in starts {
             match start.cost_usd {
                 Some(cost) => spent.usd += cost,
                 None => spent.without_cost += 1,
@@ -506,6 +505,108 @@ impl std::fmt::Display for Spent {
             at_least(self.without_turns),
             self.turns
         )
+    }
+}
+
+/// How a run stands, for its numbers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ending {
+    /// An edge reached `end`.
+    Done,
+    /// Stopped at an escalation, or stuck.
+    Failed,
+    /// Waits for a person: the kind of every open item, in the order they opened.
+    Waiting(Vec<ItemKind>),
+    /// Not driven yet, or stopped between steps.
+    Running,
+}
+
+/// The add-ons one stage start was given (profile §9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartAddons {
+    /// The stage.
+    pub stage: String,
+    /// Its round.
+    pub round: u64,
+    /// The launch within the round.
+    pub launch: u64,
+    /// The add-ons' paths; empty when it was given none.
+    pub addons: Vec<String>,
+}
+
+/// A run's numbers, from its events and state: what `result.md` shows and a trial of the eval
+/// reports (DESIGN §7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunNumbers {
+    /// How the run stands.
+    pub ending: Ending,
+    /// Every `stage-started` after a stage's first: new rounds, restarts after an interruption
+    /// and sessions resumed with answers alike.
+    pub restarts: u64,
+    /// Escalations opened.
+    pub escalations: u64,
+    /// Cost and turns of every start that ended, the foreman's included.
+    pub spent: Spent,
+    /// The time of every start that ended, in minutes.
+    pub minutes: f64,
+    /// Starts whose time is unknown: `minutes` is a lower bound.
+    pub without_time: usize,
+    /// What each stage start was given, in the order they started.
+    pub addons: Vec<StartAddons>,
+}
+
+/// A run's numbers. The one source for them: `result.md` and the eval both read them here.
+pub fn numbers(state: &RunState, records: &[Record]) -> RunNumbers {
+    let starts = starts(records);
+    let (mut seconds, mut without_time) = (0.0, 0);
+    for start in &starts {
+        match start.seconds {
+            Some(s) => seconds += s,
+            None => without_time += 1,
+        }
+    }
+    let mut started: std::collections::BTreeSet<&str> = Default::default();
+    let (mut restarts, mut escalations) = (0, 0);
+    let mut addons = Vec::new();
+    for record in records {
+        match &record.event {
+            Event::StageStarted {
+                stage,
+                round,
+                launch,
+                addons: given,
+                ..
+            } => {
+                if !started.insert(stage) {
+                    restarts += 1;
+                }
+                addons.push(StartAddons {
+                    stage: stage.clone(),
+                    round: *round,
+                    launch: *launch,
+                    addons: given.clone(),
+                });
+            }
+            Event::ItemOpened(item) if item.kind == ItemKind::Escalation => escalations += 1,
+            _ => {}
+        }
+    }
+    let ending = match state.status {
+        Status::Done => Ending::Done,
+        Status::Failed => Ending::Failed,
+        Status::Waiting | Status::Escalated => {
+            Ending::Waiting(state.open_items().map(|item| item.kind).collect())
+        }
+        Status::Created | Status::Running => Ending::Running,
+    };
+    RunNumbers {
+        ending,
+        restarts,
+        escalations,
+        spent: Spent::sum(&starts),
+        minutes: seconds / 60.0,
+        without_time,
+        addons,
     }
 }
 
@@ -750,6 +851,20 @@ fn review_summary(text: &str) -> String {
     }
     let _ = writeln!(out, "- Grades: {grades}");
     out
+}
+
+/// A publisher that pushes, opens and reviews nothing, for a run nobody publishes: a trial of
+/// the eval. Chosen in code only; `factory run` has no flag for it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoPublisher;
+
+impl Publisher for NoPublisher {
+    fn publish(&self, _: &PublishRequest) -> SeamResult<Publication> {
+        Ok(Publication {
+            note: "the run was told not to publish".into(),
+            ..Publication::default()
+        })
+    }
 }
 
 /// Pushes to the product repository's `origin` and opens the pull request through `gh api`.

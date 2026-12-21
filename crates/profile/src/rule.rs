@@ -119,6 +119,16 @@ rules! {
     MissingBenchmarkTask => "missing-benchmark-task", Error;
     /// `benchmark-task-schema`: a benchmark task fails the profile's benchmark-task schema.
     BenchmarkTaskSchema => "benchmark-task-schema", Error;
+    /// `benchmark-suite-schema`: a `suite.yaml` fails the OFS benchmark-suite schema.
+    BenchmarkSuiteSchema => "benchmark-suite-schema", Error;
+    /// `unlisted-benchmark-task`: a file in a suite's `tasks/` that the suite's `tasks` list
+    /// does not name, so no eval would ever run it.
+    UnlistedBenchmarkTask => "unlisted-benchmark-task", Error;
+    /// `starting-repo-in-both-lists`: a task names one repository in `startingRepoRefs` and in
+    /// `x-starting-repo-refs` (profile §11).
+    StartingRepoInBothLists => "starting-repo-in-both-lists", Error;
+    /// `missing-hidden-tests`: a task's `x-hidden-tests.from` is not a folder of the factory.
+    MissingHiddenTests => "missing-hidden-tests", Error;
     /// `skill-schema`: a `SKILL.md` frontmatter fails the profile's skill schema.
     SkillSchema => "skill-schema", Error;
     /// `unknown-stage`: an automation or benchmark suite targets a stage the blueprint lacks.

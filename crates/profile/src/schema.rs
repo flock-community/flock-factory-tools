@@ -14,7 +14,7 @@ const OFS_BASE: &str = "https://raw.githubusercontent.com/warpdotdev/open-factor
 const PROFILE_BASE: &str =
     "https://raw.githubusercontent.com/flock-community/open-factory-profile/main/schema/";
 
-const OFS: [(&str, &str); 4] = [
+const OFS: [(&str, &str); 5] = [
     (
         "factory.schema.json",
         include_str!("../spec/open-factory-spec/schemas/factory.schema.json"),
@@ -30,6 +30,10 @@ const OFS: [(&str, &str); 4] = [
     (
         "benchmark-task.schema.json",
         include_str!("../spec/open-factory-spec/schemas/benchmark-task.schema.json"),
+    ),
+    (
+        "benchmark-suite.schema.json",
+        include_str!("../spec/open-factory-spec/schemas/benchmark-suite.schema.json"),
     ),
 ];
 
@@ -111,6 +115,7 @@ struct Validators {
     factory: Validator,
     worker: Validator,
     task: Validator,
+    suite: Validator,
     skill: Validator,
     lesson: Validator,
     standing: Validator,
@@ -122,6 +127,10 @@ fn validators() -> &'static Validators {
         factory: compile(&json(PROFILE_FACTORY)).expect("factory schema compiles"),
         worker: compile(&json(PROFILE_WORKER)).expect("worker schema compiles"),
         task: compile(&json(PROFILE_TASK)).expect("benchmark task schema compiles"),
+        suite: compile(&serde_json::json!({
+            "$ref": format!("{OFS_BASE}benchmark-suite.schema.json")
+        }))
+        .expect("benchmark suite schema compiles"),
         skill: compile(&json(PROFILE_SKILL)).expect("skill schema compiles"),
         lesson: compile(&addon_def("lesson")).expect("lesson header schema compiles"),
         standing: compile(&addon_def("standing")).expect("guide header schema compiles"),
@@ -147,6 +156,11 @@ pub(crate) fn validate_worker(frontmatter: &Value) -> Vec<SchemaError> {
 /// Validate a benchmark task file against the profile's benchmark-task schema.
 pub(crate) fn validate_task(task: &Value) -> Vec<SchemaError> {
     run(&validators().task, task)
+}
+
+/// Validate a `suite.yaml` against OFS's suite schema; the profile adds no suite keys.
+pub(crate) fn validate_suite(suite: &Value) -> Vec<SchemaError> {
+    run(&validators().suite, suite)
 }
 
 /// Validate a `SKILL.md` frontmatter against the profile's skill schema.

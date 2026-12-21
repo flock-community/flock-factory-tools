@@ -32,7 +32,7 @@ fn sources_name_the_pinned_commits() {
         source("open-factory-profile"),
         (
             "https://github.com/flock-community/open-factory-profile".into(),
-            "2e9de9c86aa9f84ca92636d06490cb8d63b1c1cd".into()
+            "03ffa4cd0258cb9d677fa0e826a2ea22d96dd5c7".into()
         )
     );
 }
@@ -71,6 +71,9 @@ fn exactly_the_reachable_ofs_schemas_are_vendored() {
         .collect();
     let mut seen = BTreeSet::new();
     let mut ofs = BTreeSet::new();
+    // The profile has no suite schema of its own; `suite.yaml` is held to OFS's directly.
+    pending.push(spec().join("open-factory-spec/schemas/benchmark-suite.schema.json"));
+    ofs.insert("benchmark-suite.schema.json".to_string());
     while let Some(path) = pending.pop() {
         if !seen.insert(path.clone()) {
             continue;

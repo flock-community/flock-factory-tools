@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 
 use profile::Factory;
 
+use crate::addons::accepted_addons;
 use crate::error::Error;
 use crate::event::{CheckPurpose, Event, Record};
+use crate::git::{GitWorkspace, files_at, git, head_commit};
 use crate::machine::check_answer;
 use crate::publish::{pull_request, result, title};
 use crate::seam::{Clock, Processes, Publication, PublishRequest, Publisher, Review};
@@ -36,6 +38,9 @@ pub struct NewRun<'a> {
     pub started_from: Option<&'a str>,
     /// What the run keeps of its factory; `None` keeps nothing and loads from `factory_ref`.
     pub keep: Option<&'a Keep>,
+    /// A stage of the blueprint the run enters at, as if a start edge had chosen it; `None`
+    /// starts at `blueprint.start`. For the eval: no `run start` flag sets it.
+    pub entry: Option<&'a str>,
 }
 
 /// What a run copies into its own directory at creation, so that nothing it reads afterwards
@@ -151,6 +156,13 @@ pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store,
             id: new.id.to_string(),
         });
     }
+    if let Some(entry) = new.entry
+        && new.factory.blueprint.stage(entry).is_none()
+    {
+        return Err(Error::Refused(format!(
+            "the run can't enter at `{entry}`: the blueprint has no such stage"
+        )));
+    }
     fs::create_dir_all(runs).map_err(io_error(runs))?;
     // Two `run start` for one ticket at the same moment must not both pass the check below.
     let _guard = exclusive(runs)?;
@@ -203,9 +215,95 @@ pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store,
             started_from: new.started_from.map(str::to_string),
             input: new.input.to_string(),
             input_file: new.input_file.map(str::to_string),
+            entry: new.entry.map(str::to_string),
         },
     }])?;
     store.write_state(&store.state()?)?;
+    Ok(store)
+}
+
+/// The commit a run starts from: `at`, any name git resolves to a commit of `repo`, as its
+/// full name; without `at`, the repository's HEAD.
+pub fn start_commit(repo: &Path, at: Option<&str>) -> Result<String, Error> {
+    let seam = |source| Error::Seam {
+        seam: "workspace",
+        source,
+    };
+    let Some(at) = at else {
+        return head_commit(repo).map_err(seam);
+    };
+    git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{at}^{{commit}}"),
+        ],
+    )
+    .map(|commit| commit.trim().to_string())
+    .map_err(|_| Error::Refused(format!("`{at}` is not a commit of the product repository")))
+}
+
+/// Profile §9: the accepted add-ons of `factory`'s folder in `repo` at `commit`, or a refusal
+/// that lists every break. None without `x-addons` or without the folder.
+pub fn addons_at(
+    repo: &Path,
+    commit: &str,
+    factory: &Factory,
+) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let Some(root) = factory.addons.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let mut paths = vec![root];
+    paths.extend(profile::CODEOWNERS);
+    let files = files_at(repo, commit, &paths).map_err(|source| Error::Seam {
+        seam: "workspace",
+        source,
+    })?;
+    accepted_addons(factory, &files).map_err(|breaks| {
+        let list: Vec<String> = breaks.iter().map(|b| format!("- {b}")).collect();
+        Error::Refused(format!(
+            "the add-on folder `{root}/` at {} breaks the rules of profile §9; fix and commit it, then start again (`factory doctor` lists the same):\n{}",
+            &commit[..commit.len().min(12)],
+            list.join("\n")
+        ))
+    })
+}
+
+/// [`create`], with the run's branch and worktree cut at `commit` of `repo` and, when the run
+/// keeps its factory, the add-ons accepted at that commit kept with it: whatever the working
+/// tree or HEAD hold, the run starts from that commit. A run without its worktree can't be
+/// driven, so a failure leaves no run directory.
+pub fn start(
+    runs: &Path,
+    new: &NewRun<'_>,
+    repo: &Path,
+    commit: &str,
+    clock: &dyn Clock,
+) -> Result<Store, Error> {
+    let kept = match new.keep {
+        Some(keep) => Some(Keep {
+            addons: addons_at(repo, commit, new.factory)?,
+            ..keep.clone()
+        }),
+        None => None,
+    };
+    let store = create(
+        runs,
+        &NewRun {
+            keep: kept.as_ref(),
+            ..*new
+        },
+        clock,
+    )?;
+    if let Err(source) = GitWorkspace::create_at(repo, new.branch, &store.worktree(), commit) {
+        let _ = fs::remove_dir_all(store.dir());
+        return Err(Error::Seam {
+            seam: "workspace",
+            source,
+        });
+    }
     Ok(store)
 }
 

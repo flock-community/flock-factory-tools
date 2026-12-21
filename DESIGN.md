@@ -287,7 +287,7 @@ It answers one question with numbers: is the factory at `head` worse than at `ba
 - a run may enter at a named stage instead of `blueprint.start` (OFS lets a benchmark do that); the stage must exist;
 - a run may start at a named commit instead of `HEAD`;
 - a publisher that does nothing, chosen in code, never by a flag of `factory run`;
-- one function that gives a run's numbers from its events and state (restarts, escalations, cost, turns, minutes, add-ons), which `result.md` and the eval both use.
+- one function that gives a run's numbers from its events and state (restarts, escalations, cost, turns, minutes, add-ons), which `result.md` and the eval both use. A restart is every start of a stage after its first: a new round, a start after an interruption and a session resumed with answers alike.
 
 **What the profile crate gets:** suites and tasks as data (the starting refs of both lists, the hidden tests, the task's checks, `x-learning.accept`), `suite.yaml` checked against the OFS suite schema, and a task file that its suite doesn't list reported.
 

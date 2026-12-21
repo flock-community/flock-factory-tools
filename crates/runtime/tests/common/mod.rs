@@ -115,6 +115,7 @@ pub fn exit(code: i32) -> LaunchResult {
 
 /// One second later on every call, so every event has its own time and the ORF fold keeps the
 /// order of writing.
+#[derive(Default)]
 pub struct FakeClock(AtomicU64);
 
 impl Clock for FakeClock {
@@ -763,6 +764,11 @@ impl World {
         World::kept(temp(name).join("runs"), factory, ticket, Some(&keep))
     }
 
+    /// A run that enters the blueprint at `entry`, as a trial of the eval does.
+    pub fn entering(name: &str, factory: Factory, entry: &str) -> World {
+        World::kept_entering(temp(name).join("runs"), factory, None, None, Some(entry))
+    }
+
     fn at(runs: PathBuf, factory: Factory, ticket: Option<&str>) -> World {
         World::kept(runs, factory, ticket, None)
     }
@@ -772,6 +778,16 @@ impl World {
         factory: Factory,
         ticket: Option<&str>,
         keep: Option<&runtime::Keep>,
+    ) -> World {
+        World::kept_entering(runs, factory, ticket, keep, None)
+    }
+
+    fn kept_entering(
+        runs: PathBuf,
+        factory: Factory,
+        ticket: Option<&str>,
+        keep: Option<&runtime::Keep>,
+        entry: Option<&str>,
     ) -> World {
         let clock = Arc::new(FakeClock(AtomicU64::new(0)));
         let store = runtime::create(
@@ -786,6 +802,7 @@ impl World {
                 branch: "factory/run-1",
                 started_from: None,
                 keep,
+                entry,
             },
             clock.as_ref(),
         )

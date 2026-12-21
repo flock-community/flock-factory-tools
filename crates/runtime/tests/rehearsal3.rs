@@ -204,6 +204,7 @@ fn the_foreman_choosing_the_start_is_told_how_the_run_was_started() {
             branch: "factory/run-2",
             started_from: None,
             keep: None,
+            entry: None,
         },
         w.clock.as_ref(),
     )
@@ -328,6 +329,7 @@ fn a_close_that_reaches_the_machine_after_the_run_ended_is_kept_until_it_is_publ
         started_from: None,
         input: "An idea.".into(),
         input_file: None,
+        entry: None,
     };
     let done = [created, runtime::Event::RunDone];
     let state = runtime::rebuild(&done).unwrap();

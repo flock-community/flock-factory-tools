@@ -717,6 +717,7 @@ fn a_pull_request_without_answers_has_no_answers_section() {
         started_from: None,
         input: "An idea.".into(),
         input_file: None,
+        entry: None,
     };
     let state = runtime::rebuild([&created]).unwrap();
     let (_, body) = runtime::pull_request(&state, &[], "");

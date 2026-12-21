@@ -91,6 +91,10 @@ pub enum Event {
         /// The file the input was read from; `None` for an idea.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_file: Option<String>,
+        /// The stage the run enters at instead of `blueprint.start`; absent for a run from the
+        /// start and in runs from before it was recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry: Option<String>,
     },
     /// The first drive: the review got its first `diff` event.
     RunStarted {

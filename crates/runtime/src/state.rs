@@ -72,6 +72,9 @@ pub struct RunState {
     /// The file the input was read from; `None` for an idea.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_file: Option<String>,
+    /// The stage the run enters at instead of `blueprint.start`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
     /// Where the run is.
     pub status: Status,
     /// Why the run failed.
@@ -864,6 +867,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         started_from,
         input,
         input_file,
+        entry,
     } = events.next()?
     else {
         return None;
@@ -876,6 +880,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         started_from: started_from.clone(),
         input: input.clone(),
         input_file: input_file.clone(),
+        entry: entry.clone(),
         status: Status::Created,
         failure: None,
         base: None,

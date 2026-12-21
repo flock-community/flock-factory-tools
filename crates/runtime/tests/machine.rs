@@ -104,6 +104,8 @@ fn factory(start: Edges, stages: Vec<Stage>) -> Factory {
         mcp_servers: None,
         secrets: None,
         learning: None,
+        accept: None,
+        suites: Vec::new(),
         skill_sources: None,
         tags: Vec::new(),
         addons: None,
@@ -181,6 +183,7 @@ impl Sim {
             started_from: None,
             input: "An idea.".into(),
             input_file: None,
+            entry: None,
         };
         Sim {
             state: rebuild([&created]).unwrap(),

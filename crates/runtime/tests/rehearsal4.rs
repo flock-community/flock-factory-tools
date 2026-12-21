@@ -271,6 +271,7 @@ fn headings_in_the_run_input_sit_under_run_input() {
             branch: "factory/run-2",
             started_from: None,
             keep: None,
+            entry: None,
         },
         w.clock.as_ref(),
     )

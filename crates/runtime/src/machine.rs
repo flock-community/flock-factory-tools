@@ -5,6 +5,7 @@
 //! with a [`Fact`]; [`handle`] turns the fact into events and goes on as far as it can without
 //! another effect.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -436,27 +437,34 @@ fn next_for(factory: &Factory, state: &RunState, origin: &Option<String>) -> Nex
             Some(check) if !check.checks.is_empty() => {
                 Next::Checks(stage.name.clone(), check.checks.clone())
             }
-            _ => after_checks(factory, origin, stage),
+            _ => after_checks(factory, state, origin, stage),
         },
-        (Phase::Checked, Some(stage)) => after_checks(factory, origin, stage),
-        (Phase::Passed, _) if edges_of(factory, origin).is_some() => edges(factory, origin),
-        (Phase::Choosing { .. }, _) if edges_of(factory, origin).is_some() => {
+        (Phase::Checked, Some(stage)) => after_checks(factory, state, origin, stage),
+        (Phase::Passed, _) if edges_of(factory, state, origin).is_some() => {
+            edges(factory, state, origin)
+        }
+        (Phase::Choosing { .. }, _) if edges_of(factory, state, origin).is_some() => {
             Next::Choose(origin.clone())
         }
         _ => broken(),
     }
 }
 
-fn after_checks(factory: &Factory, origin: &Option<String>, stage: &Stage) -> Next {
+fn after_checks(
+    factory: &Factory,
+    state: &RunState,
+    origin: &Option<String>,
+    stage: &Stage,
+) -> Next {
     if stage.gates.is_empty() {
-        edges(factory, origin)
+        edges(factory, state, origin)
     } else {
         Next::Gates(stage.name.clone())
     }
 }
 
-fn edges(factory: &Factory, origin: &Option<String>) -> Next {
-    let checks = edge_checks(factory, origin);
+fn edges(factory: &Factory, state: &RunState, origin: &Option<String>) -> Next {
+    let checks = edge_checks(factory, state, origin);
     if checks.is_empty() {
         Next::Route(origin.clone())
     } else {
@@ -464,16 +472,27 @@ fn edges(factory: &Factory, origin: &Option<String>) -> Next {
     }
 }
 
-fn edges_of<'a>(factory: &'a Factory, origin: &Option<String>) -> Option<&'a Edges> {
+fn edges_of<'a>(
+    factory: &'a Factory,
+    state: &RunState,
+    origin: &Option<String>,
+) -> Option<Cow<'a, Edges>> {
     match origin {
-        Some(name) => factory.blueprint.stage(name).map(|stage| &stage.to),
-        None => Some(&factory.blueprint.start),
+        Some(name) => factory
+            .blueprint
+            .stage(name)
+            .map(|stage| Cow::Borrowed(&stage.to)),
+        // OFS lets a benchmark enter at a stage: the start then has one edge, to it.
+        None => Some(match &state.entry {
+            Some(entry) => Cow::Owned(Edges::To(Target::Stage(entry.clone()))),
+            None => Cow::Borrowed(&factory.blueprint.start),
+        }),
     }
 }
 
 /// The checks among the edges' `x-when`, in edge order.
-fn edge_checks(factory: &Factory, origin: &Option<String>) -> Vec<Check> {
-    match edges_of(factory, origin) {
+fn edge_checks(factory: &Factory, state: &RunState, origin: &Option<String>) -> Vec<Check> {
+    match edges_of(factory, state, origin).as_deref() {
         Some(Edges::When(list)) => list
             .iter()
             .filter_map(|edge| match &edge.x_when {
@@ -1249,7 +1268,7 @@ impl Turn<'_> {
     /// made it hold. `results` are those of the edges' checks, in order.
     fn holding(&self, origin: &Option<String>, results: &[CheckResult]) -> Vec<(String, bool)> {
         let mut targets = Vec::new();
-        match edges_of(self.factory, origin) {
+        match edges_of(self.factory, &self.state, origin).as_deref() {
             Some(Edges::To(target)) => targets.push((target_name(target), false)),
             Some(Edges::When(list)) => {
                 let mut results = results.iter();

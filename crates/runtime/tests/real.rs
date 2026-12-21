@@ -125,6 +125,117 @@ fn a_repository_without_a_commit_has_no_head_to_cut_from() {
     assert!(refused.to_string().contains("no commit yet"), "{refused}");
 }
 
+const GUIDE: &str = "factory/workers/builder/guide-01-small-changes.md";
+
+fn guide(text: &str) -> String {
+    format!("---\nstatus: accepted\n---\n{text}\n")
+}
+
+/// The fixture factory with the add-on folder `factory`.
+fn with_addons() -> profile::Factory {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../profile/spec/open-factory-profile/examples/flock-factory");
+    let mut factory = profile::load(&dir).factory.unwrap();
+    factory.addons = Some("factory".into());
+    factory
+}
+
+#[test]
+fn a_run_starts_at_a_named_commit_with_that_commits_add_ons() {
+    let repo = Repo::new("start-at");
+    let factory = with_addons();
+    let commit = |text: &str| {
+        fs::create_dir_all(repo.0.join(GUIDE).parent().unwrap()).unwrap();
+        fs::write(repo.0.join(GUIDE), guide(text)).unwrap();
+        fs::write(repo.0.join("README.md"), format!("{text}\n")).unwrap();
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", text]);
+        repo.git(&["rev-parse", "HEAD"]).trim().to_string()
+    };
+    let first = commit("Keep each change small.");
+    let head = commit("Make every change large.");
+    assert_eq!(runtime::start_commit(&repo.0, None).unwrap(), head);
+    let short = &first[..12];
+    assert_eq!(runtime::start_commit(&repo.0, Some(short)).unwrap(), first);
+    let refused = runtime::start_commit(&repo.0, Some("no-such-ref")).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "`no-such-ref` is not a commit of the product repository"
+    );
+
+    let keep = runtime::Keep {
+        factory: factory.root.clone(),
+        ..runtime::Keep::default()
+    };
+    let new = runtime::NewRun {
+        id: "r1",
+        factory: &factory,
+        factory_ref: "examples/flock-factory",
+        input: "An idea.",
+        input_file: None,
+        ticket: None,
+        branch: "factory/r1",
+        started_from: None,
+        keep: Some(&keep),
+        entry: None,
+    };
+    let runs = repo.0.join(".factory/runs");
+    let store = runtime::start(&runs, &new, &repo.0, &first, &runtime::SystemClock).unwrap();
+    assert_eq!(repo.git(&["rev-parse", "factory/r1"]).trim(), first);
+    assert_eq!(
+        fs::read_to_string(store.worktree().join("README.md")).unwrap(),
+        "Keep each change small.\n"
+    );
+    assert_eq!(
+        fs::read_to_string(store.addons_copy().join(GUIDE)).unwrap(),
+        guide("Keep each change small.")
+    );
+    // The repository's own checkout stays where it was.
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]).trim(), head);
+}
+
+#[test]
+fn a_run_whose_commit_has_broken_add_ons_is_not_created() {
+    let repo = Repo::new("start-broken");
+    let factory = with_addons();
+    fs::create_dir_all(repo.0.join("factory/stages/nowhere")).unwrap();
+    fs::write(
+        repo.0.join("factory/stages/nowhere/guide-01-lost.md"),
+        guide("Lost."),
+    )
+    .unwrap();
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "broken"]);
+    let head = runtime::start_commit(&repo.0, None).unwrap();
+    let keep = runtime::Keep {
+        factory: factory.root.clone(),
+        ..runtime::Keep::default()
+    };
+    let new = runtime::NewRun {
+        id: "r1",
+        factory: &factory,
+        factory_ref: "examples/flock-factory",
+        input: "An idea.",
+        input_file: None,
+        ticket: None,
+        branch: "factory/r1",
+        started_from: None,
+        keep: Some(&keep),
+        entry: None,
+    };
+    let runs = repo.0.join(".factory/runs");
+    let refused = runtime::start(&runs, &new, &repo.0, &head, &runtime::SystemClock)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        refused.contains("- factory/stages/nowhere: a folder that names no stage of the factory"),
+        "{refused}"
+    );
+    assert!(!runs.join("r1").exists());
+    assert!(repo.git(&["branch", "--list", "factory/r1"]).is_empty());
+}
+
 #[test]
 fn the_exclude_entry_is_written_once() {
     let repo = Repo::new("exclude");

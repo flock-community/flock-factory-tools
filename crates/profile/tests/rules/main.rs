@@ -280,6 +280,40 @@ fn case(rule: Rule) -> Case {
             );
             ("benchmarks/core/tasks/unknown-store.yaml", Some(10))
         }
+        Rule::BenchmarkSuiteSchema => {
+            edit(
+                &dir,
+                "benchmarks/core/suite.yaml",
+                "stage: prepare\n",
+                "stage: prepare\nrounds: 2\n",
+            );
+            ("benchmarks/core/suite.yaml", Some(4))
+        }
+        Rule::UnlistedBenchmarkTask => {
+            edit(
+                &dir,
+                "benchmarks/core/suite.yaml",
+                "tasks: [unknown-store]",
+                "tasks: []",
+            );
+            ("benchmarks/core/tasks/unknown-store.yaml", Some(1))
+        }
+        Rule::StartingRepoInBothLists => {
+            edit(
+                &dir,
+                "benchmarks/core/tasks/unknown-store.yaml",
+                "x-hidden-tests:",
+                &format!(
+                    "x-starting-repo-refs: [\"github:flock/price-service@{}\"]\nx-hidden-tests:",
+                    "ab".repeat(32)
+                ),
+            );
+            ("benchmarks/core/tasks/unknown-store.yaml", Some(10))
+        }
+        Rule::MissingHiddenTests => {
+            remove(&dir, "benchmarks/core/hidden/unknown-store");
+            ("benchmarks/core/tasks/unknown-store.yaml", Some(11))
+        }
         Rule::SkillSchema => {
             edit(
                 &dir,
@@ -392,6 +426,10 @@ rule_tests! {
     missing_benchmark_suite => MissingBenchmarkSuite,
     missing_benchmark_task => MissingBenchmarkTask,
     benchmark_task_schema => BenchmarkTaskSchema,
+    benchmark_suite_schema => BenchmarkSuiteSchema,
+    unlisted_benchmark_task => UnlistedBenchmarkTask,
+    starting_repo_in_both_lists => StartingRepoInBothLists,
+    missing_hidden_tests => MissingHiddenTests,
     skill_schema => SkillSchema,
     unknown_stage => UnknownStage,
     tag_defined_twice => TagDefinedTwice,
