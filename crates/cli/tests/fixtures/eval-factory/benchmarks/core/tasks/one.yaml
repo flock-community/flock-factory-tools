@@ -8,4 +8,4 @@ x-hidden-tests:
   to: hidden
 x-check:
   checks:
-    - { run: "sh hidden/check.sh" }
+    - { run: "sh check.sh" }

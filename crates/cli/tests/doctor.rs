@@ -693,10 +693,90 @@ fn offline_and_no_run_skip_exactly_their_items() {
     assert_eq!(status(&stdout, "branch protection"), "FAIL", "{stdout}");
     assert!(env.root.join("gh.log").exists());
 
-    let (code, stdout) = env.doctor(&["--offline"]);
+    let (code, stdout) = env.doctor(&["--offline", "--isolation", "none"]);
     assert_eq!(code, 0, "{stdout}");
     assert_eq!(status(&stdout, "check passes `./check.sh`"), "ok");
     assert!(env.root.join("ran").exists(), "the check did not run");
+}
+
+/// The doctor runs each `run` check as a run would: confined, with `run start`'s options.
+#[test]
+fn a_check_that_cannot_run_confined_fails_the_doctor_as_it_would_fail_a_run() {
+    if runtime::find_bwrap().is_none() {
+        eprintln!(
+            "skipped a_check_that_cannot_run_confined_fails_the_doctor_as_it_would_fail_a_run: `bwrap` is not on the PATH"
+        );
+        return;
+    }
+    let env = Env::passing("confined-check");
+    let cache = env.root.join("cache-dir");
+    fs::create_dir_all(&cache).unwrap();
+    env.executable(
+        CHECK,
+        &format!(
+            "#!/bin/sh\ntouch '{}/ran' && test \"${{DOCTOR_CHECK_NEEDS-}}\" = yes\n",
+            cache.display()
+        ),
+    );
+    env.commit("check writes a cache and reads a variable");
+
+    // The default is `run start`'s: bwrap, where the cache is read-only.
+    let doctor = |args: &[&str]| {
+        let mut all = vec!["doctor", "--offline"];
+        all.extend(args);
+        let output = env
+            .command(env!("CARGO_BIN_EXE_factory"))
+            .env("DOCTOR_CHECK_NEEDS", "yes")
+            .args(&all)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            String::from_utf8(output.stdout).unwrap(),
+        )
+    };
+    let (code, stdout) = doctor(&[]);
+    assert_eq!(code, 1, "{stdout}");
+    let failed = block(&stdout, "check passes `./check.sh`");
+    assert!(failed.contains("Read-only file system"), "{failed}");
+    assert!(
+        failed.contains("it ran as a run's check would, in bwrap (bwrap), so a folder it writes outside the repository needs `--writable` and a variable it reads `--env`"),
+        "{failed}"
+    );
+    assert!(
+        line(&stdout, "isolation").is_some_and(|l| l.contains("the run checks above ran in it")),
+        "{stdout}"
+    );
+
+    // Writable, but the variable is not on the list.
+    let writable = cache.to_str().unwrap();
+    let (code, stdout) = doctor(&["--writable", writable]);
+    assert_eq!(code, 1, "{stdout}");
+    assert_eq!(status(&stdout, "check passes `./check.sh`"), "FAIL");
+
+    // With both, as `run start` would be given them.
+    let (code, stdout) = doctor(&["--writable", writable, "--env", "DOCTOR_CHECK_NEEDS"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(status(&stdout, "check passes `./check.sh`"), "ok");
+    assert!(
+        line(&stdout, "isolation").is_some_and(|l| l.contains(&format!(
+            "write the worktree, {writable}, and get a listed environment with DOCTOR_CHECK_NEEDS"
+        ))),
+        "{stdout}"
+    );
+
+    // Unconfined, as `--isolation none` asks.
+    let (code, stdout) = doctor(&["--isolation", "none"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(
+        line(&stdout, "isolation"),
+        Some(
+            "ok   isolation: a run started here with `--isolation none` gets none: workers and checks run as this user, with this user's environment and home, as the run checks above did"
+        )
+    );
+    // A kind that is not one is refused as `run start` refuses it.
+    let (code, _) = doctor(&["--isolation", "docker"]);
+    assert_eq!(code, 2);
 }
 
 #[test]

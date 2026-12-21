@@ -30,6 +30,19 @@ impl Drop for Env {
     }
 }
 
+/// The product's own check, as `./gradlew check` is: it runs whatever tests are there, the
+/// hidden ones once they are copied in. `EVAL_TEST_BROKEN` plays a machine it can't build on.
+const PRODUCT_CHECK: &str = r#"if [ -n "${EVAL_TEST_BROKEN-}" ]; then
+  echo "> Task :frontend:yarn"
+  echo "error Error: EACCES: permission denied, open '/root/.npmrc'"
+  exit 1
+fi
+for test in hidden/*.sh; do
+  [ -e "$test" ] || continue
+  sh "$test" || exit 1
+done
+"#;
+
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval-factory")
 }
@@ -85,6 +98,7 @@ impl Env {
         fs::write(env.product.join("README.md"), "A product.\n").unwrap();
         fs::write(env.product.join("src/main.txt"), "main\n").unwrap();
         fs::write(env.product.join(".gitignore"), "build/\n").unwrap();
+        fs::write(env.product.join("check.sh"), PRODUCT_CHECK).unwrap();
         env.git(&env.product, &["add", "."]);
         env.git(&env.product, &["commit", "-q", "-m", "first"]);
         env.start = env
@@ -275,7 +289,9 @@ fn a_passing_eval_holds_and_its_results_are_kept_and_reused() {
         first.1
     );
     assert!(
-        first.1.contains("4 of 4 trials ran now; 0 were reused"),
+        first.1.contains(
+            "Trials run now: 4. Reused from an earlier eval: 0. Shared by base and head (the same tree): 0."
+        ),
         "{}",
         first.1
     );
@@ -293,7 +309,8 @@ fn a_passing_eval_holds_and_its_results_are_kept_and_reused() {
     let result = &env.results()[0];
     assert_eq!(result["passed"], true);
     assert_eq!(result["ending"], "done");
-    assert_eq!(result["checks"][0]["check"], "sh hidden/check.sh");
+    assert_eq!(result["checks"][0]["check"], "sh check.sh");
+    assert_eq!(result["isolation"]["kind"], "none");
     // The fake reports 0.02 USD, 2 turns and 1.5 s per start: build and review.
     assert_eq!(result["turns"], 4);
     assert_eq!(result["addons"][0]["stage"], "build");
@@ -303,7 +320,7 @@ fn a_passing_eval_holds_and_its_results_are_kept_and_reused() {
     ok(&second);
     assert_eq!(env.starts("builder"), 4);
     assert!(
-        second.1.contains("0 of 4 trials ran now; 4 were reused from an earlier eval: base `one` #1, head `one` #1, base `one` #2, head `one` #2."),
+        second.1.contains("Trials run now: 0. Reused from an earlier eval: 4 (base `one` #1, head `one` #1, base `one` #2, head `one` #2). Shared by base and head (the same tree): 0."),
         "{}",
         second.1
     );
@@ -324,11 +341,29 @@ fn the_identity_follows_what_a_run_reads_and_the_task_for_both_versions() {
     let (base, head) = env.two_versions();
     env.builds();
 
-    // One version against itself: the second trial is the first one's result.
-    ok(&env.eval(&["--base", &base, "--head", &base, "--runs", "1"]));
+    // One version against itself: the second trial is the first one's result, run once.
+    let same = env.eval(&["--base", &base, "--head", &base, "--runs", "1"]);
+    ok(&same);
     assert_eq!(env.starts("builder"), 1);
     assert_eq!(env.results().len(), 1);
     assert_eq!(env.report()["trials"][1]["reused"], false);
+    assert_eq!(env.report()["trials"][1]["shared"], true);
+    assert!(
+        same.1.contains(
+            "Trials run now: 1. Reused from an earlier eval: 0. Shared by base and head (the same tree): 1."
+        ),
+        "{}",
+        same.1
+    );
+    let again = env.eval(&["--base", &base, "--head", &base, "--runs", "1"]);
+    ok(&again);
+    assert!(
+        again.1.contains(
+            "Trials run now: 0. Reused from an earlier eval: 1 (base `one` #1). Shared by base and head (the same tree): 1."
+        ),
+        "{}",
+        again.1
+    );
 
     // Another worker prompt is another identity.
     ok(&env.eval(&["--base", &base, "--head", &head, "--runs", "1"]));
@@ -393,7 +428,9 @@ fn an_eval_cut_off_goes_on_where_it_stopped() {
     ok(&again);
     assert_eq!(env.starts("builder"), 6);
     assert!(
-        again.1.contains("2 of 4 trials ran now; 2 were reused"),
+        again
+            .1
+            .contains("Trials run now: 2. Reused from an earlier eval: 2 ("),
         "{}",
         again.1
     );
@@ -440,7 +477,7 @@ fn a_worse_head_does_not_hold_and_names_the_task_with_the_failing_check() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("- head `one` #1: check `sh hidden/check.sh` failed."),
+        stdout.contains("- head `one` #1: check `sh check.sh` failed."),
         "{stdout}"
     );
     assert!(
@@ -752,13 +789,182 @@ fn an_eval_confines_its_trials_and_its_hidden_check_as_told() {
     assert_eq!(state["isolation"]["kind"], "bwrap");
     assert_eq!(state["isolation"]["writable"], json!([writable]));
 
-    // The same check, unconfined, sees the token.
-    ok(&eval(
+    assert_eq!(result["isolation"]["kind"], "bwrap");
+    assert_eq!(result["isolation"]["writable"], json!([writable]));
+    // Kept for the same confinement, in any order of its options.
+    let reordered = [
+        "--isolation",
+        "bwrap",
+        "--writable",
+        writable,
+        "--env",
+        "FACTORY_TEST_WORKER_SCRIPT",
+    ];
+    ok(&eval(&reordered, &[]));
+    assert_eq!(env.starts("builder"), 1);
+
+    // The same check, unconfined, sees the token: another confinement runs again, no --fresh.
+    let (code, stdout, stderr) = eval(
         &["--isolation", "none", "--env", "FACTORY_TEST_WORKER_SCRIPT"],
-        &["--fresh"],
-    ));
+        &[],
+    );
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert_eq!(env.starts("builder"), 2);
+    assert!(
+        stderr.contains(&format!(
+            "base one #1: kept from another confinement (bwrap, writable: {writable}, env: FACTORY_TEST_WORKER_SCRIPT), run again"
+        )),
+        "{stderr}"
+    );
     let result = &env.results()[0];
+    assert_eq!(result["isolation"]["kind"], "none");
     assert_eq!(result["passed"], false, "{result}");
     let checked = result["checks"][0]["output"].as_str().unwrap();
     assert!(checked.contains("GH_TOKEN is visible"), "{checked}");
+}
+
+#[test]
+fn a_task_that_does_not_pass_its_checks_at_its_start_stops_the_eval_before_any_worker() {
+    let env = Env::new("ground");
+    let (base, head) = env.two_versions();
+    env.builds();
+    let broken = |args: &[&str]| {
+        let repo = format!("example/product={}", env.product.display());
+        let output = env
+            .command(env!("CARGO_BIN_EXE_factory"), &env.root)
+            .env("EVAL_TEST_BROKEN", "1")
+            .arg("eval")
+            .args(["--isolation", "none", "--env", "EVAL_TEST_BROKEN"])
+            .arg(&env.factory)
+            .args(["--repo", &repo, "--out"])
+            .arg(&env.out)
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+
+    let (code, stdout, stderr) = broken(&["--base", &base, "--head", &head]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    let start = &env.start;
+    let clone = fs::canonicalize(&env.out).unwrap().join("ground");
+    for expected in [
+        format!(
+            "factory eval: task `one` does not pass its own checks at its starting commit {start}, before any worker ran: the fault is in this environment or in the task, not in the factory, so no trial was run.\nCheck `sh check.sh` failed in {}/",
+            clone.display()
+        ),
+        "; the end of its output:\n  | > Task :frontend:yarn\n  | error Error: EACCES: permission denied, open '/root/.npmrc'\nIsolation: none.\nGive the build what it needs (`--writable`, `--env`) or fix the task, then run the eval again.\n".to_string(),
+    ] {
+        assert!(stderr.contains(&expected), "{expected}\n---\n{stderr}");
+    }
+    assert_eq!(env.starts("builder"), 0, "no worker ran");
+    assert!(env.results().is_empty());
+    assert!(!env.out.join("clones").exists(), "no trial was cloned");
+    let kept: Vec<_> = fs::read_dir(env.out.join("ground"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .collect();
+    assert!(kept.is_empty(), "a failed ground is not kept");
+
+    // The machine fixed: the ground passes once, then is kept while nothing it depends on
+    // changes; its clone keeps no build output.
+    let first = env.eval(&["--base", &base, "--head", &head, "--runs", "1"]);
+    ok(&first);
+    assert!(
+        first
+            .2
+            .contains("one: checking the ground (its checks at its starting commit)"),
+        "{}",
+        first.2
+    );
+    let grounds: Vec<PathBuf> = fs::read_dir(env.out.join("ground"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    assert_eq!(grounds.len(), 1);
+    let ground: Value = serde_json::from_str(&fs::read_to_string(&grounds[0]).unwrap()).unwrap();
+    assert_eq!(ground["task"], "one");
+    assert_eq!(ground["commit"], start.as_str());
+    assert_eq!(ground["checks"], json!(["sh check.sh"]));
+    assert_eq!(ground["isolation"]["kind"], "none");
+    let ground_clone = grounds[0].with_extension("");
+    assert!(ground_clone.join("check.sh").is_file());
+    assert_eq!(
+        env.git(&ground_clone, &["status", "--porcelain", "--ignored"]),
+        "",
+        "no build output is left"
+    );
+
+    // Another trial of the same task: the ground is kept, not checked again.
+    let second = env.eval(&["--base", &base, "--head", &head, "--runs", "2"]);
+    ok(&second);
+    assert!(
+        second.2.contains("one: ground kept, not checked again"),
+        "{}",
+        second.2
+    );
+    // Everything kept: nothing spends, so the ground is not looked at.
+    let third = env.eval(&["--base", &base, "--head", &head, "--runs", "2"]);
+    ok(&third);
+    assert!(!third.2.contains("ground"), "{}", third.2);
+    // --fresh checks it again, and so does another confinement.
+    let fresh = env.eval(&["--base", &base, "--head", &head, "--runs", "1", "--fresh"]);
+    ok(&fresh);
+    assert!(fresh.2.contains("one: checking the ground"), "{}", fresh.2);
+    let other = env.eval_as(
+        &["--isolation", "none", "--env", "FACTORY_TEST_WORKER_SCRIPT"],
+        &["--base", &base, "--head", &head, "--runs", "1"],
+    );
+    ok(&other);
+    assert!(other.2.contains("one: checking the ground"), "{}", other.2);
+}
+
+#[test]
+fn a_result_kept_from_another_confinement_is_run_again() {
+    let env = Env::new("other-confinement");
+    let (base, head) = env.two_versions();
+    env.builds();
+    ok(&env.eval(&["--base", &base, "--head", &head, "--runs", "1"]));
+    assert_eq!(env.starts("builder"), 2);
+    let with_env = env.eval_as(
+        &["--isolation", "none", "--env", "FACTORY_TEST_WORKER_SCRIPT"],
+        &["--base", &base, "--head", &head, "--runs", "1"],
+    );
+    ok(&with_env);
+    assert_eq!(env.starts("builder"), 4, "no --fresh needed");
+    assert!(
+        with_env
+            .2
+            .contains("base one #1: kept from another confinement (none), run again"),
+        "{}",
+        with_env.2
+    );
+    assert_eq!(
+        env.results()[0]["isolation"]["env"],
+        json!(["FACTORY_TEST_WORKER_SCRIPT"])
+    );
+    // A result from before the confinement was recorded is not taken for this one.
+    for file in fs::read_dir(env.out.join("trials")).unwrap().flatten() {
+        let mut result: Value =
+            serde_json::from_str(&fs::read_to_string(file.path()).unwrap()).unwrap();
+        result.as_object_mut().unwrap().remove("isolation");
+        fs::write(file.path(), result.to_string()).unwrap();
+    }
+    let old = env.eval(&["--base", &base, "--head", &head, "--runs", "1"]);
+    ok(&old);
+    assert_eq!(env.starts("builder"), 6);
+    assert!(
+        old.2
+            .contains("kept from another confinement (not recorded), run again"),
+        "{}",
+        old.2
+    );
 }

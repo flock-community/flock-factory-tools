@@ -187,6 +187,10 @@ pub struct Host<'a> {
     pub vars: &'a [(OsString, OsString)],
     /// `Some(true)` for a folder, `Some(false)` for a file, `None` when nothing is there.
     pub kind: &'a dyn Fn(&Path) -> Option<bool>,
+    /// An empty regular file, bound read-only over each hidden file. Not `/dev/null`:
+    /// bubblewrap's binds are `nodev`, so opening a device node there is refused, and a build
+    /// that reads `~/.npmrc` fails where it should find nothing.
+    pub empty: &'a Path,
 }
 
 /// A confined command: `bwrap` with its arguments, the command after `--`, and the whole
@@ -255,7 +259,7 @@ pub fn plan(
                 Some(true) => push(&[OsStr::new("--tmpfs"), path.as_os_str()]),
                 Some(false) => push(&[
                     OsStr::new("--ro-bind"),
-                    OsStr::new("/dev/null"),
+                    host.empty.as_os_str(),
                     path.as_os_str(),
                 ]),
                 None => {}
@@ -397,19 +401,32 @@ fn confined(
     confinement: &Confinement,
     process: &Process<'_>,
 ) -> io::Result<Command> {
-    let bwrap = find_bwrap().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NO_BWRAP))?;
     let vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    confined_with(command, confinement, process, &vars)
+}
+
+/// [`confined`] with the driver's environment given, so a test can give it a home of its own.
+fn confined_with(
+    command: &Command,
+    confinement: &Confinement,
+    process: &Process<'_>,
+    vars: &[(OsString, OsString)],
+) -> io::Result<Command> {
+    let bwrap = find_bwrap().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NO_BWRAP))?;
     let explicit: Vec<(OsString, Option<OsString>)> = command
         .get_envs()
         .map(|(name, value)| (name.to_os_string(), value.map(OsStr::to_os_string)))
         .collect();
     let kind = |path: &Path| std::fs::metadata(path).ok().map(|m| m.is_dir());
+    let empty = empty_file(confinement.run_dir.as_deref())?;
     let host = Host {
-        vars: &vars,
+        vars,
         kind: &kind,
+        empty: &empty,
     };
+    let home = vars.iter().rev().find(|(n, _)| n == "HOME");
     if process.worker.is_some()
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some((_, home)) = home
     {
         // Bound writable, so it must be there.
         std::fs::create_dir_all(Path::new(&home).join(SESSIONS))?;
@@ -424,6 +441,55 @@ fn confined(
         .envs(plan.env.iter().map(|(n, v)| (n, v)))
         .current_dir(process.worktree);
     Ok(wrapped)
+}
+
+/// The empty file hidden files are bound to: the run's own, in its directory, which nothing
+/// confined can write; without a run (the eval's checks, the doctor's) one per user in the
+/// system's temp folder, reused only while it is this user's, read-only and still empty.
+fn empty_file(run_dir: Option<&Path>) -> io::Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    // Owned by the effective user, as every file this process creates.
+    let uid = std::fs::metadata("/proc/self")?.uid();
+    let path = match run_dir {
+        Some(run_dir) => run_dir.join("empty"),
+        None => std::env::temp_dir().join(format!("factory-empty-{uid}")),
+    };
+    let usable = |path: &Path| {
+        std::fs::symlink_metadata(path).is_ok_and(|found| {
+            found.is_file() && found.len() == 0 && found.uid() == uid && found.mode() & 0o222 == 0
+        })
+    };
+    if usable(&path) {
+        return Ok(path);
+    }
+    match write_empty(&path) {
+        Ok(()) => Ok(path),
+        // The run's own folder: whatever is there is the runtime's, and is made again.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && run_dir.is_some() => {
+            std::fs::remove_file(&path)?;
+            write_empty(&path).map(|()| path)
+        }
+        // Made by a process of this user's in between.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && usable(&path) => Ok(path),
+        // Someone else's under the shared temp folder: never taken, never removed.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(io::Error::other(format!(
+            "{} is there and is not an empty read-only file of this user's; remove it, it stands in for hidden credential files",
+            path.display()
+        ))),
+        Err(e) => Err(e),
+    }
+}
+
+/// Creates `path` empty and read-only from its first moment, so another process that finds it
+/// never finds it writable; refuses one that is already there.
+fn write_empty(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o444)
+        .open(path)
+        .map(drop)
 }
 
 #[cfg(test)]
@@ -456,6 +522,7 @@ mod tests {
     }
 
     const HOME: &str = "/home/ann";
+    const EMPTY: &str = "/tmp/product/.factory/runs/r1/empty";
 
     fn machine(present: &'static [(&'static str, bool)]) -> impl Fn(&Path) -> Option<bool> {
         move |path: &Path| {
@@ -517,6 +584,7 @@ mod tests {
         let host = Host {
             vars: &env,
             kind: &kind,
+            empty: Path::new(EMPTY),
         };
         let plan = plan(&confinement(&[], &[]), &check(), &[], &host);
         let tmp = position(&plan, &["--tmpfs", "/tmp"]);
@@ -549,16 +617,14 @@ mod tests {
         let host = Host {
             vars: &env,
             kind: &kind,
+            empty: Path::new(EMPTY),
         };
         let check = plan(&confinement(&[], &[]), &check(), &[], &host);
         assert!(has(&check, &["--tmpfs", "/home/ann/.ssh"]));
-        assert!(has(&check, &["--ro-bind", "/dev/null", "/home/ann/.netrc"]));
+        assert!(has(&check, &["--ro-bind", EMPTY, "/home/ann/.netrc"]));
         assert!(!words(&check).iter().any(|w| w.ends_with("/.aws")));
         assert!(has(&check, &["--tmpfs", "/home/ann/.claude"]));
-        assert!(has(
-            &check,
-            &["--ro-bind", "/dev/null", "/home/ann/.claude.json"]
-        ));
+        assert!(has(&check, &["--ro-bind", EMPTY, "/home/ann/.claude.json"]));
         assert!(
             !words(&check)
                 .iter()
@@ -581,6 +647,7 @@ mod tests {
         let host = Host {
             vars: &env,
             kind: &kind,
+            empty: Path::new(EMPTY),
         };
         let pass = Vec::new();
         let outbox = Path::new("/tmp/product/.factory/runs/r1/outbox/build-2-1");
@@ -631,6 +698,7 @@ mod tests {
         let host = Host {
             vars: &env,
             kind: &kind,
+            empty: Path::new(EMPTY),
         };
         let names = |plan: &Plan| -> Vec<String> {
             plan.env
@@ -692,6 +760,100 @@ mod tests {
         assert_eq!(worker.var("PATH"), Some(OsStr::new("/factory:/usr/bin")));
         assert_eq!(worker.var(CONFINED), Some(OsStr::new("1")));
         assert_eq!(worker.var(OUTBOX), None, "a foreman has no outbox");
+    }
+
+    /// With real bubblewrap: a hidden file reads as empty, as a build such as yarn expects of a
+    /// missing `~/.npmrc`, and a hidden folder is empty; with a run and without one.
+    #[test]
+    fn a_hidden_file_reads_empty_and_a_hidden_folder_is_empty_inside_bwrap() {
+        if find_bwrap().is_none() {
+            eprintln!(
+                "skipped a_hidden_file_reads_empty_and_a_hidden_folder_is_empty_inside_bwrap: `bwrap` is not on the PATH"
+            );
+            return;
+        }
+        // Outside `/tmp`, which is a fresh one inside: the hidden paths must exist there.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/confine-tests")
+            .join(format!("hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let worktree = root.join("worktree");
+        let run_dir = root.join("run");
+        for dir in [&home.join(".ssh"), &worktree, &run_dir] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let home = root.join("home");
+        std::fs::write(home.join(".npmrc"), "//registry/:_authToken=secret\n").unwrap();
+        std::fs::write(home.join(".claude.json"), "{\"token\":\"secret\"}").unwrap();
+        std::fs::write(home.join(".ssh/id_ed25519"), "secret").unwrap();
+        let vars = vars(&[("HOME", home.to_str().unwrap()), ("PATH", "/usr/bin:/bin")]);
+        let script = r#"cat "$HOME/.npmrc" && echo "npmrc read $(wc -c < "$HOME/.npmrc")"
+cat "$HOME/.claude.json" && echo "claude.json read $(wc -c < "$HOME/.claude.json")"
+echo "ssh $(ls -A "$HOME/.ssh" | wc -l)"
+if (: > "$HOME/.npmrc") 2>/dev/null; then echo "npmrc written"; else echo "npmrc refused"; fi
+"#;
+        for run in [Some(root.join("run")), None] {
+            let confinement = Confinement {
+                isolation: Isolation {
+                    kind: IsolationKind::Bwrap,
+                    ..Isolation::default()
+                },
+                repo: None,
+                run_dir: run.clone(),
+            };
+            let process = Process {
+                worktree: &root.join("worktree"),
+                worker: None,
+            };
+            let mut command = Command::new("sh");
+            command.arg("-c").arg(script);
+            let output = confined_with(&command, &confinement, &process, &vars)
+                .unwrap()
+                .output()
+                .unwrap();
+            let seen = String::from_utf8_lossy(&output.stdout);
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                seen.lines().collect::<Vec<_>>(),
+                [
+                    "npmrc read 0",
+                    "claude.json read 0",
+                    "ssh 0",
+                    "npmrc refused"
+                ],
+                "run dir {run:?}:\n{seen}{errors}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(home.join(".npmrc")).unwrap(),
+            "//registry/:_authToken=secret\n"
+        );
+        assert_eq!(std::fs::metadata(root.join("run/empty")).unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_empty_file_is_made_again_in_a_run_and_reused_without_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let run = std::env::temp_dir().join(format!("confine-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&run);
+        std::fs::create_dir_all(&run).unwrap();
+        let made = empty_file(Some(&run)).unwrap();
+        assert_eq!(made, run.join("empty"));
+        let mode = std::fs::metadata(&made).unwrap().permissions().mode();
+        assert_eq!(mode & 0o222, 0, "read-only: {mode:o}");
+        // Something wrote it: it no longer stands in for an empty file, so it is made again.
+        std::fs::set_permissions(&made, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&made, "token").unwrap();
+        assert_eq!(empty_file(Some(&run)).unwrap(), made);
+        assert_eq!(std::fs::metadata(&made).unwrap().len(), 0);
+        std::fs::remove_dir_all(&run).unwrap();
+
+        let shared = empty_file(None).unwrap();
+        assert_eq!(empty_file(None).unwrap(), shared, "one per user, reused");
+        assert_eq!(std::fs::metadata(&shared).unwrap().len(), 0);
     }
 
     #[test]

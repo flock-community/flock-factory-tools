@@ -84,6 +84,7 @@ fn evaluate(args: EvalArgs) -> Result<u8, Fail> {
         repos,
         out: args.out,
         fresh: args.fresh,
+        isolation: isolation.clone(),
     };
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();

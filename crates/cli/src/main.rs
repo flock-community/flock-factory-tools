@@ -77,6 +77,9 @@ enum Command {
         /// Don't run the factory's `run` checks; still check that their programs exist.
         #[arg(long)]
         no_run: bool,
+        /// The `run` checks run confined as `run start` with these options would confine them.
+        #[command(flatten)]
+        isolation: run::IsolationArgs,
     },
     /// Write the files doctor looks for that are missing, from templates; never overwrites.
     ///
@@ -134,7 +137,8 @@ fn main() -> ExitCode {
             factory,
             offline,
             no_run,
-        } => doctor::doctor(repo, factory, offline, no_run),
+            isolation,
+        } => doctor::doctor(repo, factory, offline, no_run, isolation),
         Command::Init { repo } => doctor::init(repo),
     }
 }

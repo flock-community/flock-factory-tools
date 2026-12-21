@@ -91,6 +91,9 @@ pub struct Trial {
     pub version: String,
     /// Kept from an earlier call, not run now.
     pub reused: bool,
+    /// The other version's trial, listed again: base and head have the same tree.
+    #[serde(default)]
+    pub shared: bool,
     pub result: TrialResult,
 }
 
@@ -249,7 +252,13 @@ impl Report {
         }
         for trial in failed {
             let r = &trial.result;
-            let kept = if trial.reused { " (reused)" } else { "" };
+            let kept = if trial.shared {
+                " (the same trial as the other version's)"
+            } else if trial.reused {
+                " (reused)"
+            } else {
+                ""
+            };
             let why = match (r.ending.as_str(), r.failed_check()) {
                 ("done", Some(check)) => format!("check `{}` failed", check.check),
                 ("done", None) => "no check passed".to_string(),
@@ -274,22 +283,27 @@ impl Report {
                 let _ = writeln!(out, "  ```\n");
             }
         }
-        let reused = self.trials.iter().filter(|t| t.reused).count();
+        // Runs, not rows: a trial shared by both versions ran (or was reused) once.
+        let ran = self
+            .trials
+            .iter()
+            .filter(|t| !t.reused && !t.shared)
+            .count();
+        let reused: Vec<String> = self
+            .trials
+            .iter()
+            .filter(|t| t.reused && !t.shared)
+            .map(|t| format!("{} `{}` #{}", t.version, t.result.task, t.result.trial))
+            .collect();
+        let shared = self.trials.iter().filter(|t| t.shared).count();
         let _ = writeln!(
             out,
-            "\n{} of {} trials ran now; {reused} were reused from an earlier eval{}.",
-            self.trials.len() - reused,
-            self.trials.len(),
-            if reused == 0 {
+            "\nTrials run now: {ran}. Reused from an earlier eval: {}{}. Shared by base and head (the same tree): {shared}.",
+            reused.len(),
+            if reused.is_empty() {
                 String::new()
             } else {
-                let list: Vec<String> = self
-                    .trials
-                    .iter()
-                    .filter(|t| t.reused)
-                    .map(|t| format!("{} `{}` #{}", t.version, t.result.task, t.result.trial))
-                    .collect();
-                format!(": {}", list.join(", "))
+                format!(" ({})", reused.join(", "))
             }
         );
         out

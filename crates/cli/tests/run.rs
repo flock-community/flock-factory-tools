@@ -3050,3 +3050,66 @@ fn run_start_without_bwrap_refuses_unless_told_isolation_none() {
     let (code, stderr) = start(&["--isolation", "none"]);
     assert_eq!(code, 0, "{stderr}");
 }
+
+#[test]
+fn run_start_under_bwrap_refuses_claude_codes_own_sandbox() {
+    if !can_confine("run_start_under_bwrap_refuses_claude_codes_own_sandbox") {
+        return;
+    }
+    let env = Env::new("claude-sandbox");
+    let factory = env.factory.to_str().unwrap();
+    let start = |isolation: &str| {
+        let output = env
+            .command(env!("CARGO_BIN_EXE_factory"), &env.repo)
+            .args(["run", "start", factory, "--idea", "Add a price endpoint."])
+            .args(["--isolation", isolation])
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let claude = env.repo.join(".claude");
+    fs::create_dir_all(&claude).unwrap();
+    for name in ["settings.json", "settings.local.json"] {
+        let file = claude.join(name);
+        let before = fs::read_to_string(&file).ok();
+        let mut settings: Value = before
+            .as_deref()
+            .map(|text| serde_json::from_str(text).unwrap())
+            .unwrap_or_else(|| json!({}));
+        settings["sandbox"] = json!({ "enabled": true });
+        fs::write(&file, settings.to_string()).unwrap();
+        let (code, stderr) = start("bwrap");
+        assert_eq!(code, 2, "{name}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "{} sets `sandbox.enabled: true`, and Claude Code's own sandbox cannot be combined with `--isolation bwrap`",
+                file.display()
+            )),
+            "{stderr}"
+        );
+        assert!(
+            !env.repo.join(".factory/runs").exists()
+                || fs::read_dir(env.repo.join(".factory/runs"))
+                    .unwrap()
+                    .count()
+                    == 0,
+            "nothing is written"
+        );
+        settings["sandbox"] = json!({ "enabled": false });
+        fs::write(&file, settings.to_string()).unwrap();
+    }
+    // Off, the run starts; and unconfined the setting is Claude Code's own business.
+    let (code, stderr) = start("bwrap");
+    assert_eq!(code, 0, "{stderr}");
+    let local = claude.join("settings.local.json");
+    fs::write(
+        &local,
+        json!({ "sandbox": { "enabled": true } }).to_string(),
+    )
+    .unwrap();
+    let (code, stderr) = start("none");
+    assert_eq!(code, 0, "{stderr}");
+}

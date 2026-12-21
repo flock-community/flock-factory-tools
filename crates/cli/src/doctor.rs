@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use doctor::{Options, Written};
 use profile::Factory;
 
-use crate::run::Fail;
+use crate::run::{Fail, IsolationArgs};
 
 /// The main checkout of the git repository holding `repo`, or the one you are in.
 fn repository(repo: Option<PathBuf>) -> Result<PathBuf, Fail> {
@@ -39,8 +39,10 @@ pub fn doctor(
     factory: Option<PathBuf>,
     offline: bool,
     no_run: bool,
+    isolation: IsolationArgs,
 ) -> ExitCode {
     let checked = || -> Result<bool, Fail> {
+        let isolation = isolation.resolve_or_none()?;
         let repo = repository(repo)?;
         let dir = match factory.or_else(|| doctor::synced_factory(&repo)) {
             Some(dir) => dir,
@@ -58,7 +60,11 @@ pub fn doctor(
             }
         };
         let factory = load(&dir)?;
-        let options = Options { offline, no_run };
+        let options = Options {
+            offline,
+            no_run,
+            isolation,
+        };
         Ok(doctor::doctor(&factory, &repo, &options, &mut |item| {
             println!("{item}")
         }))

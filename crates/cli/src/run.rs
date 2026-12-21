@@ -130,6 +130,15 @@ pub struct IsolationArgs {
 }
 
 impl IsolationArgs {
+    /// As [`resolve`](Self::resolve), but where bubblewrap is missing and no kind was asked
+    /// for, `none`: the doctor still reports, and its isolation item says why.
+    pub(crate) fn resolve_or_none(&self) -> Result<Isolation, Fail> {
+        if self.isolation.is_none() && runtime::find_bwrap().is_none() {
+            return Ok(Isolation::default());
+        }
+        self.resolve()
+    }
+
     /// The isolation a run gets, or why it gets none.
     pub(crate) fn resolve(&self) -> Result<Isolation, Fail> {
         let kind = match &self.isolation {
@@ -517,6 +526,14 @@ pub(crate) struct Starting<'a> {
 /// Creates the run at `repo`'s HEAD, as `run start` does; its id, and whether the repository
 /// was synced.
 pub(crate) fn create_run(repo: &Path, s: &Starting<'_>) -> Result<(String, bool), Fail> {
+    if s.isolation.kind == IsolationKind::Bwrap
+        && let Some(file) = claude_sandbox_on(repo)
+    {
+        return Err(Fail::usage(format!(
+            "{} sets `sandbox.enabled: true`, and Claude Code's own sandbox cannot be combined with `--isolation bwrap`: inside bubblewrap it starts and then fails every command with exit 0. Remove the key or set it to false, or start the run with `--isolation none`",
+            file.display()
+        )));
+    }
     let synced = synced_for_start(repo, s.factory)?;
     let seam = |e: runtime::SeamError| Fail::usage(e.to_string());
     let commit = runtime::start_commit(repo, None).map_err(start_failed)?;
@@ -744,6 +761,22 @@ fn secrets(factory: &Factory) -> std::collections::BTreeMap<String, Vec<String>>
             (name.clone(), all)
         })
         .collect()
+}
+
+/// The product's Claude Code settings file that turns Claude Code's own sandbox on, if any (DESIGN
+/// §8). A file that is not JSON is not judged here.
+fn claude_sandbox_on(repo: &Path) -> Option<PathBuf> {
+    ["settings.json", "settings.local.json"]
+        .iter()
+        .map(|name| repo.join(".claude").join(name))
+        .find(|file| {
+            fs::read_to_string(file)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .is_some_and(|settings| {
+                    settings.pointer("/sandbox/enabled") == Some(&serde_json::Value::Bool(true))
+                })
+        })
 }
 
 /// The confinement of the run in `store`, refused when it needs a bubblewrap this machine

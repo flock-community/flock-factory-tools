@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use profile::{Check, HiddenTests};
-use runtime::{CommandRequest, Commands, Ending, ItemKind, Store};
+use runtime::{CommandRequest, Commands, Ending, Isolation, ItemKind, Store};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -70,6 +70,10 @@ pub struct TrialResult {
     pub clone: PathBuf,
     /// The run's directory: its events, state and `result.md`.
     pub run: PathBuf,
+    /// The confinement the run and its checks had. A result from before it was recorded has
+    /// none, and is never reused.
+    #[serde(default)]
+    pub isolation: Option<Isolation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -201,6 +205,7 @@ pub(crate) fn read_run(
                 .collect(),
             clone: clone.to_path_buf(),
             run: run_dir.to_path_buf(),
+            isolation: Some(state.isolation.clone()),
         },
         branch,
     ))
@@ -255,8 +260,11 @@ pub(crate) fn check(
 /// The clone keeps the run's records and its history, not its build output: every untracked
 /// and ignored file but `.factory/` goes, and in a worktree a run left behind, every ignored
 /// one.
-pub(crate) fn clean(clone: &Path, run_dir: &Path) -> Result<(), String> {
+pub(crate) fn clean(clone: &Path, run_dir: Option<&Path>) -> Result<(), String> {
     git(clone, &["clean", "-q", "-f", "-d", "-x", "-e", ".factory"])?;
+    let Some(run_dir) = run_dir else {
+        return Ok(());
+    };
     let worktree = run_dir.join("worktree");
     if worktree.join(".git").exists() {
         git(&worktree, &["clean", "-q", "-f", "-d", "-X"])?;

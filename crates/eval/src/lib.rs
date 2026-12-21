@@ -7,6 +7,7 @@
 //! `factory run` use, so a trial's run is started and driven as any run is.
 
 mod git;
+mod ground;
 mod report;
 mod trial;
 mod version;
@@ -16,8 +17,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use profile::{AcceptRule, Check, Factory, SuiteTarget, Task};
-use runtime::Commands;
+use runtime::{Commands, Isolation};
 
+pub use ground::Ground;
 pub use report::{Report, Stats, TaskRow, Trial, Verdict, Version, rule_name, verdict};
 pub use trial::{CheckOutcome, StartAddons, TrialResult};
 pub use version::Ref;
@@ -40,6 +42,9 @@ pub struct Plan {
     pub out: PathBuf,
     /// Run every trial again, kept or not.
     pub fresh: bool,
+    /// The confinement of every trial and check, as `run start` takes it. Part of what a kept
+    /// result is for.
+    pub isolation: Isolation,
 }
 
 /// What a trial needs from outside the eval: the same loading, sync and run as the command
@@ -188,34 +193,105 @@ pub fn evaluate(
         tasks.push(prepare(task, &slug, head, plan)?);
     }
 
-    // 3. The trials, interleaved by number so that an eval cut off has seen every task.
+    let isolation = normal(&plan.isolation);
+    let identity = |side: &Side, task: &Prepared<'_>, number: u64| {
+        trial::Identity {
+            version: &side.hash,
+            task_file: &task.file,
+            hidden_tests: task.hidden_hash.as_deref(),
+            stage: &stage,
+            commit: &task.commit,
+            number,
+        }
+        .hash()
+    };
     let trials_dir = out.join("trials");
     fs::create_dir_all(&trials_dir).map_err(|e| format!("{}: {e}", trials_dir.display()))?;
-    let mut ran_now: BTreeSet<String> = BTreeSet::new();
-    let mut listed = Vec::new();
+    let kept_file = |identity: &str| trials_dir.join(format!("{identity}.json"));
+
+    // 3. The ground: a task with a trial to run first passes its own checks at its starting
+    //    commit, so an environment that cannot build is not taken for the factory's result.
+    for task in &tasks {
+        let all_kept = !plan.fresh
+            && (1..=runs).all(|number| {
+                versions.iter().all(|side| {
+                    read_kept(&kept_file(&identity(side, task, number)), &isolation).is_ok()
+                })
+            });
+        if all_kept {
+            continue;
+        }
+        if runner.stopped() {
+            return Err(Stop(format!(
+                "stopped before the ground check of task `{}`",
+                task.task.slug
+            )));
+        }
+        note(&format!(
+            "{}: checking the ground (its checks at its starting commit)",
+            task.task.slug
+        ));
+        let ground = ground::Task {
+            slug: &task.task.slug,
+            repo: &task.repo,
+            commit: &task.commit,
+            file: &task.file,
+            checks: &task.checks,
+        };
+        let ran = ground::check(&ground, &isolation, commands, &out, plan.fresh).map_err(Stop)?;
+        if runner.stopped() {
+            return Err(Stop("the eval was stopped".into()));
+        }
+        if !ran {
+            note(&format!(
+                "{}: ground kept, not checked again",
+                task.task.slug
+            ));
+        }
+    }
+
+    // 4. The trials, interleaved by number so that an eval cut off has seen every task.
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut listed: Vec<Trial> = Vec::new();
     for number in 1..=runs {
         for task in &tasks {
             for side in &versions {
-                let identity = trial::Identity {
-                    version: &side.hash,
-                    task_file: &task.file,
-                    hidden_tests: task.hidden_hash.as_deref(),
-                    stage: &stage,
-                    commit: &task.commit,
-                    number,
-                }
-                .hash();
+                let identity = identity(side, task, number);
                 let label = format!("{} {} #{number}", side.label, task.task.slug);
-                let kept_file = trials_dir.join(format!("{identity}.json"));
-                let keep = !plan.fresh || ran_now.contains(&identity);
-                if keep && let Some(result) = read_kept(&kept_file) {
-                    note(&format!("{label}: kept, not run again"));
+                // Base and head with the same tree: one trial, counted once.
+                if !seen.insert(identity.clone()) {
+                    let first = listed
+                        .iter()
+                        .find(|t| t.result.identity == identity)
+                        .map(|t| t.result.clone())
+                        .ok_or_else(|| Stop(format!("trial {label} lost its result")))?;
+                    note(&format!("{label}: the same trial as the other version's"));
                     listed.push(Trial {
                         version: side.label.to_string(),
-                        reused: !ran_now.contains(&identity),
-                        result,
+                        reused: false,
+                        shared: true,
+                        result: first,
                     });
                     continue;
+                }
+                let kept_file = kept_file(&identity);
+                if !plan.fresh {
+                    match read_kept(&kept_file, &isolation) {
+                        Ok(result) => {
+                            note(&format!("{label}: kept, not run again"));
+                            listed.push(Trial {
+                                version: side.label.to_string(),
+                                reused: true,
+                                shared: false,
+                                result,
+                            });
+                            continue;
+                        }
+                        Err(Some(other)) => note(&format!(
+                            "{label}: kept from another confinement ({other}), run again"
+                        )),
+                        Err(None) => {}
+                    }
                 }
                 if runner.stopped() {
                     return Err(Stop(format!("stopped before trial {label}")));
@@ -238,17 +314,17 @@ pub fn evaluate(
                     }
                 ));
                 write_kept(&kept_file, &result)?;
-                ran_now.insert(identity);
                 listed.push(Trial {
                     version: side.label.to_string(),
                     reused: false,
+                    shared: false,
                     result,
                 });
             }
         }
     }
 
-    // 4. The report.
+    // 5. The report.
     let rows: Vec<TaskRow> = tasks
         .iter()
         .map(|task| {
@@ -408,13 +484,30 @@ fn run_trial(
     if runner.stopped() {
         return Err("the eval was stopped".into());
     }
-    trial::clean(&clone, &run_dir)?;
+    trial::clean(&clone, Some(&run_dir))?;
     Ok(result)
 }
 
-fn read_kept(file: &Path) -> Option<TrialResult> {
-    let text = fs::read_to_string(file).ok()?;
-    serde_json::from_str(&text).ok()
+/// A kept result for `isolation`; else, when one is kept for another confinement, that one's
+/// description.
+fn read_kept(file: &Path, isolation: &Isolation) -> Result<TrialResult, Option<String>> {
+    let text = fs::read_to_string(file).map_err(|_| None)?;
+    let result: TrialResult = serde_json::from_str(&text).map_err(|_| None)?;
+    match &result.isolation {
+        Some(kept) if normal(kept) == *isolation => Ok(result),
+        Some(kept) => Err(Some(ground::describe(kept))),
+        None => Err(Some("not recorded".into())),
+    }
+}
+
+/// The same confinement whatever order its folders and names were given in.
+fn normal(isolation: &Isolation) -> Isolation {
+    let mut normal = isolation.clone();
+    normal.writable.sort();
+    normal.writable.dedup();
+    normal.env.sort();
+    normal.env.dedup();
+    normal
 }
 
 /// Written whole or not at all: a result file that exists is a finished trial.
@@ -423,7 +516,7 @@ fn write_kept(file: &Path, result: &TrialResult) -> Result<(), Stop> {
     write(file, &(json + "\n"))
 }
 
-fn write(file: &Path, text: &str) -> Result<(), Stop> {
+pub(crate) fn write(file: &Path, text: &str) -> Result<(), Stop> {
     let partial = file.with_extension("partial");
     fs::write(&partial, text).map_err(|e| format!("{}: {e}", partial.display()))?;
     fs::rename(&partial, file).map_err(|e| Stop(format!("{}: {e}", file.display())))

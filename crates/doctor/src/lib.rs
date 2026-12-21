@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use profile::{Check, Edges, Factory};
-use runtime::{CommandRequest, Commands, ShellCommands};
+use runtime::{CommandRequest, Commands, ConfinedCommands, Confinement, Isolation, IsolationKind};
 use serde_json::Value;
 
 pub use claude_code::protected_paths;
@@ -42,6 +42,9 @@ pub struct Options {
     pub offline: bool,
     /// Check that each `run` check's program exists, but don't run it.
     pub no_run: bool,
+    /// The confinement a run started with the same options would get: each `run` check runs
+    /// in it, so a build that cannot run confined is found here and not in a run.
+    pub isolation: Isolation,
 }
 
 /// One line of the doctor's report.
@@ -185,24 +188,39 @@ pub fn doctor(
     emit(docs(repo));
     emit(lock_files(repo));
     emit(secrets(repo));
-    emit(isolation());
+    emit(isolation(&options.isolation));
     all_ok
 }
 
 /// DESIGN §8: what keeps a worker from the rest of the machine, as `run start` here would
 /// choose it. Informational: `run start` itself refuses what can't be had.
-fn isolation() -> Item {
+fn isolation(isolation: &Isolation) -> Item {
     const NAME: &str = "isolation";
-    if runtime::find_bwrap().is_some() {
-        Item::note(
-            NAME,
-            "a run started here gets bwrap: workers and checks see the machine read-only, write the worktree, and get a listed environment; no container or virtual machine",
-        )
-    } else {
-        Item::note(
+    match isolation.kind {
+        IsolationKind::Bwrap => {
+            let mut writes = "the worktree".to_string();
+            for folder in &isolation.writable {
+                writes.push_str(&format!(", {}", folder.display()));
+            }
+            let mut env = "a listed environment".to_string();
+            if !isolation.env.is_empty() {
+                env.push_str(&format!(" with {}", isolation.env.join(", ")));
+            }
+            Item::note(
+                NAME,
+                format!(
+                    "a run started here gets bwrap: workers and checks see the machine read-only, write {writes}, and get {env}; the run checks above ran in it; no container or virtual machine"
+                ),
+            )
+        }
+        IsolationKind::None if runtime::find_bwrap().is_none() => Item::note(
             NAME,
             "a run started here gets none: bubblewrap is not installed, so `run start` refuses without `--isolation none`, and workers then run as this user on this machine",
-        )
+        ),
+        IsolationKind::None => Item::note(
+            NAME,
+            "a run started here with `--isolation none` gets none: workers and checks run as this user, with this user's environment and home, as the run checks above did",
+        ),
     }
 }
 
@@ -431,6 +449,8 @@ fn program_of(command: &str) -> Option<&str> {
     })
 }
 
+/// A check's program must be there, and under `options.isolation` the check must pass: run
+/// through the runtime's own check runner, as a run's check would be.
 fn run_check(repo: &Path, command: &str, timeout: u64, options: &Options) -> (Item, Item) {
     let program_item = format!("check program `{command}`");
     let passes_item = format!("check passes `{command}`");
@@ -461,7 +481,12 @@ fn run_check(repo: &Path, command: &str, timeout: u64, options: &Options) -> (It
         timeout: Some(timeout),
         worktree: repo.to_path_buf(),
     };
-    let passes = match ShellCommands.run(&request) {
+    let commands = ConfinedCommands(Confinement {
+        isolation: options.isolation.clone(),
+        repo: Some(repo.to_path_buf()),
+        run_dir: None,
+    });
+    let passes = match commands.run(&request) {
         Ok(result) if result.passed => Item::ok(passes_item),
         Ok(result) => Item::fail(
             passes_item,
@@ -470,7 +495,16 @@ fn run_check(repo: &Path, command: &str, timeout: u64, options: &Options) -> (It
             } else {
                 "it did not pass; the last lines of its output"
             },
-            "make it pass on the default branch: every run's checks start from there",
+            match options.isolation.kind {
+                IsolationKind::Bwrap => format!(
+                    "make it pass on the default branch: every run's checks start from there; it ran as a run's check would, in bwrap ({}), so a folder it writes outside the repository needs `--writable` and a variable it reads `--env`, here and at `run start`",
+                    options.isolation.describe()
+                ),
+                IsolationKind::None => {
+                    "make it pass on the default branch: every run's checks start from there"
+                        .to_string()
+                }
+            },
         )
         .with_output(&result.output),
         Err(error) => Item::fail(
