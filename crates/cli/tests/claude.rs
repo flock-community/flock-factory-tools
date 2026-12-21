@@ -1433,3 +1433,141 @@ fn a_repository_synced_with_the_old_layout_moves_to_the_new_one() {
     env.git(&["commit", "-q", "-m", "factory sync"]);
     env.ok(&["run", "start", "--idea", "x"]);
 }
+
+// ---- a run is self-contained
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn replace_in(file: &Path, from: &str, to: &str) {
+    let text = fs::read_to_string(file).unwrap();
+    assert!(text.contains(from), "{}: {text}", file.display());
+    fs::write(file, text.replacen(from, to, 1)).unwrap();
+}
+
+/// The first real run: the operator bumped the factory's source while the run was at its
+/// review stage, and every `factory review append` failed from then on.
+#[test]
+fn a_run_keeps_the_factory_and_the_synced_files_it_started_with() {
+    let env = Env::new("kept");
+    let source = env.root.join("factory");
+    copy_tree(&fixture(), &source);
+    let src = source.to_str().unwrap();
+    env.ok(&["sync", src]);
+    env.git(&["add", ".claude"]);
+    env.git(&["commit", "-q", "-m", "factory sync"]);
+    env.plays(json!({
+        "choice:foreman": [{ "result": { "structured_output": { "choice": "define" } } }],
+        "writer": [
+            { "result": { "structured_output": { "status": "questions", "questions": ["Which currency?"] } } },
+            { "write": { "docs/ticket.md": "T-1\n" },
+              "result": { "structured_output": { "status": "done", "summary": "T-1" } } }
+        ],
+        "builder": [{ "write": { "src/price.txt": "1.00 EUR\n" } }],
+        "reviewer": [
+            { "orf": [{ "type": "comment", "comment": { "id": "c-1", "kind": "note", "body": "Fine." } }] }
+        ],
+    }));
+    let run = env
+        .ok(&["run", "start", src, "--idea", "Show prices."])
+        .trim()
+        .to_string();
+    let (code, stdout, stderr) = env.factory(&["run", "drive", &run, "--no-wait"]);
+    assert_eq!(code, 4, "{stdout}\n{stderr}");
+    let open: Value = serde_json::from_str(&env.ok(&["run", "questions", &run, "--json"])).unwrap();
+    let question = open[0]["id"].as_str().unwrap().to_string();
+
+    // Meanwhile the factory moves on, and is synced and committed again.
+    replace_in(&source.join("factory.yaml"), "\"1.0.0\"", "\"1.0.1\"");
+    let reviewer = source.join("workers/reviewer/worker.md");
+    replace_in(&reviewer, "\"1.0.0\"", "\"1.0.1\"");
+    replace_in(
+        &reviewer,
+        "You are the reviewer.",
+        "You are the new reviewer.",
+    );
+    replace_in(
+        &source.join("stages/build.md"),
+        "Implement the ticket",
+        "Rewrite everything",
+    );
+    env.ok(&["sync", src]);
+    env.git(&["add", ".claude"]);
+    env.git(&["commit", "-q", "-m", "factory sync 1.0.1"]);
+    let synced = env.repo.join(".factory/workers/reviewer/prompt.md");
+    assert!(fs::read_to_string(synced).unwrap().contains("new reviewer"));
+
+    env.ok(&["run", "answer", &question, "Euros"]);
+    let (code, stdout, stderr) = env.factory(&["run", "resume", &run]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+
+    // The driver ran the stages of 1.0.0.
+    let builder = env.calls("builder");
+    let told = builder[0]["stdin"].as_str().unwrap();
+    assert!(
+        told.contains("Implement the ticket under `src/`."),
+        "{told}"
+    );
+    assert!(!told.contains("Rewrite everything"), "{told}");
+    // Each worker got its files as synced at the start, from the run's own copy.
+    let kept = env.run_dir(&run).join("synced/.factory/workers");
+    let reviewer = argv(&env.calls("reviewer")[0]);
+    let at = reviewer
+        .iter()
+        .position(|a| a == "--append-system-prompt-file")
+        .unwrap();
+    let prompt = Path::new(&reviewer[at + 1]);
+    assert_eq!(prompt, kept.join("reviewer/prompt.md"));
+    let prompt = fs::read_to_string(prompt).unwrap();
+    assert!(prompt.contains("You are the reviewer."), "{prompt}");
+    let at = reviewer.iter().position(|a| a == "--settings").unwrap();
+    assert_eq!(
+        Path::new(&reviewer[at + 1]),
+        kept.join("reviewer/settings.json")
+    );
+    // `factory review append` wrote as the reviewer of 1.0.0.
+    let review = env.git(&["show", &format!("refs/orf/{run}:review.jsonl")]);
+    let comment = review
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|e| e["type"] == "comment")
+        .expect("the reviewer's comment");
+    assert_eq!(
+        comment["actor"],
+        json!({ "name": "reviewer", "type": "agent", "version": "1.0.0" })
+    );
+    let status = env.ok(&["run", "status", &run]);
+    assert!(status.contains("factory mini-factory 1.0.0"), "{status}");
+}
+
+/// A run started before the repository was synced has no synced files to keep, and its
+/// worktree never gets them: Claude Code can't drive it, whatever is synced later.
+#[test]
+fn a_run_started_before_the_sync_is_not_driven_with_files_synced_later() {
+    let env = Env::new("kept-late");
+    let run = env
+        .ok(&["run", "start", fixture().to_str().unwrap(), "--idea", "x"])
+        .trim()
+        .to_string();
+    env.synced();
+    let (code, _, stderr) = env.factory(&["run", "drive", &run]);
+    assert_eq!(code, 2, "{stderr}");
+    assert_eq!(
+        stderr,
+        format!(
+            "factory run drive: run {run} started before this repository was synced, so it has no synced worker files; drive it with --launcher, or start a new run after `factory sync <factory>`\n"
+        )
+    );
+    assert!(!env.run_dir(&run).join("synced").exists());
+    assert_eq!(env.calls("choice:foreman"), Vec::<Value>::new());
+}

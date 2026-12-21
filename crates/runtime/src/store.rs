@@ -90,6 +90,28 @@ impl Store {
         self.dir.join("worktree")
     }
 
+    /// `factory/`: the factory tree the run was started with.
+    pub fn factory_copy(&self) -> PathBuf {
+        self.dir.join("factory")
+    }
+
+    /// `synced/`: what `sync` wrote for the workers when the run started, laid out as in the
+    /// product repository (`.factory/sync.lock`, `.factory/workers/<name>/`,
+    /// `.claude/factory.json`).
+    pub fn synced_copy(&self) -> PathBuf {
+        self.dir.join("synced")
+    }
+
+    /// Where the run's factory is loaded from: its own copy, or, for a run created before runs
+    /// kept one, the directory recorded at `run start`, as it is now.
+    pub fn factory_dir(&self, state: &RunState) -> PathBuf {
+        if state.factory.kept {
+            self.factory_copy()
+        } else {
+            PathBuf::from(&state.factory.reference)
+        }
+    }
+
     /// `workers/<stage>-<n>/`.
     pub fn worker_dir(&self, stage: &str, round: u64) -> PathBuf {
         self.dir.join("workers").join(format!("{stage}-{round}"))

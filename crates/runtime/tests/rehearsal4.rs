@@ -263,6 +263,7 @@ fn headings_in_the_run_input_sit_under_run_input() {
             ticket: Some("DEMO-7"),
             branch: "factory/run-2",
             started_from: None,
+            keep: None,
         },
         w.clock.as_ref(),
     )

@@ -39,8 +39,8 @@ pub use program::{
 pub use publish::{GitPublisher, Spent, pull_request, result};
 pub use review::{current_annotations, fill_head, open_threads, sign};
 pub use run::{
-    FailedCheck, NewRun, StatusReport, answer, close, create, pending_closes, publish, questions,
-    status,
+    FailedCheck, Keep, NewRun, StatusReport, answer, close, create, pending_closes, publish,
+    questions, status,
 };
 pub use seam::{
     Answered, AnyPath, ChangedFile, Clock, CommandRequest, CommandResult, Commands, Denial, Ids,

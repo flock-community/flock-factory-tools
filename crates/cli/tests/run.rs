@@ -2338,3 +2338,135 @@ fn the_factorys_tags_are_in_the_folded_view_and_a_worker_cannot_redefine_one() {
     env.answer(gate["id"].as_str().unwrap(), "approved", None);
     assert_eq!(driver.wait().code, 0);
 }
+
+// ---- a run is self-contained; a driver that does not wait
+
+/// Makes `run` look like one created before runs kept their factory: no `kept`, no copy.
+fn as_before_copies(env: &Env, run: &str) {
+    let dir = env.run_dir(run);
+    let strip = |value: &mut Value| {
+        if let Some(factory) = value.get_mut("factory").and_then(Value::as_object_mut) {
+            assert_eq!(factory.remove("kept"), Some(json!(true)));
+        }
+    };
+    let events: Vec<String> = fs::read_to_string(dir.join("events.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut event: Value = serde_json::from_str(line).unwrap();
+            strip(&mut event);
+            event.to_string()
+        })
+        .collect();
+    fs::write(dir.join("events.jsonl"), events.join("\n") + "\n").unwrap();
+    let mut state = env.state(run);
+    strip(&mut state);
+    fs::write(dir.join("run.json"), state.to_string()).unwrap();
+    fs::remove_dir_all(dir.join("factory")).unwrap();
+}
+
+#[test]
+fn a_run_keeps_its_factory_and_one_from_before_loads_from_the_recorded_path() {
+    let env = Env::new("old-run");
+    let comment = json!([{ "orf": [
+        { "type": "comment", "comment": { "id": "c-1", "kind": "note", "body": "Noted." } }
+    ] }]);
+    env.plays(json!({ "choice:start": choice("ticket"), "ticket": comment }));
+    let kept = env.start(&[]);
+    let old = env.start(&[]);
+    assert!(env.run_dir(&kept).join("factory/factory.yaml").is_file());
+    assert_eq!(env.state(&kept)["factory"]["kept"], true);
+    as_before_copies(&env, &old);
+
+    let yaml = env.factory.join("factory.yaml");
+    let text = fs::read_to_string(&yaml).unwrap();
+    fs::write(&yaml, text.replacen("\"2.0.0\"", "\"2.0.1\"", 1)).unwrap();
+    let worker = env.factory.join("workers/ticket-writer/worker.md");
+    let text = fs::read_to_string(&worker).unwrap();
+    fs::write(&worker, text.replacen("\"1.0.0\"", "\"1.0.1\"", 1)).unwrap();
+
+    // The old run reads the source as it is now, and refuses another factory version.
+    let refused = env.drive("drive", &old, &[]);
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(
+        refused
+            .stderr
+            .contains("the run was created with flock-factory 2.0.0, not flock-factory 2.0.1"),
+        "{}",
+        refused.stderr
+    );
+    // The kept run goes on with what it started with.
+    let driver = env.spawn("drive", &kept, &[]);
+    let gate = env.wait_item(&kept, "gate", "ticket");
+    let author = |run: &str| {
+        env.review(run)
+            .into_iter()
+            .find(|e| e["type"] == "comment")
+            .expect("the worker's comment")["actor"]["version"]
+            .clone()
+    };
+    assert_eq!(author(&kept), "1.0.0");
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    assert_eq!(driver.wait().code, 0);
+
+    // With the factory's version as the old run's, its worker is the source's.
+    let text = fs::read_to_string(&yaml).unwrap();
+    fs::write(&yaml, text.replacen("\"2.0.1\"", "\"2.0.0\"", 1)).unwrap();
+    let driver = env.spawn("drive", &old, &[]);
+    let gate = env.wait_item(&old, "gate", "ticket");
+    assert_eq!(author(&old), "1.0.1");
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    assert_eq!(driver.wait().code, 0);
+}
+
+#[test]
+fn drive_with_no_wait_exits_4_at_a_gate_and_resume_after_the_answer_goes_on() {
+    let env = Env::new("no-wait");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [{ "write": { "docs/tickets.md": "T-1\n" } }],
+    }));
+    let run = env.start(&[]);
+    let drove = env.drive("drive", &run, &["--no-wait"]);
+    assert_eq!(drove.code, 4, "{}\n{}", drove.stdout, drove.stderr);
+    let open = env.questions(&run);
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["kind"], "gate");
+    // The events, then what waits, as `run questions` prints it.
+    let printed = env.ok(&["run", "questions", &run]);
+    assert!(
+        drove.stdout.ends_with(&printed) && drove.stdout.len() > printed.len(),
+        "{}",
+        drove.stdout
+    );
+    assert_eq!(
+        drove.stderr,
+        format!(
+            "factory run: waiting for an answer; give it with `factory run answer <id> <answer>`, then go on with `factory run resume {run}`\n"
+        )
+    );
+    // Nothing runs and the run is free for the next driver.
+    assert!(!env.run_dir(&run).join("lock").exists());
+    assert_eq!(env.state(&run)["status"], "waiting");
+
+    // Without an answer it ends again the same way.
+    let again = env.drive("resume", &run, &["--no-wait"]);
+    assert_eq!(again.code, 4, "{}", again.stderr);
+    assert!(again.stdout.ends_with(&printed), "{}", again.stdout);
+
+    env.answer(open[0]["id"].as_str().unwrap(), "approved", None);
+    let resumed = env.drive("resume", &run, &["--no-wait"]);
+    assert_eq!(resumed.code, 0, "{}\n{}", resumed.stdout, resumed.stderr);
+    assert_eq!(env.state(&run)["status"], "done");
+    assert_eq!(env.calls("ticket").len(), 1, "the stage did not run again");
+
+    for command in ["drive", "resume"] {
+        let help = env.ok(&["run", command, "--help"]);
+        assert!(help.contains("--no-wait"), "{help}");
+    }
+    let help = env.ok(&["run", "drive", "--help"]);
+    assert!(
+        help.contains("4 with `--no-wait`, the run waits for an answer"),
+        "{help}"
+    );
+}

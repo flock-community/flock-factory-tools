@@ -248,6 +248,22 @@ pub fn locked_files(product_repo: &Path) -> Result<Vec<String>, Error> {
     Ok(paths)
 }
 
+/// What a run keeps of a finished sync, so its launcher reads the same files for as long as it
+/// runs: every worker file under `.factory/`, `sync.lock` and the committed record, which a
+/// run's worktree is checked against. The rest is under `.claude/`, committed, and so already
+/// in the run's worktree as it was when the run started.
+pub fn run_files(product_repo: &Path) -> Result<Vec<String>, Error> {
+    let mut paths: Vec<String> = synced(product_repo)?
+        .hashes()
+        .keys()
+        .filter(|path| path.starts_with(".factory/"))
+        .cloned()
+        .collect();
+    paths.extend([LOCK.to_string(), RECORD.to_string()]);
+    paths.sort();
+    Ok(paths)
+}
+
 /// The deny rules in `.claude/settings.json` that an earlier sync wrote: the record's, else an
 /// old-layout lock's. A lock from before sync wrote any has none.
 pub(crate) fn owned_deny(product_repo: &Path) -> Vec<String> {

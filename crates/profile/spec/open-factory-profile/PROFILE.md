@@ -167,6 +167,20 @@ x-learning:
 
 A proposal is a pull request with a version bump and a changelog entry. A human merges it; the eval result is attached as evidence. Auto-merge is out of scope for 0.1.
 
+### Where a lesson goes
+
+One question decides it: **would this lesson still hold for a different product on a different stack?**
+
+| Tier | The lesson is about | It goes to |
+|---|---|---|
+| 1. Product | This product's domain, files, commands or decisions | The product repository: a check first (lint rule, architecture test, failing test), else a decision record or `AGENTS.md` |
+| 2. Stack | A stack or library, true for any product on it | A skill in the factory that is loaded per stack |
+| 3. Factory | How workers work, whatever the product | The factory: a check first, else a worker prompt or a permission |
+
+- The default is the product: a worker may write there, and a wrong lesson hurts only one product.
+- A lesson moves up to the factory when it is about worker behaviour, or when a second product shows the same thing.
+- Moving up is a proposal, as above, that a person or the eval (`accept`) accepts. No worker writes to the factory.
+
 ## 9. Hook format `claude-code`
 
 `hooks: [{ format: claude-code, path: … }]` names a directory holding a `settings.json` with Claude Code's `hooks` and `permissions` keys, and nothing else. The runtime passes the settings of the factory's and the worker's own directories to every Claude Code session it starts for that worker. Hook events are Claude Code's (`PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`, …); a hook that exits 2 denies the action.

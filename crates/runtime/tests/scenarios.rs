@@ -1658,6 +1658,7 @@ fn a_second_run_for_a_ticket_is_refused_while_the_first_is_unfinished() {
             ticket,
             branch: "factory/other",
             started_from: None,
+            keep: None,
         };
         runtime::create(&w.runs, &run, w.clock.as_ref())
     };

@@ -748,6 +748,7 @@ impl World {
                 ticket,
                 branch: "factory/run-1",
                 started_from: None,
+                keep: None,
             },
             clock.as_ref(),
         )

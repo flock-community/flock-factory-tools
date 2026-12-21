@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::io::Read;
-use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Subcommand;
@@ -64,16 +63,7 @@ fn append(source: &str) -> Result<(), (u8, String)> {
         ));
     };
     let state = worker.store.state().map_err(|e| other(e.to_string()))?;
-    let loaded = profile::load(Path::new(&state.factory.reference));
-    let factory = loaded
-        .factory
-        .filter(|f| f.name == state.factory.name && f.version == state.factory.version)
-        .ok_or_else(|| {
-            other(format!(
-                "the run's factory {} {} can't be loaded from {}",
-                state.factory.name, state.factory.version, state.factory.reference
-            ))
-        })?;
+    let factory = crate::run::run_factory(&worker.store, &state).map_err(other)?;
     let name = factory
         .blueprint
         .stage(&worker.stage)

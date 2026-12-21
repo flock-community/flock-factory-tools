@@ -203,6 +203,7 @@ fn the_foreman_choosing_the_start_is_told_how_the_run_was_started() {
             ticket: Some("DEMO-3"),
             branch: "factory/run-2",
             started_from: None,
+            keep: None,
         },
         w.clock.as_ref(),
     )
@@ -320,6 +321,7 @@ fn a_close_that_reaches_the_machine_after_the_run_ended_is_kept_until_it_is_publ
             reference: "here".into(),
             name: factory.name.clone(),
             version: factory.version.clone(),
+            kept: false,
         },
         ticket: None,
         branch: "factory/run-1".into(),

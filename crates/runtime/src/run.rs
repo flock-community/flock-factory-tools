@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use profile::Factory;
 
@@ -34,6 +34,70 @@ pub struct NewRun<'a> {
     /// The branch the product repository had checked out when the run started; `None` on a
     /// detached HEAD. The pull request goes there when the remote has it.
     pub started_from: Option<&'a str>,
+    /// What the run keeps of its factory; `None` keeps nothing and loads from `factory_ref`.
+    pub keep: Option<&'a Keep>,
+}
+
+/// What a run copies into its own directory at creation, so that nothing it reads afterwards
+/// can change under it (DESIGN §3): the operator may edit or re-sync the factory meanwhile.
+#[derive(Debug, Clone, Default)]
+pub struct Keep {
+    /// The factory directory, copied whole but for `.git` into `factory/`.
+    pub factory: PathBuf,
+    /// A directory and paths relative to it, copied to the same paths under `synced/`.
+    pub synced: Option<(PathBuf, Vec<String>)>,
+}
+
+/// Copies each of `paths`, relative to `from`, to the same path under `to`.
+fn keep_files(from: &Path, paths: &[String], to: &Path) -> Result<(), Error> {
+    for relative in paths {
+        let target = to.join(relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(io_at(parent))?;
+        }
+        let source = from.join(relative);
+        fs::copy(&source, &target).map_err(io_at(&source))?;
+    }
+    Ok(())
+}
+
+fn io_at(path: &Path) -> impl FnOnce(io::Error) -> Error {
+    let path = path.to_path_buf();
+    move |source| Error::Io { path, source }
+}
+
+/// Copies the tree at `from` to `to`, following links, without git's own directory.
+fn copy_tree(from: &Path, to: &Path) -> Result<(), Error> {
+    fs::create_dir_all(to).map_err(io_at(to))?;
+    for entry in fs::read_dir(from).map_err(io_at(from))? {
+        let entry = entry.map_err(io_at(from))?;
+        if entry.file_name() == ".git" {
+            continue;
+        }
+        let source = entry.path();
+        let target = to.join(entry.file_name());
+        if fs::metadata(&source).map_err(io_at(&source))?.is_dir() {
+            // A factory kept in the product repository's root holds the run's own directory.
+            let inside = fs::canonicalize(&source)
+                .and_then(|source| Ok(fs::canonicalize(to)?.starts_with(source)))
+                .map_err(io_at(&source))?;
+            if inside {
+                continue;
+            }
+            copy_tree(&source, &target)?;
+        } else {
+            fs::copy(&source, &target).map_err(io_at(&source))?;
+        }
+    }
+    Ok(())
+}
+
+fn keep(store: &Store, keep: &Keep) -> Result<(), Error> {
+    copy_tree(&keep.factory, &store.factory_copy())?;
+    if let Some((root, paths)) = &keep.synced {
+        keep_files(root, paths, &store.synced_copy())?;
+    }
+    Ok(())
 }
 
 /// `run status`.
@@ -107,6 +171,13 @@ pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store,
         fs::create_dir(dir.join(sub)).map_err(io_error(&dir))?;
     }
     let store = Store::open(dir);
+    if let Some(wanted) = new.keep
+        && let Err(error) = keep(&store, wanted)
+    {
+        // A run without its copy would load from the source as an old run does.
+        let _ = fs::remove_dir_all(store.dir());
+        return Err(error);
+    }
     store.append(&[Record {
         at: clock.now(),
         event: Event::RunCreated {
@@ -115,6 +186,7 @@ pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store,
                 reference: new.factory_ref.to_string(),
                 name: new.factory.name.clone(),
                 version: new.factory.version.clone(),
+                kept: new.keep.is_some(),
             },
             ticket: new.ticket.map(str::to_string),
             branch: new.branch.to_string(),

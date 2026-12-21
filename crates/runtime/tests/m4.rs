@@ -710,6 +710,7 @@ fn a_pull_request_without_answers_has_no_answers_section() {
             reference: "f".into(),
             name: "f".into(),
             version: "1.0.0".into(),
+            kept: false,
         },
         ticket: None,
         branch: "factory/run-1".into(),

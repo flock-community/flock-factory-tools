@@ -49,9 +49,11 @@ pub enum RunCommand {
     },
     /// Drive a run until it is done or failed, waiting at gates. Prints every event. Ctrl-C
     /// ends its workers and leaves the run for `resume`. Workers are Claude Code, from the
-    /// files `factory sync` wrote, unless `--launcher` names a program.
+    /// files `factory sync` wrote when the run started, unless `--launcher` names a program.
     ///
-    /// Exit codes: 0 done; 1 failed; 3 interrupted, needs `resume`; 2 anything else.
+    /// Exit codes: 0 done; 1 failed; 3 interrupted, needs `resume`; 4 with `--no-wait`, the
+    /// run waits for an answer: the open items are printed, `run answer` them and `resume`;
+    /// 2 anything else.
     Drive(DriveArgs),
     /// Drive a run whose driver is gone: stop its leftover workers, put the branch and the
     /// worktree back at the last commit the runtime recorded and start the current stages again.
@@ -139,6 +141,10 @@ pub struct DriveArgs {
     /// this run was given, else 5].
     #[arg(long, value_name = "USD", conflicts_with = "launcher")]
     max_budget_usd: Option<f64>,
+    /// When the run waits for an answer and nothing else can go on, end the drive and exit 4
+    /// instead of waiting, for an operator that is itself a program.
+    #[arg(long)]
+    no_wait: bool,
 }
 
 /// The limits a drive runs with: given, else the last drive's, else the defaults.
@@ -332,6 +338,32 @@ fn load(dir: &Path, errors_code: u8) -> Result<Factory, Fail> {
     }
 }
 
+/// The run's factory, from where the run keeps it, checked to be the one it was created with.
+pub(crate) fn run_factory(store: &Store, state: &runtime::RunState) -> Result<Factory, String> {
+    let dir = store.factory_dir(state);
+    profile::load(&dir)
+        .factory
+        .filter(|f| f.name == state.factory.name && f.version == state.factory.version)
+        .ok_or_else(|| {
+            format!(
+                "the run's factory {} {} can't be loaded from {}",
+                state.factory.name,
+                state.factory.version,
+                dir.display()
+            )
+        })
+}
+
+/// Where the run's workers' synced files are read: the run's copy, or for a run created
+/// before runs kept one, the product repository as it is now.
+pub(crate) fn synced_root(repo: &Path, store: &Store, state: &runtime::RunState) -> PathBuf {
+    if state.factory.kept {
+        store.synced_copy()
+    } else {
+        repo.to_path_buf()
+    }
+}
+
 fn start(
     factory_dir: Option<PathBuf>,
     idea: Option<String>,
@@ -369,6 +401,17 @@ fn start(
         (None, None) => return Err(Fail::usage("give --idea or --input")),
     };
     let synced = synced_for_start(&repo, &factory)?;
+    // DESIGN §3: after `run start` a run reads nothing that can change under it.
+    let keep = runtime::Keep {
+        factory: factory_dir.clone(),
+        synced: if synced {
+            let files =
+                claude_code::run_files(&repo).map_err(|e| Fail::usage(e.to_string().trim_end()))?;
+            Some((repo.clone(), files))
+        } else {
+            None
+        },
+    };
     let seam = |e: runtime::SeamError| Fail::usage(e.to_string());
     runtime::check_identity(&repo).map_err(seam)?;
     runtime::exclude_run_directory(&repo).map_err(seam)?;
@@ -406,6 +449,7 @@ fn start(
             ticket,
             branch: &branch,
             started_from: started_from.as_deref(),
+            keep: Some(&keep),
         };
         match runtime::create(&runs, &new, &SystemClock) {
             Ok(store) => break (id, store),
@@ -485,8 +529,10 @@ fn workers(
     limits: &Limits,
     repo: &Path,
     factory: &Factory,
-    worktree: &Path,
+    store: &Store,
+    state: &runtime::RunState,
 ) -> Result<Workers, Fail> {
+    let worktree = store.worktree();
     let limit = Duration::from_secs_f64(limits.worker_timeout);
     if let Some(program) = &args.launcher {
         // Workers start in the worktree: a relative path must not be read from there.
@@ -507,8 +553,17 @@ fn workers(
             "--max-turns and --max-budget-usd take positive numbers",
         ));
     }
-    let lock = claude_code::read_lock(repo).map_err(|e| Fail::usage(e.to_string().trim_end()))?;
+    let root = synced_root(repo, store, state);
+    let stale = |e: claude_code::Error| Fail::usage(e.to_string().trim_end());
+    let lock = claude_code::read_lock(&root).map_err(stale)?;
     let Some(lock) = lock else {
+        // Its worktree was cut before the synced files were committed, so it never has them.
+        if state.factory.kept && claude_code::read_lock(repo).is_ok_and(|lock| lock.is_some()) {
+            return Err(Fail::usage(format!(
+                "run {} started before this repository was synced, so it has no synced worker files; drive it with --launcher, or start a new run after `factory sync <factory>`",
+                state.id
+            )));
+        }
         return Err(Fail::usage(
             "this repository was never synced: run `factory sync <factory>` first, and commit .claude/",
         ));
@@ -523,16 +578,16 @@ fn workers(
     if let Some(warning) = installed.warning() {
         eprintln!("factory run {command}: warning: {warning}");
     }
-    claude_code::verify(repo, worktree).map_err(|e| Fail::usage(e.to_string().trim_end()))?;
+    claude_code::verify(&root, &worktree).map_err(stale)?;
     let rules =
-        claude_code::SyncedWriteRules::load(repo, factory.workers.keys().map(String::as_str))
-            .map_err(|e| Fail::usage(e.to_string().trim_end()))?;
+        claude_code::SyncedWriteRules::load(&root, factory.workers.keys().map(String::as_str))
+            .map_err(stale)?;
     let limits = claude_code::Limits {
         max_turns: limits.max_turns,
         max_budget_usd: limits.max_budget_usd,
     };
     let mut launcher =
-        claude_code::ClaudeLauncher::new(CLAUDE, repo, limits, limit).with_installed(installed);
+        claude_code::ClaudeLauncher::new(CLAUDE, &root, limits, limit).with_installed(installed);
     // `factory review append` in a worker must be this factory, also when it isn't installed.
     if let Some(dir) = std::env::current_exe()
         .ok()
@@ -579,9 +634,9 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
         }
         _ => {}
     }
-    let factory = load(Path::new(&state.factory.reference), 2)?;
+    let factory = load(&store.factory_dir(&state), 2)?;
     let (launcher, write_rules) =
-        workers(command, &args, &limits, &repo, &factory, &store.worktree())?;
+        workers(command, &args, &limits, &repo, &factory, &store, &state)?;
     let review = RefReview::new(&repo, &state.id).map_err(|e| Fail::usage(e.to_string()))?;
     let workspace = GitWorkspace::open(store.worktree(), &state.branch);
     let publisher = GitPublisher::new(&repo);
@@ -601,6 +656,7 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
     ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
         .map_err(|e| Fail::usage(format!("cannot handle Ctrl-C: {e}")))?;
     let result_file = store.dir().join("result.md");
+    let run_dir = store.dir().to_path_buf();
     let mut driver = Driver::open(&factory, store, seams)?;
     driver.record_options(DriveOptions {
         launcher: args
@@ -613,7 +669,11 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
     });
     driver.observe(|record| println!("{}", describe(record)));
     driver.stop_when(&stop);
+    let no_wait = args.no_wait;
     let mut wait = |_: &runtime::RunState| {
+        if no_wait {
+            return false;
+        }
         let since = Instant::now();
         while since.elapsed() < POLL && !stop.load(Ordering::SeqCst) {
             sleep(STOP_POLL);
@@ -648,6 +708,17 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
                 driver.state().id
             );
             3
+        }
+        // The driver has returned, so no worker runs and the lock is released.
+        Progress::Waiting if no_wait => {
+            for item in runtime::questions(&Store::open(run_dir))? {
+                print!("{}", show_item(&item));
+            }
+            eprintln!(
+                "factory run: waiting for an answer; give it with `factory run answer <id> <answer>`, then go on with `factory run resume {}`",
+                driver.state().id
+            );
+            4
         }
         // `drive_while` waits for as long as it is asked to.
         Progress::Waiting => 2,

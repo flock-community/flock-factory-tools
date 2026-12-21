@@ -25,7 +25,9 @@ pub use launcher::{
     ClaudeLauncher, Installed, Limits, MAX_BUDGET_USD, MAX_TURNS, SyncedWriteRules, check_version,
     read_result,
 };
-pub use lock::{SyncLock, locked_files, read_lock, recorded_factory_path, verify, verify_worker};
+pub use lock::{
+    SyncLock, locked_files, read_lock, recorded_factory_path, run_files, verify, verify_worker,
+};
 pub use pattern::{WritePolicy, matches, write_pattern};
 pub use worker::{RUNTIME_DENY, WORK_RM_ALLOW};
 

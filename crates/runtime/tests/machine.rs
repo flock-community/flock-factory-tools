@@ -173,6 +173,7 @@ impl Sim {
                 reference: "here".into(),
                 name: factory.name.clone(),
                 version: factory.version.clone(),
+                kept: false,
             },
             ticket: None,
             branch: "factory/run-1".into(),

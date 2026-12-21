@@ -53,16 +53,7 @@ fn remove(paths: &[PathBuf]) -> Result<Vec<String>, (u8, String)> {
         ));
     };
     let state = worker.store.state().map_err(|e| other(e.to_string()))?;
-    let loaded = profile::load(Path::new(&state.factory.reference));
-    let factory = loaded
-        .factory
-        .filter(|f| f.name == state.factory.name && f.version == state.factory.version)
-        .ok_or_else(|| {
-            other(format!(
-                "the run's factory {} {} can't be loaded from {}",
-                state.factory.name, state.factory.version, state.factory.reference
-            ))
-        })?;
+    let factory = crate::run::run_factory(&worker.store, &state).map_err(other)?;
     let name = factory
         .blueprint
         .stage(&worker.stage)
@@ -78,8 +69,11 @@ fn remove(paths: &[PathBuf]) -> Result<Vec<String>, (u8, String)> {
         Box::new(AnyPath)
     } else {
         Box::new(
-            claude_code::SyncedWriteRules::load(&repo, [name.as_str()])
-                .map_err(|e| other(e.to_string().trim_end().to_string()))?,
+            claude_code::SyncedWriteRules::load(
+                &crate::run::synced_root(&repo, &worker.store, &state),
+                [name.as_str()],
+            )
+            .map_err(|e| other(e.to_string().trim_end().to_string()))?,
         )
     };
     let worktree = fs::canonicalize(worker.store.worktree())

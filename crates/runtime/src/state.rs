@@ -46,6 +46,11 @@ pub struct FactoryRef {
     pub name: String,
     /// The factory's `x-version`.
     pub version: String,
+    /// Whether the run keeps the factory and the synced worker files it started with in its
+    /// own directory (`factory/`, `synced/`). A run from before copies has none: it loads from
+    /// `ref`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 /// One run.

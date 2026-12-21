@@ -10,6 +10,8 @@ Tools that run a software factory defined in [Open Factory Spec](https://github.
 4. **Claude Code first, headless.** Every worker is its own headless Claude Code process, started by the runtime. An interactive session is only the control room. Other harnesses come later.
 5. **One execution path.** The runtime runs the loop. There is no second way to run a stage.
 
+**Where a lesson goes** (profile §8). One question routes a lesson from a run: would it still hold for a different product on a different stack? If not, it goes to the product repository, which is the default: a check first, else an ADR or `AGENTS.md`. A lesson about a stack or library goes to a skill in the factory, loaded per stack. A lesson about how workers work goes to the factory: a check first (profile, then code here), else a prompt or a permission. Moving a lesson up to the factory is a proposal that a person or the eval accepts; no worker writes to the factory.
+
 ## Components
 
 | Component | What it does | Milestone |
@@ -74,15 +76,19 @@ State lives in `.factory/runs/<run-id>/` in the product repo's main checkout. It
 
 | File | Content |
 |---|---|
-| `run.json` | factory ref and version, ticket, branch, status (`created`, `running`, `waiting`, `escalated`, `done`, `failed`), current stages, rounds per stage, open questions, answers |
+| `run.json` | factory ref and version, whether the run keeps its copies, ticket, branch, status (`created`, `running`, `waiting`, `escalated`, `done`, `failed`), current stages, rounds per stage, open questions, answers |
 | `events.jsonl` | Every transition, worker start and exit (command line, session id, exit code, cost, turns), commit, check result and gate answer, with time. The audit trail |
 | `checks/<stage>-<n>.log` | Output of each `run` check |
 | `workers/<stage>-<n>/` | The worker's prompt, settings, and result JSON |
 | `answers/<id>.json` | One file per answer, written once by `run answer`. The driver is the only writer of everything else |
 | `lock` | Process ID and start time of the process driving the run |
+| `factory/` | The factory tree the run was started with, copied at `run start` without `.git` |
+| `synced/` | What `sync` wrote for the workers when the run started, at the same paths: `.factory/sync.lock`, `.factory/workers/<name>/`, `.claude/factory.json` |
 | `../../control/<session>.json` | Per control-room session, how many events of each run it has been shown. Written by the `user-prompt` hook |
 | `worktree/` | The run's git worktree, on the run's branch. Removed when the run is `done` |
 | `result.md` | Written at `done` or `failed`: the last stage's summary, the run's ticket and id, every round of every stage, checks, routes, answers, review. The pull request's description |
+
+**After `run start`, a run reads nothing that can change under it.** The driver, the Claude Code launcher, `factory review append` and `factory work rm` load the factory from `factory/` and the workers' files from `synced/`, so editing or syncing the factory's source again changes later runs only; its path stays in `run.json` for the record. A run created before runs kept these copies has none and loads from that path as it is now.
 
 The run's ORF log is not a file here or in the worktree. It lives under the git ref `refs/orf/<run-id>`, so nothing but the ORF tool can change it. `diff.head` follows the branch; `diff.ticket` and `diff.run` are set at start.
 
@@ -91,7 +97,7 @@ The run's ORF log is not a file here or in the worktree. It lives under the git 
 | Command | Behaviour |
 |---|---|
 | `run start [<factory>] --idea <text> \| --input <file> [--ticket <key>]` | Creates the run: state, branch, worktree. The ticket key is kept for tracing and is what an edge's `x-when: { ticket: … }` looks at, so with flock-factory a key means deliver and no key means write tickets. Without `<factory>`: the one this repo was last synced with. The ORF ref appears with the first `diff` event, at the first `drive`. Refused while another run with the same ticket key is unfinished |
-| `run drive [<run>]` | The loop, as a foreground process in its own terminal. Runs until the run is `done` or `failed`; at a gate it waits for the answer. Prints every event |
+| `run drive [<run>] [--no-wait]` | The loop, as a foreground process in its own terminal. Runs until the run is `done` or `failed`; at a gate it waits for the answer. Prints every event |
 | `run resume [<run>]` | `drive` for a run whose driver is gone: stops what is left of its workers (each worker's `pid` file names its process group), puts the worktree back at the last commit and starts the current stages again |
 | `run questions [<run>] [--json]` | Lists what waits for you: open gates with their prompt and evidence, and workers' questions, each with an id |
 | `run answer <id> <answer> [notes]` | Answers a gate or a question; the waiting driver continues. Only accepted from a human (see 4) |
@@ -101,7 +107,7 @@ The run's ORF log is not a file here or in the worktree. It lives under the git 
 
 `run start` must be called in the product repo. The run id is the UTC start time (`20261218-153000`), the branch `factory/<run-id>`, cut from the current `HEAD`. `.factory/` is added to `.git/info/exclude`, so no tracked file changes. The runtime's commits use your git identity and settings, as they land on your branch.
 
-`drive` and `resume` exit 0 when the run is `done`, 1 when it `failed`, 3 when it was interrupted and needs `resume`, and 2 for any other error. Until the profile has keys for limits, a worker gets 60 minutes and a `run` check without `timeout` 30; both end the whole process tree.
+`drive` and `resume` exit 0 when the run is `done`, 1 when it `failed`, 3 when it was interrupted and needs `resume`, and 2 for any other error. With `--no-wait`, for an operator that is itself a program, they don't wait for an answer: when the run waits and nothing else can go on, they print the open items as `run questions` does, release the lock and exit 4; `run answer` and then `resume` go on. Until the profile has keys for limits, a worker gets 60 minutes and a `run` check without `timeout` 30; both end the whole process tree.
 
 `run questions` and `run answer` are the only way in for answers. The control room, and later MCP and REST, are thin layers that call these commands; none of them touches the loop.
 
@@ -168,7 +174,7 @@ Fixed before the run, by `factory sync <factory> <product-repo>`:
 | `skills/`, `workers/<name>/skills/`, `x-skill-sources` | `.claude/skills/<name>/` (sources fetched at their commit into a cache). Every worker can load every skill; a worker's prompt lists its own and the shared ones |
 | Control room | `.claude/commands/` (`/factory`, `/gate`) and, in `.claude/settings.json`, two hooks (`UserPromptSubmit` → `factory hook user-prompt`, `PreToolUse` → `factory hook pre-tool`) and a `permissions.deny` rule for every path the factory denies to all workers, so the control room can't change it either |
 
-`sync` records what it wrote in two files. `.claude/factory.json` is committed with the files it describes: the factory's name and version, skill commits, the hash of every file `sync` wrote under `.claude/`, and its deny rules. `.factory/sync.lock` stays on the machine: where the factory is, the Claude Code version, and the hashes of the worker files under `.factory/`. So a fresh clone of a synced repo knows which files are `sync`'s and can be synced; without the committed record `sync` refused there, because the files existed and nothing said who wrote them. `drive` refuses a repo that was never synced on this machine or whose records are for another factory version, and no worker starts whose files don't match them.
+`sync` records what it wrote in two files. `.claude/factory.json` is committed with the files it describes: the factory's name and version, skill commits, the hash of every file `sync` wrote under `.claude/`, and its deny rules. `.factory/sync.lock` stays on the machine: where the factory is, the Claude Code version, and the hashes of the worker files under `.factory/`. So a fresh clone of a synced repo knows which files are `sync`'s and can be synced; without the committed record `sync` refused there, because the files existed and nothing said who wrote them. `drive` refuses a repo that was never synced on this machine or whose records are for another factory version, and no worker starts whose files don't match them. A run checks and reads the copy of these files it took at `run start` (see 3).
 
 - **Allow-list.** With `dontAsk`, a call that changes something and that no allow rule covers is denied. Read-only shell commands (`cat`, `ls`, `git status`) run without an allow rule, so only a worker whose tools leave out `Bash` has no shell. All allow rules are in the `--settings` file: Claude Code ignores a project file's allow rules in a folder nobody has trusted.
 - **Settings are validated by `sync` and by `factory validate`.** A hook folder's `settings.json` may hold `hooks` and `permissions` only, in the shapes Claude Code expects. Claude Code silently ignores a settings file it finds invalid, and every deny rule with it.
@@ -256,6 +262,8 @@ Every word on the page comes from the log: tag ids, band meanings, kinds. The to
 4. Report per task and per ref: pass rate, rework rounds, escalations, cost, time. Verdict per `x-learning.accept.rule`.
 
 Runs on every pull request to the factory repo, posting the report as a comment.
+
+The eval is what accepts a promotion: a lesson that moves up from a product to the factory is a pull request there, and it merges on this report's verdict or a person's.
 
 ## Technology
 

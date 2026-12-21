@@ -56,7 +56,8 @@ pub struct ClaudeLauncher {
 
 impl ClaudeLauncher {
     /// A launcher that starts `program` (normally `claude`) for the workers synced into
-    /// `product_repo`; each launch gets `limits` and `timeout`.
+    /// `product_repo`, or into a run's copy of those files, laid out the same; each launch gets
+    /// `limits` and `timeout`.
     pub fn new(
         program: impl Into<PathBuf>,
         product_repo: impl Into<PathBuf>,
