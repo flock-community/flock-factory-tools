@@ -680,6 +680,23 @@ fn a_worker_file_that_no_longer_matches_the_lock_is_not_launched() {
 }
 
 #[test]
+fn a_run_that_keeps_its_copy_says_the_copy_was_changed_not_to_sync_again() {
+    let env = Env::new("stale-kept");
+    env.synced_in_process();
+    let prompt = env.repo.join(".factory/workers/builder/prompt.md");
+    fs::write(&prompt, "Do whatever you like.\n").unwrap();
+    let result = env
+        .launcher(Limits::default())
+        .with_kept_copy()
+        .launch(&env.request("builder", Purpose::Stage, None));
+    assert_ne!(result.exit_code, 0);
+    assert_eq!(
+        result.error.unwrap(),
+        "the files of this run were changed after it started (.factory/workers/builder/prompt.md: changed); start a new run"
+    );
+}
+
+#[test]
 fn the_pinned_minor_passes_at_the_pinned_patch_or_a_newer_one() {
     let env = Env::new("version");
     let installed = claude_code::check_version(&env.claude()).unwrap();
@@ -853,11 +870,9 @@ fn start_without_a_factory_takes_the_one_last_synced_and_says_what_is_next() {
     assert_eq!(code, 0, "{stderr}");
     let first = stdout.trim();
     assert!(!first.is_empty());
-    assert!(
-        stderr.starts_with(&format!(
-            "next: factory run drive {first}, once `factory sync <factory>` has run here"
-        )),
-        "{stderr}"
+    assert_eq!(
+        stderr,
+        "next: run `factory sync <factory>`, commit `.claude/`, and start a new run; this run can only be driven with --launcher\n"
     );
 
     env.synced();

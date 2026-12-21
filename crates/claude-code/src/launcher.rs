@@ -52,6 +52,8 @@ pub struct ClaudeLauncher {
     timeout: Duration,
     path: Option<OsString>,
     installed: Option<Installed>,
+    /// The files are the run's own copy, so a mismatch means the copy was changed.
+    kept_copy: bool,
 }
 
 impl ClaudeLauncher {
@@ -71,6 +73,7 @@ impl ClaudeLauncher {
             timeout,
             path: None,
             installed: None,
+            kept_copy: false,
         }
     }
 
@@ -82,6 +85,13 @@ impl ClaudeLauncher {
             dirs.extend(std::env::split_paths(&path));
         }
         self.path = std::env::join_paths(dirs).ok();
+        self
+    }
+
+    /// The files are a run's own copy (`.factory/runs/<id>/synced/`): syncing again can't
+    /// repair them, so a mismatch says the run's files were changed.
+    pub fn with_kept_copy(mut self) -> ClaudeLauncher {
+        self.kept_copy = true;
         self
     }
 
@@ -182,10 +192,17 @@ impl Launcher for ClaudeLauncher {
         {
             Ok(args) => args,
             Err(Error::Stale(differences)) => {
-                let message = format!(
-                    "the worker's synced files don't match .factory/sync.lock ({}); run `factory sync <factory> <product-repo>`",
-                    differences.join(", ")
-                );
+                let message = if self.kept_copy {
+                    format!(
+                        "the files of this run were changed after it started ({}); start a new run",
+                        differences.join(", ")
+                    )
+                } else {
+                    format!(
+                        "the worker's synced files don't match .factory/sync.lock ({}); run `factory sync <factory> <product-repo>`",
+                        differences.join(", ")
+                    )
+                };
                 return runtime::not_started(request, &program, &message);
             }
             Err(error) => {

@@ -80,7 +80,7 @@ A worker that ends with questions in a stage without `x-questions` has failed th
 
 ### Escalation
 
-When `x-max-rounds` is exceeded, or a stage ends with no [edge to follow](#4-edge-key) (no `x-when` passes and every edge has one), the run pauses at an implicit human gate: *"`<stage>` failed `<n>` times; last failure attached. Answer `continue` (one more round), `rework` (one more round, with your note as input) or `stop` (end the run as failed)."* One more round raises every stage's limit by one, so a rework loop of several stages needs one answer.
+When `x-max-rounds` is exceeded, or a stage ends with no [edge to follow](#4-edge-key) (no `x-when` passes and every edge has one), the run pauses at an implicit human gate. Its prompt says which of the two happened (the stage has started `<n>` times, which is its limit; a start that recorded a verdict counts like one that failed), attaches what the last start left, and asks for `continue` (one more round), `rework` (one more round, with your note as input) or `stop` (end the run as failed). One more round raises every stage's limit by one, so a rework loop of several stages needs one answer.
 
 ## 4. Edge key
 

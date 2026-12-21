@@ -468,7 +468,7 @@ fn start(
         eprintln!("next: factory run drive {id}");
     } else {
         eprintln!(
-            "next: factory run drive {id}, once `factory sync <factory>` has run here (or with --launcher)"
+            "next: run `factory sync <factory>`, commit `.claude/`, and start a new run; this run can only be driven with --launcher"
         );
     }
     Ok(0)
@@ -588,6 +588,9 @@ fn workers(
     };
     let mut launcher =
         claude_code::ClaudeLauncher::new(CLAUDE, &root, limits, limit).with_installed(installed);
+    if state.factory.kept {
+        launcher = launcher.with_kept_copy();
+    }
     // `factory review append` in a worker must be this factory, also when it isn't installed.
     if let Some(dir) = std::env::current_exe()
         .ok()

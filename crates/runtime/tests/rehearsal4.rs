@@ -105,6 +105,13 @@ fn an_escalation_shows_the_workers_last_summary_next_to_the_failed_check() {
 
     let gate = w.only(ItemKind::Escalation);
     assert_eq!(gate.stage.as_deref(), Some("build"));
+    assert!(
+        gate.prompt.starts_with(
+            "`build` has started 3 times, which is its limit (`x-max-rounds`); the last start's causes are attached."
+        ),
+        "{}",
+        gate.prompt
+    );
     let evidence = &gate.evidence;
     let check = evidence
         .find("gradle failure 3")

@@ -1310,7 +1310,7 @@ impl Turn<'_> {
         let (reason, evidence) = match why {
             Why::Rounds => (
                 format!(
-                    "`{name}` failed {} times; last failure attached.",
+                    "`{name}` has started {} times, which is its limit (`x-max-rounds`); the last start's causes are attached.",
                     node.round
                 ),
                 format!(
