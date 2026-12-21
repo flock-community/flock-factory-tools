@@ -499,6 +499,7 @@ fn a_successful_result_gives_output_cost_turns_session_and_denials() {
             "structured_output": { "status": "done", "summary": "built" },
             "total_cost_usd": 0.125,
             "num_turns": 7,
+            "duration_ms": 61_500,
             "permission_denials": [
                 { "tool_name": "Bash", "tool_use_id": "t1", "tool_input": { "command": "git commit -m x" } },
                 { "tool_name": "Write", "tool_use_id": "t2", "tool_input": { "file_path": "/x", "content": "y".repeat(1000) } }
@@ -513,6 +514,7 @@ fn a_successful_result_gives_output_cost_turns_session_and_denials() {
     );
     assert_eq!(result.cost_usd, Some(0.125));
     assert_eq!(result.turns, Some(7));
+    assert_eq!(result.millis, Some(61_500));
     assert_eq!(result.session_id.as_deref(), Some(SESSION));
     assert_eq!(result.error, None);
     assert_eq!(result.denials.len(), 2);
@@ -541,6 +543,21 @@ fn a_successful_result_gives_output_cost_turns_session_and_denials() {
         result.message.as_deref(),
         Some("The shell is off, so I stopped.")
     );
+}
+
+#[test]
+fn a_result_without_duration_ms_has_no_millis() {
+    let env = Env::new("no-duration");
+    env.synced_in_process();
+    let (result, _) = env.launch(
+        "builder",
+        json!({ "result": {
+            "structured_output": { "status": "done", "summary": "built" },
+            // The test worker always reports one; null is how a result leaves it out.
+            "duration_ms": null
+        } }),
+    );
+    assert_eq!(result.millis, None);
 }
 
 #[test]

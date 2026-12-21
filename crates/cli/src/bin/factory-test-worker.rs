@@ -237,6 +237,7 @@ fn claude(called: &Path) -> Result<u8, String> {
             "is_error": false,
             "num_turns": 2,
             "total_cost_usd": 0.02,
+            "duration_ms": 1500,
             "session_id": session,
             "structured_output": structured,
             "permission_denials": [],

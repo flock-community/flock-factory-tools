@@ -57,6 +57,7 @@ fn run_diff(repo: &Path, store: &Store) -> Result<String, String> {
             "--no-textconv",
             "--src-prefix=a/",
             "--dst-prefix=b/",
+            "-U3",
             &format!("{base}..{head}"),
         ],
     )

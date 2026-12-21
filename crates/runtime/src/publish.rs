@@ -344,7 +344,8 @@ struct Start {
     what: String,
     cost_usd: Option<f64>,
     turns: Option<u64>,
-    /// From its start to its worker's exit, as the events have them.
+    /// The worker's own run time, else from its start to its exit record; parallel starts share
+    /// the second, which is why the own time comes first.
     seconds: Option<f64>,
     denials: Vec<Denial>,
 }
@@ -360,6 +361,7 @@ fn starts(records: &[Record]) -> Vec<Start> {
         let (from, to) = (parse(began.get(session)?)?, parse(at)?);
         Some((to - from).as_seconds_f64())
     };
+    let own = |millis: Option<u64>| millis.map(|millis| millis as f64 / 1000.0);
     for record in records {
         match &record.event {
             Event::StageStarted { session, .. } | Event::ChoiceStarted { session, .. } => {
@@ -371,6 +373,7 @@ fn starts(records: &[Record]) -> Vec<Start> {
                 launch,
                 cost_usd,
                 turns,
+                millis,
                 session,
                 denials,
                 ..
@@ -383,7 +386,7 @@ fn starts(records: &[Record]) -> Vec<Start> {
                     what,
                     cost_usd: *cost_usd,
                     turns: *turns,
-                    seconds: since(&began, session, &record.at),
+                    seconds: own(*millis).or_else(|| since(&began, session, &record.at)),
                     denials: denials.clone(),
                 });
             }
@@ -392,6 +395,7 @@ fn starts(records: &[Record]) -> Vec<Start> {
                 attempt,
                 cost_usd,
                 turns,
+                millis,
                 session,
                 denials,
                 ..
@@ -407,7 +411,7 @@ fn starts(records: &[Record]) -> Vec<Start> {
                     what,
                     cost_usd: *cost_usd,
                     turns: *turns,
-                    seconds: since(&began, session, &record.at),
+                    seconds: own(*millis).or_else(|| since(&began, session, &record.at)),
                     denials: denials.clone(),
                 });
             }

@@ -187,6 +187,9 @@ pub struct LaunchResult {
     /// How many turns it took.
     #[serde(default)]
     pub turns: Option<u64>,
+    /// How long the session ran, in milliseconds, as the worker reported it.
+    #[serde(default)]
+    pub millis: Option<u64>,
     /// The launcher stopped the worker for running past its time limit.
     #[serde(default)]
     pub timed_out: bool,

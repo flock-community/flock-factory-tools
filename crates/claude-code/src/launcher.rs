@@ -251,6 +251,7 @@ pub fn read_result(ran: &WorkerRun, command_line: String) -> LaunchResult {
         .map(str::to_string);
     result.cost_usd = fields.get("total_cost_usd").and_then(Value::as_f64);
     result.turns = fields.get("num_turns").and_then(Value::as_u64);
+    result.millis = fields.get("duration_ms").and_then(Value::as_u64);
     result.denials = denials(&fields);
     // With `--json-schema`, `result` repeats the structured output; only other text says more.
     result.message = fields

@@ -773,6 +773,61 @@ fn an_event_written_before_denials_existed_still_reads() {
     ));
 }
 
+// ---- minutes in result.md
+
+fn exited(at: &str, stage: &str, session: &str, millis: Option<u64>) -> runtime::Record {
+    let mut line = json!({
+        "at": at, "type": "worker-exited", "stage": stage, "round": 1, "launch": 1,
+        "session": session, "exit_code": 0, "is_error": false, "timed_out": false,
+        "cost_usd": 0.5, "turns": 3, "command_line": null,
+        "outcome": { "status": "done", "summary": "ok" }
+    });
+    if let Some(millis) = millis {
+        line["millis"] = json!(millis);
+    }
+    serde_json::from_value(line).unwrap()
+}
+
+fn started(at: &str, stage: &str, session: &str) -> runtime::Record {
+    serde_json::from_value(json!({
+        "at": at, "type": "stage-started", "stage": stage, "worker": stage, "round": 1,
+        "launch": 1, "session": session, "mode": "start"
+    }))
+    .unwrap()
+}
+
+#[test]
+fn parallel_starts_show_their_own_minutes_and_an_old_record_the_time_between_records() {
+    // Any finished run's state will do: the table reads only the records.
+    let w = World::new("minutes-own");
+    w.launcher.choose("ticket");
+    w.launcher.then("ticket", |_| done("t"));
+    w.drive();
+    let state = w.store.state().unwrap();
+    // Three starts begin together and their exits are recorded together, a batch's way.
+    let records = [
+        started("2026-12-21T08:00:00Z", "a", "sa"),
+        started("2026-12-21T08:00:00Z", "b", "sb"),
+        started("2026-12-21T08:00:00Z", "c", "sc"),
+        exited("2026-12-21T08:06:00Z", "a", "sa", Some(360_000)),
+        exited("2026-12-21T08:06:00Z", "b", "sb", Some(90_000)),
+        exited("2026-12-21T08:06:00Z", "c", "sc", None),
+    ];
+    let result = runtime::result(&state, &records, "");
+    assert!(
+        result.contains("| `a`, round 1 | 0.50 | 3 | 6.0 |\n"),
+        "{result}"
+    );
+    assert!(
+        result.contains("| `b`, round 1 | 0.50 | 3 | 1.5 |\n"),
+        "{result}"
+    );
+    assert!(
+        result.contains("| `c`, round 1 | 0.50 | 3 | 6.0 |\n"),
+        "{result}"
+    );
+}
+
 // ---- tags and a review's head
 
 #[test]

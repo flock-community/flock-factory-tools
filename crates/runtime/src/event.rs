@@ -134,6 +134,10 @@ pub enum Event {
         cost_usd: Option<f64>,
         /// The result's turns.
         turns: Option<u64>,
+        /// The worker's own wall-clock run time; a batch's exits are recorded together, so the
+        /// records' times cannot tell parallel starts apart.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        millis: Option<u64>,
         /// The command line, when the launcher reports it.
         command_line: Option<String>,
         /// Tool calls the harness denied.
@@ -281,6 +285,10 @@ pub enum Event {
         cost_usd: Option<f64>,
         /// The result's turns.
         turns: Option<u64>,
+        /// The worker's own wall-clock run time; a batch's exits are recorded together, so the
+        /// records' times cannot tell parallel starts apart.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        millis: Option<u64>,
         /// The command line, when the launcher reports it.
         command_line: Option<String>,
         /// Tool calls the harness denied.
