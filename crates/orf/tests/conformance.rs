@@ -15,7 +15,7 @@ use serde_json::Value;
 const FOLDERS: [&str; 2] = ["invalid", "valid"];
 
 /// The number of cases at the vendored commit, so a case that fails to load cannot go unnoticed.
-const CASES: usize = 150;
+const CASES: usize = 151;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
