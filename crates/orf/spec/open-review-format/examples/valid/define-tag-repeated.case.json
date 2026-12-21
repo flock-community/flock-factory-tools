@@ -1,6 +1,6 @@
 {
   "case": "fold",
-  "about": "The same definition of `risk` is in the log twice; the second is ignored.",
+  "about": "`risk` is defined three times with the same description and bands: by `sjors`, by `anna` under her own `defined_by`, and with an `x_` field. The first stays; repeating a meaning is reuse.",
   "expect": [],
   "view": true
 }

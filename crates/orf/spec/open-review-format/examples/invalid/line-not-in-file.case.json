@@ -1,0 +1,10 @@
+{
+  "case": "anchors",
+  "about": "A comment on new line 4 of a new file; the diff shows the whole file, and it has three lines.",
+  "expect": [
+    {
+      "code": "line-not-in-file",
+      "severity": "error"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "comments": [
+    {
+      "id": "c1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "timestamp": "2026-12-18T10:01:00+01:00",
+      "body": "café / \"quoted\" back\\slash tab\t line\nfeed return\r bell\u0007 unit\u001f del sep  clef𝄞 日本",
+      "x_key": "\b\f"
+    }
+  ]
+}

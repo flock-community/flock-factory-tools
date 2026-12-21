@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "The comment's payload has `body` twice: the last value counts, in the place of the first.",
+  "expect": [],
+  "view": true
+}

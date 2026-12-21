@@ -9,12 +9,16 @@ use serde_json::{Map, Value, json};
 
 use crate::diff::UnifiedDiff;
 use crate::reading::{
-    Place, Reading, Root, file_label, id_of, is_open, items, raw_number, text, values,
+    Place, Reading, Root, file_label, id_of, is_annotation, is_current, is_open, is_stale, items,
+    raw_number, text, values,
 };
 
 const MARK: &str = "<!-- open-review-format: ";
 const MARK_END: &str = " -->";
-const WORKTREE: &str = "WORKTREE";
+/// Uncommitted work: `WORKTREE`, then `WORKTREE:<label>`. GitHub has no commit for it.
+fn is_worktree(head: &str) -> bool {
+    head == "WORKTREE" || head.starts_with("WORKTREE:")
+}
 
 /// What the pull request already has, as GitHub lists it: its reviews and its review comments.
 #[derive(Clone, Debug, Default)]
@@ -160,7 +164,7 @@ pub fn github_export(
     let outside: Vec<&Root> = reading
         .roots
         .iter()
-        .filter(|r| r.comment["review_id"].as_str().is_none())
+        .filter(|r| r.comment["review_id"].as_str().is_none() && !is_annotation(r.comment))
         .collect();
     writer.own_review(&outside);
     export
@@ -306,8 +310,8 @@ impl<'a> Writer<'_, 'a> {
         self.replies(&posted, &format!("review {id}"));
     }
 
-    /// The export's own `COMMENT` review: open threads outside any review, the diff's tags and
-    /// the hunks by group.
+    /// The export's own `COMMENT` review: open threads outside any review, the diff's tags of
+    /// its head, the hunks by group with their grades, and the other current annotations.
     fn own_review(&mut self, roots: &[&Root<'a>]) {
         let (open, closed): (Vec<&Root>, Vec<&Root>) = roots
             .iter()
@@ -322,7 +326,9 @@ impl<'a> Writer<'_, 'a> {
             .into_iter()
             .partition(|r| self.there.comments.contains(&id_of(r.comment)));
         let view = self.reading.view;
-        let tags = items(&view["tags"]).next().is_some();
+        let diff_tags = current_tags(view, self.head);
+        let annotations = self.annotations();
+        let tags = !diff_tags.is_empty() || !annotations.is_empty();
         let posted_before = self.there.own_review_heads.contains(self.head);
         if !old.is_empty() {
             self.export.notes.push(format!(
@@ -354,17 +360,31 @@ impl<'a> Writer<'_, 'a> {
             .collect();
 
         let mut body = String::from("**Threads outside any review**, posted by `orf github`.\n");
-        if let Some(tags) = tag_line(view) {
+        if let Some(tags) = tags_line(&diff_tags) {
             write!(body, "\n{tags}\n").unwrap();
         }
         self.groups(&mut body);
+        if !annotations.is_empty() {
+            body.push_str("\n**Annotations**\n\n");
+            for annotation in annotations {
+                let place = match annotation["path"].as_str() {
+                    None => "the whole change".to_string(),
+                    Some(_) => location(annotation),
+                };
+                let tags = tags_line(&current_tags(annotation, self.head)).unwrap_or_default();
+                writeln!(body, "- {place}: {tags}").unwrap();
+            }
+        }
         let hidden_comments = self.body_lines(&mut body, &posted);
         if !closed.is_empty() {
             write!(body, "\n{}\n", closed_sentence(closed.len())).unwrap();
         }
         let mut hidden = Map::new();
         hidden.insert("head".into(), json!(self.head));
-        copy(&mut hidden, view, &["tags"]);
+        if !diff_tags.is_empty() {
+            let tags = diff_tags.into_iter().cloned().collect();
+            hidden.insert("tags".into(), Value::Array(tags));
+        }
         if !hidden_comments.is_empty() {
             hidden.insert("comments".into(), Value::Array(hidden_comments));
         }
@@ -382,7 +402,7 @@ impl<'a> Writer<'_, 'a> {
     ) {
         write!(body, "\n{}\n", hidden_text(&Value::Object(hidden))).unwrap();
         let mut request = Map::new();
-        if self.head != WORKTREE {
+        if !is_worktree(self.head) {
             request.insert("commit_id".into(), json!(self.head));
         }
         request.insert("body".into(), json!(body));
@@ -399,6 +419,17 @@ impl<'a> Writer<'_, 'a> {
             id,
             body: Value::Object(request),
         });
+    }
+
+    /// The current annotations the groups do not already show as a hunk's grade.
+    fn annotations(&self) -> Vec<&'a Value> {
+        let r = self.reading;
+        r.roots
+            .iter()
+            .filter(|root| is_annotation(root.comment) && is_current(root.comment, self.head))
+            .filter(|root| !(matches!(root.place, Place::Hunk(..)) && r.is_grade(root)))
+            .map(|root| root.comment)
+            .collect()
     }
 
     /// Whether GitHub can take the root on its line: the pull request's diff shows the line,
@@ -512,7 +543,9 @@ impl<'a> Writer<'_, 'a> {
                     if !r.is_grade(root) {
                         continue;
                     }
-                    for (tag, value) in values(root.comment, r.tag) {
+                    for (tag, value) in
+                        values(root.comment, r.tag).filter(|(tag, _)| !is_stale(tag, self.head))
+                    {
                         write!(
                             body,
                             " · **{} {}**",
@@ -627,7 +660,20 @@ fn author_line(a: &Value) -> String {
 }
 
 fn tag_line(item: &Value) -> Option<String> {
-    let tags: Vec<String> = items(&item["tags"])
+    tags_line(&items(&item["tags"]).collect::<Vec<_>>())
+}
+
+/// The tags of an item that are not stale: on the diff and on annotations the others describe
+/// an earlier head.
+fn current_tags<'v>(item: &'v Value, head: &str) -> Vec<&'v Value> {
+    items(&item["tags"])
+        .filter(|t| !is_stale(t, head))
+        .collect()
+}
+
+fn tags_line(tags: &[&Value]) -> Option<String> {
+    let tags: Vec<String> = tags
+        .iter()
         .map(|t| {
             let id = text(t, "id");
             let label = match t["value"].as_f64() {

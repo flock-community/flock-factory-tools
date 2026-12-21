@@ -13,6 +13,11 @@
         "defined_by": "sjors"
       },
       {
+        "id": "security/input-validation",
+        "description": "Untrusted input is used without checking it",
+        "defined_by": "security-review@1.2"
+      },
+      {
         "id": "noise",
         "description": "How little a comment adds",
         "defined_by": "anna"

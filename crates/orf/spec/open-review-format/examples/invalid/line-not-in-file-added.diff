@@ -1,0 +1,8 @@
+diff --git a/n.kt b/n.kt
+new file mode 100644
+--- /dev/null
++++ b/n.kt
+@@ -0,0 +1,3 @@
++one
++two
++three

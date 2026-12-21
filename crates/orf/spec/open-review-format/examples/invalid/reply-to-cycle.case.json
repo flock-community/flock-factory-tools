@@ -1,6 +1,6 @@
 {
   "case": "view",
-  "about": "`c1` replies to `c2` and `c2` replies to `c1`.",
+  "about": "`c1` replies to `c2` and `c2` replies to `c1`: one cycle, reported once.",
   "expect": [
     {
       "code": "reply-to-cycle",

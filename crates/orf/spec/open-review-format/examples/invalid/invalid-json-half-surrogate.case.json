@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "The second line has `\\ud834` without its other half: text that cannot be written as UTF-8. The line is reported and the rest is folded.",
+  "expect": [
+    {
+      "code": "invalid-json",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

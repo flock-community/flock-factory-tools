@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
+use crate::event::whole_number;
 use crate::rule::{Diagnostic, Rule};
+use crate::view::{is_annotation, present};
 
 /// The files of a git unified diff, each with its hunks and the lines they show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,12 +97,64 @@ impl DiffFile {
         self.hunks.iter().position(|h| h.contains(side, line))
     }
 
-    fn has(&self, side: &str, line: u64) -> bool {
-        match side {
-            "LEFT" => self.left.contains(&line),
-            "RIGHT" => self.right.contains(&line),
-            _ => false,
+    /// Whether the diff shows the file has no such line: any line on the old side of an added
+    /// file or the new side of a deleted one, and a line after the last line of either. The
+    /// diff shows all of such a file; of any other file it shows only its hunks.
+    fn lacks(&self, side: &str, line: u64) -> bool {
+        let shown = match (self.old_path.is_none(), self.new_path.is_none(), side) {
+            (true, _, "LEFT") | (_, true, "RIGHT") => return true,
+            (true, _, "RIGHT") => &self.right,
+            (_, true, "LEFT") => &self.left,
+            _ => return false,
+        };
+        // Without hunks (binary, empty) the diff does not show how long the file is.
+        !self.hunks.is_empty() && shown.last().is_none_or(|last| line > *last)
+    }
+
+    /// The text of the lines from `start` to `end`, each `(side, line)`, when the diff shows
+    /// every one of them: on one side, that side's lines; from one side to the other, the rows
+    /// of one hunk as the diff lists them. Joined by line feeds, without the marker column.
+    fn anchored_text(&self, start: (&str, u64), end: (&str, u64)) -> Option<String> {
+        let rows = || {
+            self.hunks
+                .iter()
+                .flat_map(|h| h.lines.iter())
+                .filter(|l| l.kind != LineKind::NoNewline)
+        };
+        let number = |line: &HunkLine, side: &str| match side {
+            "LEFT" => line.old,
+            "RIGHT" => line.new,
+            _ => None,
+        };
+        if start.0 == end.0 {
+            let side = end.0;
+            let text = (start.1..=end.1)
+                .map(|n| {
+                    rows()
+                        .find(|l| number(l, side) == Some(n))
+                        .map(|l| l.text.as_str())
+                })
+                .collect::<Option<Vec<&str>>>()?;
+            return Some(text.join("\n"));
         }
+        self.hunks.iter().find_map(|hunk| {
+            let rows: Vec<&HunkLine> = hunk
+                .lines
+                .iter()
+                .filter(|l| l.kind != LineKind::NoNewline)
+                .collect();
+            let first = rows
+                .iter()
+                .position(|l| number(l, start.0) == Some(start.1))?;
+            let last = rows.iter().position(|l| number(l, end.0) == Some(end.1))?;
+            (first <= last).then(|| {
+                rows[first..=last]
+                    .iter()
+                    .map(|l| l.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+        })
     }
 }
 
@@ -472,57 +526,90 @@ fn unquote(raw: &str, n: usize) -> Result<(String, &str), String> {
     Err(bad("missing closing quote"))
 }
 
-/// Check that every root comment's anchor lands in the diff.
+/// Check the anchors of the roots the spec checks against what the diff shows of the files.
 ///
-/// Roots without `path`, `orphaned` roots and replies are skipped; a root without `line`
-/// only needs its path in the diff.
+/// Checked are the open threads that are not `orphaned` and the current annotations, each
+/// with a `path`. A line the diff does not show is valid: only a line the diff shows the file
+/// does not have is reported, and `selected_text` only where every anchored line is shown.
 pub fn check_anchors(view: &Value, diff: &UnifiedDiff) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     let Some(comments) = view.get("comments").and_then(Value::as_array) else {
         return out;
     };
+    let head = view.get("diff").and_then(|d| d.get("head"));
     for (index, comment) in comments.iter().enumerate() {
+        let Some(object) = comment.as_object() else {
+            continue;
+        };
         let text = |key: &str| comment.get(key).and_then(Value::as_str);
-        if comment.get("reply_to").is_some_and(|r| !r.is_null())
-            || text("status") == Some("orphaned")
-        {
+        if present(object, "reply_to") {
+            continue;
+        }
+        let checked = if is_annotation(object) {
+            // Current: at least one tag of the diff's head, or without a head.
+            let tags = comment.get("tags").and_then(Value::as_array);
+            tags.into_iter()
+                .flatten()
+                .any(|tag| tag.get("head").is_none_or(|h| Some(h) == head))
+        } else {
+            matches!(text("status"), None | Some("open"))
+        };
+        if !checked {
             continue;
         }
         let Some(path) = text("path") else {
             continue;
         };
         let id = text("id").unwrap_or("?");
-        let files: Vec<&DiffFile> = diff.files_at(path).collect();
-        if files.is_empty() {
+        let Some(file) = diff.files_at(path).next() else {
             out.push(Diagnostic {
                 rule: Rule::PathNotInDiff,
                 at: format!("/comments/{index}/path"),
                 message: format!("comment {id}: path {path} is not a file of the diff."),
             });
             continue;
-        }
-        let side = text("side");
-        let anchors = [
-            (Rule::LineNotInHunk, "line", side),
-            (
-                Rule::StartLineNotInHunk,
-                "start_line",
-                text("start_side").or(side),
-            ),
-        ];
-        for (rule, key, side) in anchors {
-            let (Some(line), Some(side)) = (comment.get(key).and_then(Value::as_u64), side) else {
+        };
+        let (Some(side), Some(line)) = (text("side"), comment.get("line").and_then(whole_number))
+        else {
+            continue;
+        };
+        let end = (side, line);
+        let start = match comment.get("start_line").and_then(whole_number) {
+            Some(start_line) => Some((text("start_side").unwrap_or(side), start_line)),
+            None => None,
+        };
+        let mut lines_found = false;
+        for (key, anchor) in [("start_line", start), ("line", Some(end))] {
+            let Some((side, line)) = anchor else {
                 continue;
             };
-            if !files.iter().any(|f| f.has(side, line)) {
+            if file.lacks(side, line) {
+                lines_found = true;
                 out.push(Diagnostic {
-                    rule,
+                    rule: Rule::LineNotInFile,
                     at: format!("/comments/{index}/{key}"),
                     message: format!(
-                        "comment {id}: {side} line {line} of {path} is not in a hunk of the diff."
+                        "comment {id}: {path} has no {side} line {line}, as the diff shows."
                     ),
                 });
             }
+        }
+        let Some(selected) = text("selected_text") else {
+            continue;
+        };
+        if lines_found {
+            continue;
+        }
+        if let Some(anchored) = file.anchored_text(start.unwrap_or(end), end)
+            && !anchored.contains(selected)
+        {
+            out.push(Diagnostic {
+                rule: Rule::SelectedTextMismatch,
+                at: format!("/comments/{index}/selected_text"),
+                message: format!(
+                    "comment {id}: the selected text is not part of the anchored lines of {path}."
+                ),
+            });
         }
     }
     out

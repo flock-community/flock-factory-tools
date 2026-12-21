@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "The reply `c2` names a review that is nowhere in the log. A comment waits for both its targets, so it is reported as waiting, not as a reply with a root-only field.",
+  "expect": [
+    {
+      "code": "target-never-appeared",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

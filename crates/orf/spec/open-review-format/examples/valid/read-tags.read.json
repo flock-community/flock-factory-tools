@@ -1,0 +1,109 @@
+{
+  "reviews": [
+    {
+      "id": "r1",
+      "stale": false,
+      "superseded": false
+    }
+  ],
+  "roots": [
+    {
+      "id": "c1",
+      "is": "thread",
+      "open": true
+    }
+  ],
+  "tags": [
+    {
+      "on": "diff",
+      "id": "risk",
+      "by": "a",
+      "stale": false,
+      "band": null
+    },
+    {
+      "on": "diff",
+      "id": "risk",
+      "by": "b",
+      "stale": false,
+      "band": "Low"
+    },
+    {
+      "on": "diff",
+      "id": "risk",
+      "by": "c",
+      "stale": false,
+      "band": "Low"
+    },
+    {
+      "on": "diff",
+      "id": "risk",
+      "by": "d",
+      "stale": false,
+      "band": "High"
+    },
+    {
+      "on": "diff",
+      "id": "risk",
+      "by": "e",
+      "stale": false,
+      "band": "High"
+    },
+    {
+      "on": "diff",
+      "id": "risk",
+      "by": "f",
+      "stale": false,
+      "band": null
+    },
+    {
+      "on": "diff",
+      "id": "risk",
+      "by": "g",
+      "stale": false,
+      "band": null
+    },
+    {
+      "on": "diff",
+      "id": "risk",
+      "by": "h",
+      "stale": true,
+      "band": "Low"
+    },
+    {
+      "on": "diff",
+      "id": "risk",
+      "by": "i",
+      "stale": false,
+      "band": "Low"
+    },
+    {
+      "on": "diff",
+      "id": "noise",
+      "by": "sjors",
+      "stale": false,
+      "band": null
+    },
+    {
+      "on": "review:r1",
+      "id": "risk",
+      "by": "sjors",
+      "stale": false,
+      "band": "High"
+    },
+    {
+      "on": "comment:c1",
+      "id": "risk",
+      "by": "sjors",
+      "stale": true,
+      "band": "High"
+    },
+    {
+      "on": "comment:c2",
+      "id": "risk",
+      "by": "anna",
+      "stale": false,
+      "band": "Low"
+    }
+  ]
+}

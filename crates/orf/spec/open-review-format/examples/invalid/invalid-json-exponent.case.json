@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "The second line holds `1e309`: a number with an exponent above 308 is not read, so a short line cannot ask for a long view. The line is reported and the rest is folded.",
+  "expect": [
+    {
+      "code": "invalid-json",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

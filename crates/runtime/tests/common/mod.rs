@@ -29,6 +29,28 @@ pub fn fixture() -> Factory {
     loaded.factory.expect("the fixture loads")
 }
 
+/// The fixture built as a factory must be now that a grade counts only for the head it was
+/// given to (flock-factory 8.0.0): `qa-run` before `risk`, and `risk`, the stage that grades,
+/// carries the `tagBelow` edge that `qa-run` had.
+pub fn graded_last() -> Factory {
+    let mut factory = fixture();
+    let stages = &mut factory.blueprint.stages;
+    let at =
+        |stages: &[profile::Stage], name: &str| stages.iter().position(|s| s.name == name).unwrap();
+    let (verify, risk, qa) = (
+        at(stages, "verify-build"),
+        at(stages, "risk"),
+        at(stages, "qa-run"),
+    );
+    let edges = std::mem::replace(
+        &mut stages[qa].to,
+        profile::Edges::To(profile::Target::Stage("risk".into())),
+    );
+    stages[risk].to = edges;
+    stages[verify].to = profile::Edges::To(profile::Target::Stage("qa-run".into()));
+    factory
+}
+
 /// An empty directory under the target's temp dir.
 pub fn temp(name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -338,7 +360,7 @@ impl FakeReview {
     }
 
     pub fn view(&self) -> Value {
-        orf::fold(&self.events(), orf::FoldOptions::default())
+        orf::fold(&self.events())
             .view
             .expect("the log has a diff event")
     }
@@ -358,6 +380,16 @@ impl FakeReview {
             "risk",
             json!({ "type": "tag", "target": "diff",
                     "tag": { "id": "risk", "by": "risk@1.0.0", "value": value } }),
+        );
+    }
+
+    /// The `risk` worker's grade of one hunk: an annotation with a `risk` value.
+    pub fn grade(&self, id: &str, value: f64) {
+        self.write(
+            "risk",
+            json!({ "type": "comment", "comment": { "id": id, "body": "",
+                    "path": "src/Price.kt", "side": "RIGHT", "line": 3,
+                    "tags": [{ "id": "risk", "by": "risk@1.0.0", "value": value }] } }),
         );
     }
 
@@ -419,9 +451,19 @@ pub struct ScriptedLauncher {
     running: Arc<AtomicUsize>,
     most: Arc<AtomicUsize>,
     no_shell: Mutex<BTreeSet<String>>,
+    unchanging: Mutex<BTreeSet<String>>,
 }
 
 impl ScriptedLauncher {
+    /// This stage, or every stage of this worker, changes no files, so its end commits nothing.
+    /// The `risk` worker is one from the start: a real one has no write rule.
+    pub fn changes_nothing(&self, stage_or_worker: &str) {
+        self.unchanging
+            .lock()
+            .unwrap()
+            .insert(stage_or_worker.to_string());
+    }
+
     /// This worker has no shell, as a Claude Code worker whose tools leave out `Bash`.
     pub fn without_shell(&self, worker: &str) {
         self.no_shell.lock().unwrap().insert(worker.to_string());
@@ -533,9 +575,16 @@ impl Launcher for ScriptedLauncher {
                 panic!("the foreman was asked to choose among {eligible:?}, which no test scripted")
             }
         };
-        if request.purpose == Purpose::Stage {
+        let unchanging = self.unchanging.lock().unwrap();
+        let changes = !unchanging.contains(&request.worker)
+            && !request
+                .stage
+                .as_ref()
+                .is_some_and(|s| unchanging.contains(s));
+        if request.purpose == Purpose::Stage && changes {
             self.workspace.touch();
         }
+        drop(unchanging);
         self.running.fetch_sub(1, Ordering::SeqCst);
         result
     }
@@ -662,6 +711,7 @@ impl World {
                 input_file: None,
                 ticket,
                 branch: "factory/run-1",
+                started_from: None,
             },
             clock.as_ref(),
         )
@@ -694,6 +744,7 @@ impl World {
                 running: Arc::new(AtomicUsize::new(0)),
                 most: Arc::new(AtomicUsize::new(0)),
                 no_shell: Mutex::new(BTreeSet::new()),
+                unchanging: Mutex::new(BTreeSet::from(["risk".to_string()])),
             },
             clock,
             workspace,

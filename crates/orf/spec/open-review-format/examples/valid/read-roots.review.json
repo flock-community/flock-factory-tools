@@ -1,0 +1,137 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "h2"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "risk",
+        "description": "How risky the change is"
+      }
+    ]
+  },
+  "comments": [
+    {
+      "id": "c1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment."
+    },
+    {
+      "id": "c2",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "status": "open"
+    },
+    {
+      "id": "c3",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "status": "resolved"
+    },
+    {
+      "id": "c4",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "status": "wontfix",
+      "status_reason": "Out of scope"
+    },
+    {
+      "id": "c5",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "status": "orphaned",
+      "path": "a.kt",
+      "side": "RIGHT",
+      "line": 3
+    },
+    {
+      "id": "g1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "",
+      "path": "a.kt",
+      "side": "RIGHT",
+      "line": 3,
+      "tags": [
+        {
+          "id": "risk",
+          "by": "risk-agent@1.0",
+          "head": "h1",
+          "value": 0.7
+        },
+        {
+          "id": "risk",
+          "by": "sjors",
+          "head": "h2",
+          "value": 0.4
+        }
+      ]
+    },
+    {
+      "id": "g2",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "",
+      "path": "a.kt",
+      "side": "RIGHT",
+      "line": 9,
+      "tags": [
+        {
+          "id": "risk",
+          "by": "risk-agent@1.0",
+          "head": "h1",
+          "value": 0.1
+        }
+      ]
+    },
+    {
+      "id": "g3",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "",
+      "path": "b.kt"
+    },
+    {
+      "id": "c6",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "kind": "praise",
+      "body": ""
+    },
+    {
+      "id": "c7",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "reply_to": "c1"
+    }
+  ]
+}

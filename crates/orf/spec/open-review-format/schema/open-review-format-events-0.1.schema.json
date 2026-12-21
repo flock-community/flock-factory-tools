@@ -6,7 +6,7 @@
   "required": ["eid", "type", "at", "actor"],
   "properties": {
     "eid": { "$ref": "urn:open-review-format:0.1#/$defs/id" },
-    "type": { "enum": ["diff", "define_tag", "review", "comment", "tag", "status", "anchor", "applied"] },
+    "type": { "enum": ["diff", "define_tag", "review", "comment", "tag", "untag", "status", "anchor", "applied"] },
     "at": { "type": "string", "format": "date-time" },
     "actor": { "$ref": "urn:open-review-format:0.1#/$defs/author" }
   },
@@ -34,6 +34,11 @@
         "target": { "$ref": "#/$defs/target" },
         "tag": { "$ref": "urn:open-review-format:0.1#/$defs/tag" } } } },
 
+    { "if": { "properties": { "type": { "const": "untag" } } },
+      "then": { "required": ["target", "tag"], "properties": {
+        "target": { "$ref": "#/$defs/target" },
+        "tag": { "$ref": "#/$defs/tagRef" } } } },
+
     { "if": { "properties": { "type": { "const": "status" } } },
       "then": { "required": ["comment", "status"], "properties": {
         "comment": { "$ref": "urn:open-review-format:0.1#/$defs/id" },
@@ -52,9 +57,20 @@
   ],
   "$defs": {
     "target": {
-      "description": "What a tag applies to: the whole diff, a review or a comment.",
+      "description": "What a tag is on: the whole diff, a review or a comment.",
       "type": "string",
       "pattern": "^(diff|review:[A-Za-z0-9._:-]+|comment:[A-Za-z0-9._:-]+)$"
+    },
+    "tagRef": {
+      "description": "Names one applied tag: the one an untag event removes.",
+      "type": "object",
+      "required": ["id", "by"],
+      "properties": {
+        "id": { "$ref": "urn:open-review-format:0.1#/$defs/tagId" },
+        "by": { "$ref": "urn:open-review-format:0.1#/$defs/actorId" }
+      },
+      "patternProperties": { "^x_": {} },
+      "additionalProperties": false
     },
     "reviewBody": {
       "description": "A review without author/submitted_at: those come from the event's actor and at.",
@@ -98,13 +114,14 @@
         "line": ["path", "side"],
         "start_line": ["line", "start_side"],
         "side": ["line"],
-        "start_side": ["start_line"]
+        "start_side": ["start_line"],
+        "selected_text": ["line"]
       },
       "patternProperties": { "^x_": {} },
       "additionalProperties": false
     },
     "anchor": {
-      "description": "New location for a thread root after re-anchoring. Replaces all location fields.",
+      "description": "New location for a root comment. Replaces all location fields.",
       "type": "object",
       "properties": {
         "path": { "type": "string", "minLength": 1 },
@@ -118,7 +135,8 @@
         "line": ["path", "side"],
         "start_line": ["line", "start_side"],
         "side": ["line"],
-        "start_side": ["start_line"]
+        "start_side": ["start_line"],
+        "selected_text": ["line"]
       },
       "patternProperties": { "^x_": {} },
       "additionalProperties": false

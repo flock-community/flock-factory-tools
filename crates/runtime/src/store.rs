@@ -115,7 +115,7 @@ impl Store {
             .enumerate()
             .filter(|(_, line)| !line.trim().is_empty())
             .map(|(index, line)| {
-                serde_json::from_str(line).map_err(|error| Error::Corrupt {
+                from_json(line).map_err(|error| Error::Corrupt {
                     path: path.clone(),
                     message: format!("line {}: {error}", index + 1),
                 })
@@ -135,7 +135,7 @@ impl Store {
 
     /// What `run.json` holds, if it can be read.
     pub(crate) fn snapshot(&self) -> Option<RunState> {
-        serde_json::from_str(&fs::read_to_string(self.state_file()).ok()?).ok()
+        from_json(&fs::read_to_string(self.state_file()).ok()?).ok()
     }
 
     /// Replaces `run.json` in one step, so a reader never sees half of it.
@@ -410,4 +410,11 @@ pub enum DriverLock {
     Stale(u32),
     /// No lock: nobody drives it.
     Absent,
+}
+
+/// Reads a runtime file through a `Value`. The workspace builds serde_json with
+/// `arbitrary_precision` (ORF compares numbers by their digits), under which a number read straight
+/// into a tagged or flattened type arrives as a map; through a `Value` it arrives as a number.
+pub(crate) fn from_json<T: serde::de::DeserializeOwned>(text: &str) -> serde_json::Result<T> {
+    serde_json::from_value(serde_json::from_str(text)?)
 }

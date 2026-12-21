@@ -9,15 +9,13 @@ use serde_json::{Deserializer, Value};
 
 use crate::{FAILED, Log, OK, USAGE_OR_IO, has_errors, outcome, report};
 
-const WORKTREE: &str = "WORKTREE";
-
 pub(crate) fn run(log: Log, pr: u64, dry_run: bool, tag: &str) -> u8 {
     let text = match log.text() {
         Ok(text) => text,
         Err(code) => return code,
     };
     let (events, mut diagnostics) = orf::parse_log(&text);
-    let folded = orf::fold(&events, orf::FoldOptions::default());
+    let folded = orf::fold(&events);
     diagnostics.extend(folded.diagnostics);
     report(&diagnostics);
     let view = match folded.view {
@@ -65,7 +63,8 @@ fn read(pr: u64, view: &Value) -> Result<Pull, String> {
         .ok_or_else(|| format!("pull request {pr} has no head commit in `gh`'s answer"))?;
     let diff_head = view["diff"]["head"].as_str().unwrap_or_default();
     // The mapping posts reviews on the diff's head; on another commit its lines may not exist.
-    if diff_head != WORKTREE && diff_head != pr_head {
+    let worktree = diff_head == "WORKTREE" || diff_head.starts_with("WORKTREE:");
+    if !worktree && diff_head != pr_head {
         return Ok(Pull::Refused(format!(
             "the review's diff is at {diff_head}, but pull request {pr} is at {pr_head}; nothing posted"
         )));

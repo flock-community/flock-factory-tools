@@ -1,0 +1,10 @@
+{
+  "case": "anchors",
+  "about": "An annotation with a tag for the diff's head, on a file that is not in the diff.",
+  "expect": [
+    {
+      "code": "path-not-in-diff",
+      "severity": "error"
+    }
+  ]
+}

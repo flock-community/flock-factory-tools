@@ -1,0 +1,6 @@
+{
+  "case": "append",
+  "about": "A `diff` event for an empty log.",
+  "expect": [],
+  "refused": false
+}

@@ -1,0 +1,10 @@
+{
+  "case": "anchors",
+  "about": "A range over new lines 11 and 12 whose `selected_text` leaves out the line break between them.",
+  "expect": [
+    {
+      "code": "selected-text-mismatch",
+      "severity": "error"
+    }
+  ]
+}

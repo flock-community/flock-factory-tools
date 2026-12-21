@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "A tag on `diff` for a log that has a definition but no `diff` event.",
+  "expect": [
+    {
+      "code": "target-missing",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

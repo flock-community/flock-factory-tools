@@ -1,0 +1,8 @@
+{"eid":"e1","type":"diff","at":"2026-12-18T10:00:00+01:00","actor":{"name":"sjors","type":"human"},"diff":{"base":"main","head":"abc"}}
+{"eid":"e2","type":"define_tag","at":"2026-12-18T10:01:00+01:00","actor":{"name":"risk-agent","type":"agent","version":"1.0"},"tag":{"id":"risk","description":"How risky the change is"}}
+{"eid":"e3","type":"comment","at":"2026-12-18T10:02:00+01:00","actor":{"name":"risk-agent","type":"agent","version":"1.0"},"comment":{"id":"g1","body":"","path":"a.kt","side":"RIGHT","start_side":"RIGHT","start_line":3,"line":9,"tags":[{"id":"risk","by":"risk-agent@1.0","value":0.7}]}}
+{"eid":"e4","type":"comment","at":"2026-12-18T10:03:00+01:00","actor":{"name":"risk-agent","type":"agent","version":"1.0"},"comment":{"id":"g2","body":"","path":"b.kt","tags":[{"id":"risk","by":"risk-agent@1.0","value":0.1}]}}
+{"eid":"e5","type":"tag","at":"2026-12-18T10:04:00+01:00","actor":{"name":"sjors","type":"human"},"target":"comment:g1","tag":{"id":"risk","by":"sjors","value":0.4}}
+{"eid":"e6","type":"anchor","at":"2026-12-18T10:05:00+01:00","actor":{"name":"sjors","type":"human"},"comment":"g1","anchor":{"path":"a.kt","side":"RIGHT","start_side":"RIGHT","start_line":4,"line":10}}
+{"eid":"e7","type":"comment","at":"2026-12-18T10:06:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c1","kind":"praise","body":""}}
+{"eid":"e8","type":"status","at":"2026-12-18T10:07:00+01:00","actor":{"name":"sjors","type":"human"},"comment":"c1","status":"resolved"}

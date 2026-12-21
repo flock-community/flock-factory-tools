@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "`untag` removes one tag, named by `id` and `by`. The diff's tags go one by one, and an empty section is left out; a comment keeps its emptied `tags`. An `untag` for a tag that is not there does nothing. One with an earlier `at` than its comment waits for it, like a `tag`.",
+  "expect": [],
+  "view": true
+}

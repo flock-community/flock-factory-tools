@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "A reply to the annotation `g1`.",
+  "expect": [
+    {
+      "code": "reply-to-annotation",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

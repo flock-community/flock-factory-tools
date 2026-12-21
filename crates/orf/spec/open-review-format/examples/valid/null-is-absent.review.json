@@ -1,0 +1,35 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "comments": [
+    {
+      "id": "c1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "timestamp": "2026-12-18T10:01:00+01:00",
+      "reply_to": null,
+      "review_id": null,
+      "body": "A root.",
+      "status": "resolved"
+    },
+    {
+      "id": "c2",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "timestamp": "2026-12-18T10:02:00+01:00",
+      "reply_to": "c1",
+      "review_id": null,
+      "status_reason": null,
+      "applied_in": null,
+      "body": "A reply."
+    }
+  ]
+}

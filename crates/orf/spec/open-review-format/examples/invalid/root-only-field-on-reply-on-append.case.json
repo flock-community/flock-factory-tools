@@ -1,6 +1,6 @@
 {
   "case": "append",
-  "about": "A reply that carries `blocking`; the folded view would be invalid.",
+  "about": "A reply that carries `blocking`.",
   "expect": [
     {
       "code": "root-only-field-on-reply",

@@ -1,6 +1,6 @@
 {
   "case": "fold",
-  "about": "A log without a `diff` event: no view yet, and nothing to report.",
+  "about": "A log without a `diff` event: every event waits for it, there is no view yet, and nothing is reported.",
   "expect": [],
   "view": false
 }

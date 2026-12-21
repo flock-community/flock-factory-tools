@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use crate::diff::{Hunk, HunkLine, LineKind, UnifiedDiff};
 use crate::reading::{
-    HunkRef, Place, Reading, Root, file_label, fmt_f64, id_of, is_open, items, raw_number, text,
-    values,
+    HunkRef, Place, Reading, Root, file_label, fmt_f64, id_of, is_annotation, is_open, is_stale,
+    items, raw_number, text, values,
 };
 use crate::rule::{Diagnostic, Severity};
 
@@ -98,7 +98,7 @@ impl<'a> Page<'a> {
         let reviews: Vec<&Value> = items(&self.view["reviews"]).collect();
         if !reviews.is_empty() {
             out.push_str("<h3>Reviews</h3>\n<ul class=\"reviews\">\n");
-            for review in reviews {
+            for (i, review) in reviews.iter().copied().enumerate() {
                 let verdict = text(review, "verdict");
                 write!(
                     out,
@@ -117,6 +117,13 @@ impl<'a> Page<'a> {
                     )
                     .unwrap();
                 }
+                let name = &review["author"]["name"];
+                if reviews[i + 1..]
+                    .iter()
+                    .any(|later| later["author"]["name"] == *name)
+                {
+                    out.push_str(" <span class=\"stale\">superseded</span>");
+                }
                 if let Some(at) = review["submitted_at"].as_str() {
                     write!(out, " <span class=\"muted\">{}</span>", esc(at)).unwrap();
                 }
@@ -129,9 +136,10 @@ impl<'a> Page<'a> {
             out.push_str("</ul>\n");
         }
 
-        if items(&self.view["tags"]).next().is_some() {
+        let current = self.current_tags(self.view);
+        if !current.is_empty() {
             out.push_str("<h3>Tags on the change</h3>\n");
-            self.tags(out, self.view);
+            self.tag_list(out, &current);
         }
 
         if self.diff.is_some() {
@@ -186,7 +194,7 @@ impl<'a> Page<'a> {
             .reading
             .roots
             .iter()
-            .filter(|r| r.place == Place::Whole)
+            .filter(|r| r.place == Place::Whole && self.reading.is_shown(r))
             .collect();
         if !whole.is_empty() {
             out.push_str("<section class=\"off\">\n<h2>On the whole change</h2>\n");
@@ -197,7 +205,12 @@ impl<'a> Page<'a> {
         }
         let mut files: BTreeMap<usize, Vec<&Root>> = BTreeMap::new();
         let mut order = Vec::new();
-        for root in self.reading.roots.iter().filter(|r| r.place == Place::File) {
+        for root in self
+            .reading
+            .roots
+            .iter()
+            .filter(|r| r.place == Place::File && self.reading.is_shown(r))
+        {
             let path = text(root.comment, "path");
             let key = order.iter().position(|p| *p == path).unwrap_or_else(|| {
                 order.push(path);
@@ -259,7 +272,7 @@ impl<'a> Page<'a> {
             .reading
             .roots
             .iter()
-            .filter(|r| r.place == Place::Lost)
+            .filter(|r| r.place == Place::Lost && self.reading.is_shown(r))
             .collect();
         if !lost.is_empty() {
             let heading = if self.diff.is_some() {
@@ -311,6 +324,7 @@ impl<'a> Page<'a> {
         let (grades, threads): (Vec<&Root>, Vec<&Root>) = self
             .reading
             .roots_at(Place::Hunk(h.file, h.hunk))
+            .filter(|r| self.reading.is_shown(r))
             .partition(|r| self.reading.is_grade(r));
         for root in &grades {
             self.grade(out, root, h.data);
@@ -371,7 +385,8 @@ impl<'a> Page<'a> {
     fn grade(&self, out: &mut String, root: &Root, hunk: &Hunk) {
         let c = root.comment;
         writeln!(out, "<div class=\"grade\" id=\"{}\">", thread_id(c)).unwrap();
-        for (tag, value) in values(c, self.tag) {
+        for (tag, value) in values(c, self.tag).filter(|(tag, _)| !is_stale(tag, self.reading.head))
+        {
             write!(
                 out,
                 "<div class=\"gline\"><span class=\"value\">{}</span>",
@@ -399,16 +414,15 @@ impl<'a> Page<'a> {
                 write!(out, " <span class=\"muted\">{lines}</span>").unwrap();
             }
             out.push_str("</div>\n");
+            // An annotation has no body: the reason is what the reader is asked to look at.
             if let Some(reason) = tag["reason"].as_str() {
-                writeln!(out, "<div class=\"reason\">{}</div>", esc(reason)).unwrap();
+                writeln!(out, "<div class=\"question\">{}</div>", esc(reason)).unwrap();
             }
             factors(out, tag);
         }
-        let body = text(c, "body");
-        if !body.is_empty() {
-            writeln!(out, "<div class=\"question\">{}</div>", esc(body)).unwrap();
-        }
-        let others: Vec<&Value> = items(&c["tags"])
+        let others: Vec<&Value> = self
+            .current_tags(c)
+            .into_iter()
             .filter(|t| t["id"] != self.tag || t["value"].as_f64().is_none())
             .collect();
         self.tag_list(out, &others);
@@ -485,8 +499,19 @@ impl<'a> Page<'a> {
     }
 
     fn tags(&self, out: &mut String, item: &Value) {
-        let list: Vec<&Value> = items(&item["tags"]).collect();
+        let list = if is_annotation(item) {
+            self.current_tags(item)
+        } else {
+            items(&item["tags"]).collect()
+        };
         self.tag_list(out, &list);
+    }
+
+    /// The tags of the diff or an annotation that describe the diff's head.
+    fn current_tags(&self, item: &'a Value) -> Vec<&'a Value> {
+        items(&item["tags"])
+            .filter(|t| !is_stale(t, self.reading.head))
+            .collect()
     }
 
     fn tag_list(&self, out: &mut String, list: &[&Value]) {

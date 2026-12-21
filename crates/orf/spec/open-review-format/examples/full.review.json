@@ -19,13 +19,13 @@
         "defined_by": "coding-agent@0.3",
         "bands": [
           {
-            "min": 0.0,
+            "min": 0,
             "max": 0.5,
             "meaning": "Routine change, skim"
           },
           {
             "min": 0.5,
-            "max": 1.0,
+            "max": 1,
             "meaning": "A decision the story did not cover"
           }
         ]
@@ -36,7 +36,7 @@
         "defined_by": "security-review@1.2",
         "bands": [
           {
-            "min": 0.0,
+            "min": 0,
             "max": 0.3,
             "meaning": "No reachable untrusted input"
           },
@@ -47,7 +47,7 @@
           },
           {
             "min": 0.7,
-            "max": 1.0,
+            "max": 1,
             "meaning": "Exploitable without login"
           }
         ]
@@ -66,7 +66,8 @@
         "name": "security-review",
         "type": "agent",
         "role": "reviewer",
-        "model": "claude-opus-5-5"
+        "model": "claude-opus-5-5",
+        "version": "1.2"
       },
       "head": "d4e5f6a",
       "verdict": "REJECT",
@@ -90,7 +91,8 @@
       "id": "attention",
       "by": "triage-agent@1.0",
       "value": 0.6,
-      "reason": "Changes a public pricing signature"
+      "reason": "Changes a public pricing signature",
+      "head": "d4e5f6a"
     }
   ],
   "comments": [
@@ -100,7 +102,8 @@
         "name": "coding-agent",
         "type": "agent",
         "role": "coder",
-        "model": "claude-opus-5-5"
+        "model": "claude-opus-5-5",
+        "version": "0.3"
       },
       "timestamp": "2026-12-18T09:10:00+01:00",
       "kind": "attention",
@@ -113,13 +116,15 @@
       "tags": [
         {
           "id": "assumption",
-          "by": "coding-agent@0.3"
+          "by": "coding-agent@0.3",
+          "head": "d4e5f6a"
         },
         {
           "id": "attention",
           "by": "coding-agent@0.3",
           "value": 0.8,
-          "reason": "Currency not in story"
+          "reason": "Currency not in story",
+          "head": "d4e5f6a"
         }
       ]
     },
@@ -129,7 +134,8 @@
         "name": "security-review",
         "type": "agent",
         "role": "reviewer",
-        "model": "claude-opus-5-5"
+        "model": "claude-opus-5-5",
+        "version": "1.2"
       },
       "timestamp": "2026-12-18T09:20:00+01:00",
       "review_id": "r1",
@@ -152,12 +158,14 @@
           "factors": {
             "exploitability": 0.4,
             "impact": 0.7
-          }
+          },
+          "head": "d4e5f6a"
         },
         {
           "id": "noise",
           "by": "sjors",
-          "value": 0.1
+          "value": 0.1,
+          "head": "d4e5f6a"
         }
       ]
     },
@@ -180,7 +188,8 @@
         "name": "coding-agent",
         "type": "agent",
         "role": "coder",
-        "model": "claude-opus-5-5"
+        "model": "claude-opus-5-5",
+        "version": "0.3"
       },
       "timestamp": "2026-12-18T09:31:00+01:00",
       "reply_to": "c2",

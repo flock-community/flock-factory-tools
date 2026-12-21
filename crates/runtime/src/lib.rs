@@ -37,7 +37,7 @@ pub use program::{
     not_started, run_worker,
 };
 pub use publish::{GitPublisher, Spent, pull_request};
-pub use review::{fill_head, open_threads, sign};
+pub use review::{current_annotations, fill_head, open_threads, sign};
 pub use run::{
     FailedCheck, NewRun, StatusReport, answer, close, create, pending_closes, publish, questions,
     status,

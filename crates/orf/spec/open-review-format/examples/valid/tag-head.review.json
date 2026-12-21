@@ -1,0 +1,60 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "h2"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "risk",
+        "description": "How risky the change is",
+        "defined_by": "sjors"
+      }
+    ]
+  },
+  "tags": [
+    {
+      "id": "risk",
+      "by": "sjors",
+      "value": 0.2,
+      "head": "h1"
+    }
+  ],
+  "comments": [
+    {
+      "id": "g1",
+      "author": {
+        "name": "risk-agent",
+        "type": "agent",
+        "version": "1.0"
+      },
+      "timestamp": "2026-12-18T10:03:00+01:00",
+      "body": "",
+      "path": "a.kt",
+      "side": "RIGHT",
+      "line": 3,
+      "tags": [
+        {
+          "id": "risk",
+          "by": "risk-agent@1.0",
+          "value": 0.7,
+          "head": "h1"
+        },
+        {
+          "id": "risk",
+          "by": "anna",
+          "head": "h1",
+          "value": 0.4
+        },
+        {
+          "id": "risk",
+          "by": "sjors",
+          "value": 0.3,
+          "head": "h2"
+        }
+      ]
+    }
+  ]
+}

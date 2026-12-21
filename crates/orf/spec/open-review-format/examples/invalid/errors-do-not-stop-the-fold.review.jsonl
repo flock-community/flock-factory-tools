@@ -1,0 +1,9 @@
+{"eid":"e1","type":"diff","at":"2026-12-18T10:00:00+01:00","actor":{"name":"sjors","type":"human"},"diff":{"base":"main","head":"abc"}}
+{"eid":"e2","type":"comment","at":"2026-12-18T10:01:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c1","body":"A root."}}
+{"eid":"e3","type":
+{"eid":"e4","type":"comment","at":"2026-12-18T10:02:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c1","body":"A second c1."}}
+{"eid":"e5","type":"comment","at":"2026-12-18T10:03:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c2","reply_to":"c1","body":"A reply."}}
+{"eid":"e6","type":"status","at":"2026-12-18T10:04:00+01:00","actor":{"name":"sjors","type":"human"},"comment":"c2","status":"resolved"}
+{"eid":"e7","type":"applied","at":"2026-12-18T10:05:00+01:00","actor":{"name":"sjors","type":"human"},"comment":"c9","applied_in":"abc1"}
+{"eid":"e8","type":"review","at":"2026-12-18T10:06:00+01:00","actor":{"name":"sjors","type":"human"},"review":{"id":"r1","head":"abc","verdict":"COMMENT"}}
+{"eid":"e9","type":"status","at":"2026-12-18T10:07:00+01:00","actor":{"name":"sjors","type":"human"},"comment":"c1","status":"resolved"}

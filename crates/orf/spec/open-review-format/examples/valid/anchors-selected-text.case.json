@@ -1,0 +1,5 @@
+{
+  "case": "anchors",
+  "about": "`selected_text` is part of the text of the anchored lines: a whole line, part of a line, the end of one line and the start of the next with the line break between them, the old side's text on `LEFT`, a range across sides read as the diff lists its lines, and the empty string.",
+  "expect": []
+}

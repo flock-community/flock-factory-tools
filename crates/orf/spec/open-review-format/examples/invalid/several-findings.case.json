@@ -1,0 +1,30 @@
+{
+  "case": "view",
+  "about": "Three comments share the id `c1` (the second and third are reported), a reply carries two root-only fields (each is reported), and the tag `speed`, undefined and neither core nor namespaced, is used twice (each warning once per tag id).",
+  "expect": [
+    {
+      "code": "duplicate-comment-id",
+      "severity": "error"
+    },
+    {
+      "code": "duplicate-comment-id",
+      "severity": "error"
+    },
+    {
+      "code": "root-only-field-on-reply",
+      "severity": "error"
+    },
+    {
+      "code": "root-only-field-on-reply",
+      "severity": "error"
+    },
+    {
+      "code": "tag-undefined",
+      "severity": "warning"
+    },
+    {
+      "code": "tag-not-namespaced-or-core",
+      "severity": "warning"
+    }
+  ]
+}

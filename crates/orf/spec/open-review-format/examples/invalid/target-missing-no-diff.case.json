@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "A comment for an empty log: a log starts with its `diff` event.",
+  "expect": [
+    {
+      "code": "target-missing",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

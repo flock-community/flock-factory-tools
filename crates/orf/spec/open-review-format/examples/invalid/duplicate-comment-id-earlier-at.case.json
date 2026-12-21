@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "A comment event with the id `c1` and an earlier `at` than the `c1` in the log: folded, it would come first and push out the comment that is there.",
+  "expect": [
+    {
+      "code": "duplicate-comment-id",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

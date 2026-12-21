@@ -21,10 +21,11 @@ pub(crate) fn label(check: &Check) -> String {
 /// The log's view, or why it has none.
 ///
 /// The profile is silent on a log that doesn't fold cleanly. A check on such a log fails:
-/// passing it would let a broken review open the way to less checking.
+/// passing it would let a broken review open the way to less checking. ORF's fold leaves out
+/// what would break the view, so "not cleanly" means some event was left out.
 pub(crate) fn view(text: &str) -> Result<Value, String> {
     let (events, mut diagnostics) = orf::parse_log(text);
-    let folded = orf::fold(&events, orf::FoldOptions::default());
+    let folded = orf::fold(&events);
     diagnostics.extend(folded.diagnostics);
     let errors: Vec<String> = diagnostics
         .iter()
@@ -83,8 +84,9 @@ pub(crate) fn judge(check: &Check, view: &Value, worker: Option<&str>) -> (bool,
             (
                 false,
                 format!(
-                    "The tag `{id}` has no value on the diff or on an open thread root. Write \
-                     it with a value from 0 to 1 and why, for example on the diff:\n\n    {}",
+                    "The tag `{id}` has no value of this head on the diff or an annotation, \
+                     nor on an open thread root. Write it with a value from 0 to 1 and why, for \
+                     example on the diff:\n\n    {}",
                     tag_command(id)
                 ),
             )
@@ -101,7 +103,8 @@ fn tag_command(id: &str) -> String {
 }
 
 /// What `worker` left in the log after its first `mark` lines (DESIGN §3 rule 9): the verdicts
-/// it appended since, and the open blocking thread roots it authored at any time.
+/// it appended since, and the open blocking thread roots it authored at any time. An orphaned
+/// thread is open: it lost its place, nobody dealt with it.
 pub(crate) fn left_by(log: &str, mark: usize, worker: &str) -> ReviewLeft {
     let since: String = log
         .lines()
@@ -115,9 +118,8 @@ pub(crate) fn left_by(log: &str, mark: usize, worker: &str) -> ReviewLeft {
         .filter_map(|event| event["review"]["verdict"].as_str().map(str::to_string))
         .collect();
     let blocking = match view(log) {
-        Ok(view) => comments(&view)
-            .filter(|c| c["reply_to"].is_null() && c["blocking"] == true)
-            .filter(|c| matches!(c["status"].as_str(), None | Some("open")))
+        Ok(view) => open_roots(&view)
+            .filter(|c| c["blocking"] == true)
             .filter(|c| c["author"]["name"] == worker)
             .filter_map(|c| c["id"].as_str().map(str::to_string))
             .collect(),
@@ -149,22 +151,44 @@ pub fn fill_head(event: &mut Value, log: &str) {
     }
 }
 
-/// The thread roots that are still open, blocking or not, for `run status`.
+/// The thread roots that are still open, blocking or not, for `run status`. Annotations are
+/// not threads: see [`grades`].
 pub fn open_threads(review: &dyn Review) -> Result<Vec<Value>, Error> {
+    let view = read_view(review)?;
+    Ok(open_roots(&view).cloned().collect())
+}
+
+/// The current annotations for `run status`: those that grade a hunk with a `risk` value of
+/// the diff's head, then the others. One that is not current says nothing about this head.
+pub fn current_annotations(review: &dyn Review) -> Result<(Vec<Value>, Vec<Value>), Error> {
+    let view = read_view(review)?;
+    let head = view["diff"]["head"].as_str().unwrap_or_default();
+    Ok(annotations(&view)
+        .cloned()
+        .partition(|c| orf::is_grade(c, orf::DEFAULT_TAG, head)))
+}
+
+fn read_view(review: &dyn Review) -> Result<Value, Error> {
     let text = review.read().map_err(|source| Error::Seam {
         seam: "review",
         source,
     })?;
-    let view = view(&text).map_err(Error::Refused)?;
-    Ok(comments(&view)
-        .filter(|comment| comment["reply_to"].is_null())
-        .filter(|comment| matches!(comment["status"].as_str(), None | Some("open")))
-        .cloned()
-        .collect())
+    view(&text).map_err(Error::Refused)
 }
 
 fn comments(view: &Value) -> impl Iterator<Item = &Value> {
     view["comments"].as_array().into_iter().flatten()
+}
+
+/// The annotations with a tag of the diff's head.
+pub(crate) fn annotations(view: &Value) -> impl Iterator<Item = &Value> {
+    let head = view["diff"]["head"].as_str().unwrap_or_default();
+    comments(view).filter(move |c| orf::is_annotation(c) && orf::is_current(c, head))
+}
+
+/// Open thread roots: not replies, not annotations, not resolved or wontfix.
+pub(crate) fn open_roots(view: &Value) -> impl Iterator<Item = &Value> {
+    comments(view).filter(|c| c["reply_to"].is_null() && !orf::is_annotation(c) && orf::is_open(c))
 }
 
 /// A thread root with its replies' ids left out: what the stage that handles the failure
@@ -186,9 +210,10 @@ fn thread(comment: &Value) -> String {
 }
 
 /// Makes an event a worker's own (Open Factory Profile §5): `actor` is the worker with its
-/// `x-version`, `at` is now, a review's or comment's author is that actor, and every tag's
-/// `by` is `<worker>@<version>`. Whatever the worker wrote in those fields is replaced; the
-/// rest of the event is the worker's to choose and ORF's writer rules to judge.
+/// `x-version`, `at` is now, a review's or comment's author is that actor, every tag's `by`
+/// and a definition's `defined_by` is `<worker>@<version>`, and an `untag` names one of the
+/// worker's own tags. Whatever the worker wrote in those fields is replaced; the rest of the
+/// event is the worker's to choose and ORF's writer rules to judge.
 pub fn sign(event: &mut Value, worker: &str, version: &str, at: &str) -> Result<(), String> {
     let Some(fields) = event.as_object_mut() else {
         return Err("the event is not a JSON object".into());
@@ -231,7 +256,20 @@ pub fn sign(event: &mut Value, worker: &str, version: &str, at: &str) -> Result<
         }
         Some("define_tag") => {
             if let Some(tag) = fields.get_mut("tag").and_then(Value::as_object_mut) {
-                tag.insert("defined_by".into(), json!(worker));
+                tag.insert("defined_by".into(), by.clone());
+            }
+        }
+        // ORF lets an actor remove the tags of its earlier versions too, so a `by` of the
+        // worker's own name, with or without a version, stays; any other is the worker's own.
+        Some("untag") => {
+            if let Some(tag) = fields.get_mut("tag").and_then(Value::as_object_mut) {
+                let own = tag
+                    .get("by")
+                    .and_then(Value::as_str)
+                    .is_some_and(|b| b.split('@').next() == Some(worker));
+                if !own {
+                    tag.insert("by".into(), by.clone());
+                }
             }
         }
         _ => {}

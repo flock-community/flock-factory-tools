@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "A comment written with the tag `risk` by `sjors` twice in its own `tags`; it is not applied.",
+  "expect": [
+    {
+      "code": "tag-applied-twice",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

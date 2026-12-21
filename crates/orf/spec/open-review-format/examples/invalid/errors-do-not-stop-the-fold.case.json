@@ -1,0 +1,23 @@
+{
+  "case": "fold",
+  "about": "A log with a line that is not JSON, a duplicate comment id, a status on a reply and an event whose target never appears: each is reported, and everything else is applied.",
+  "expect": [
+    {
+      "code": "invalid-json",
+      "severity": "error"
+    },
+    {
+      "code": "duplicate-comment-id",
+      "severity": "error"
+    },
+    {
+      "code": "status-on-reply",
+      "severity": "error"
+    },
+    {
+      "code": "target-never-appeared",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

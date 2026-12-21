@@ -1,6 +1,6 @@
 {
   "case": "fold",
-  "about": "`x_` fields inside a payload go into the view; `x_env`, on the events themselves, stays in the log.",
+  "about": "`x_` fields inside a payload go into the view, those of an `anchor` onto its comment, next to the `x_` fields the comment already has; `x_env`, on the events themselves, stays in the log.",
   "expect": [],
   "view": true
 }

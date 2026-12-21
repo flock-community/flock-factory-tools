@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "How the view writes text. The log escapes more than it must (`\\u00e9`, `\\/`, a surrogate pair, `\\u007f`, `\\u2028`); the view escapes only the quote, the backslash and the characters below U+0020, and writes every other character as itself.",
+  "expect": [],
+  "view": true
+}

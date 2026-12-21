@@ -92,7 +92,7 @@ fn has_tag_fails_a_stage_that_wrote_no_tag_and_says_how_to_write_it() {
     let sent = section(again, "What sent the run here").expect("the cause");
     for part in [
         "A check of `risk` failed in round 1: `orf: has-tag risk`",
-        "The tag `risk` has no value on the diff or on an open thread root.",
+        "The tag `risk` has no value of this head on the diff or an annotation, nor on an open thread root.",
         r#"factory review append '{"type":"tag","target":"diff","tag":{"id":"risk","value":0.5,"reason":"Why this value."}}'"#,
     ] {
         assert!(sent.contains(part), "{part}\n---\n{sent}");
@@ -202,6 +202,7 @@ fn the_foreman_choosing_the_start_is_told_how_the_run_was_started() {
             input_file: Some("tickets/DEMO-3.md"),
             ticket: Some("DEMO-3"),
             branch: "factory/run-2",
+            started_from: None,
         },
         w.clock.as_ref(),
     )
@@ -322,6 +323,7 @@ fn a_close_that_reaches_the_machine_after_the_run_ended_is_kept_until_it_is_publ
         },
         ticket: None,
         branch: "factory/run-1".into(),
+        started_from: None,
         input: "An idea.".into(),
         input_file: None,
     };

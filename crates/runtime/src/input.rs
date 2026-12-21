@@ -464,16 +464,14 @@ pub fn review_input(log: &str) -> String {
 
 fn review_body(view: &Value) -> String {
     let list = |key: &str| view[key].as_array().cloned().unwrap_or_default();
+    let head = view["diff"]["head"].as_str().unwrap_or_default();
     let tags = list("tags");
     let comments = list("comments");
-    let is_open =
-        |c: &Value| c["reply_to"].is_null() && matches!(c["status"].as_str(), None | Some("open"));
-    // A grade asks nobody for an answer, so it is no thread to work off.
-    let (grades, mut open): (Vec<&Value>, Vec<&Value>) = comments
-        .iter()
-        .filter(|c| is_open(c))
-        .partition(|c| orf::is_grade(c, orf::DEFAULT_TAG));
-    if tags.is_empty() && grades.is_empty() && open.is_empty() {
+    // A grade is an annotation: it asks nobody for an answer, so it is no thread to work off.
+    let (grades, annotations): (Vec<&Value>, Vec<&Value>) =
+        crate::review::annotations(view).partition(|c| orf::is_grade(c, orf::DEFAULT_TAG, head));
+    let mut open: Vec<&Value> = crate::review::open_roots(view).collect();
+    if tags.is_empty() && grades.is_empty() && open.is_empty() && annotations.is_empty() {
         return "Nothing in the review yet: no tags on the diff and no open threads.\n".into();
     }
     let mut text = String::new();
@@ -482,7 +480,13 @@ fn review_body(view: &Value) -> String {
         text.push_str("- none\n");
     }
     for tag in &tags {
-        let _ = writeln!(text, "- {}", tag_text(tag));
+        // A tag of an earlier head says nothing about this one: ORF's readers must not show it
+        // as if it did.
+        let stale = match tag["head"].as_str() {
+            Some(of) if orf::is_stale(tag, head) => format!(" (stale: of head {of})"),
+            _ => String::new(),
+        };
+        let _ = writeln!(text, "- {}{stale}", tag_text(tag));
     }
     let _ = writeln!(text, "\nGrades: {}", grades.len());
     roots(&mut text, &comments, &grades, "grades");
@@ -490,6 +494,10 @@ fn review_body(view: &Value) -> String {
     open.sort_by_key(|c| c["blocking"] != true);
     let _ = writeln!(text, "\nOpen threads: {}", open.len());
     roots(&mut text, &comments, &open, "open threads");
+    if !annotations.is_empty() {
+        let _ = writeln!(text, "\nOther annotations: {}", annotations.len());
+        roots(&mut text, &comments, &annotations, "annotations");
+    }
     text
 }
 
@@ -501,8 +509,8 @@ fn roots(text: &mut String, comments: &[Value], shown: &[&Value], what: &str) {
         match root["blocking"].as_bool() {
             Some(true) => text.push_str(", blocking"),
             Some(false) => text.push_str(", not blocking"),
-            // A grade never says: that it doesn't block goes without saying.
-            None if what == "grades" => {}
+            // An annotation never says: it is no thread, so it blocks nothing.
+            None if what == "grades" || what == "annotations" => {}
             None => text.push_str(", blocking not stated"),
         }
         if let Some(kind) = root["kind"].as_str() {

@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "A status event for the annotation `g1`: an annotation is never open or closed.",
+  "expect": [
+    {
+      "code": "thread-field-on-annotation",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

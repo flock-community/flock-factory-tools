@@ -1,0 +1,7 @@
+{
+  "case": "append",
+  "about": "The event is already in the log, here with another key order: it is accepted and nothing is written.",
+  "expect": [],
+  "refused": false,
+  "written": false
+}

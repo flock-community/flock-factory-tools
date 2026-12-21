@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "Two copies of one log disagree on the event `e2`. The one with the earlier `at` is kept, and it stands where `e2` was first met: before `e3`, which has the same `at`.",
+  "expect": [
+    {
+      "code": "eid-reused",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

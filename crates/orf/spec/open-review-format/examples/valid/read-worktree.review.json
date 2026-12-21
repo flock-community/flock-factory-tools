@@ -1,0 +1,51 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "WORKTREE:2"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "risk",
+        "description": "How risky the change is"
+      }
+    ]
+  },
+  "reviews": [
+    {
+      "id": "r1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "head": "WORKTREE",
+      "verdict": "COMMENT"
+    },
+    {
+      "id": "r2",
+      "author": {
+        "name": "anna",
+        "type": "human"
+      },
+      "head": "WORKTREE:2",
+      "verdict": "COMMENT"
+    }
+  ],
+  "tags": [
+    {
+      "id": "risk",
+      "by": "sjors",
+      "head": "WORKTREE",
+      "value": 0.2
+    },
+    {
+      "id": "risk",
+      "by": "anna",
+      "head": "WORKTREE:2",
+      "value": 0.3
+    }
+  ],
+  "comments": []
+}

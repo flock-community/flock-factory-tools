@@ -80,6 +80,19 @@ pub fn root_only_field_on_reply() -> Vec<Diagnostic> {
     ] })))
 }
 
+pub fn thread_field_on_annotation() -> Vec<Diagnostic> {
+    validate_view(&view(json!({ "comments": [
+        comment("c1", json!({ "body": "", "status": "resolved" }))
+    ] })))
+}
+
+pub fn reply_to_annotation() -> Vec<Diagnostic> {
+    validate_view(&view(json!({ "comments": [
+        comment("c1", json!({ "body": "" })),
+        comment("c2", json!({ "reply_to": "c1" }))
+    ] })))
+}
+
 pub fn start_line_after_line() -> Vec<Diagnostic> {
     validate_view(&view(json!({ "comments": [comment("c1", json!({
         "path": "a.kt", "side": "RIGHT", "line": 3, "start_side": "RIGHT", "start_line": 5

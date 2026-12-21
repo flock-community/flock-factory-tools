@@ -1,0 +1,5 @@
+{
+  "case": "view",
+  "about": "A reply with `review_id`, `status_reason` and `applied_in` set to `null`: `null` reads as absent, so it carries no root-only field.",
+  "expect": []
+}

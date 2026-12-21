@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "Empty lines and lines of spaces and tabs are skipped.",
+  "expect": [],
+  "view": true
+}

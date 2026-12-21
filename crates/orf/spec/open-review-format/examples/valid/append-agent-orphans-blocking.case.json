@@ -1,0 +1,6 @@
+{
+  "case": "append",
+  "about": "Another agent sets `orphaned` on a blocking thread: that does not close it.",
+  "expect": [],
+  "refused": false
+}

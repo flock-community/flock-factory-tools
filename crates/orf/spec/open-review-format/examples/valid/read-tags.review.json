@@ -1,0 +1,146 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "h2"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "risk",
+        "description": "How risky the change is",
+        "bands": [
+          {
+            "min": 0.2,
+            "max": 0.5,
+            "meaning": "Low"
+          },
+          {
+            "min": 0.5,
+            "max": 0.8,
+            "meaning": "High"
+          }
+        ]
+      },
+      {
+        "id": "noise",
+        "description": "How little a comment adds"
+      }
+    ]
+  },
+  "reviews": [
+    {
+      "id": "r1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "head": "h2",
+      "verdict": "COMMENT",
+      "tags": [
+        {
+          "id": "risk",
+          "by": "sjors",
+          "head": "h2",
+          "value": 0.65
+        }
+      ]
+    }
+  ],
+  "tags": [
+    {
+      "id": "risk",
+      "by": "a",
+      "head": "h2",
+      "value": 0.1
+    },
+    {
+      "id": "risk",
+      "by": "b",
+      "head": "h2",
+      "value": 0.2
+    },
+    {
+      "id": "risk",
+      "by": "c",
+      "head": "h2",
+      "value": 0.4999
+    },
+    {
+      "id": "risk",
+      "by": "d",
+      "head": "h2",
+      "value": 0.5
+    },
+    {
+      "id": "risk",
+      "by": "e",
+      "head": "h2",
+      "value": 0.8
+    },
+    {
+      "id": "risk",
+      "by": "f",
+      "head": "h2",
+      "value": 0.9
+    },
+    {
+      "id": "risk",
+      "by": "g",
+      "head": "h2"
+    },
+    {
+      "id": "risk",
+      "by": "h",
+      "head": "h1",
+      "value": 0.3
+    },
+    {
+      "id": "risk",
+      "by": "i",
+      "value": 0.3
+    },
+    {
+      "id": "noise",
+      "by": "sjors",
+      "head": "h2",
+      "value": 0.3
+    }
+  ],
+  "comments": [
+    {
+      "id": "c1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "tags": [
+        {
+          "id": "risk",
+          "by": "sjors",
+          "head": "h1",
+          "value": 0.7
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "reply_to": "c1",
+      "tags": [
+        {
+          "id": "risk",
+          "by": "anna",
+          "head": "h2",
+          "value": 0.2
+        }
+      ]
+    }
+  ]
+}

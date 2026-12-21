@@ -1,8 +1,8 @@
 //! The review page (DESIGN §6 "The page"): one HTML string from a view and a diff.
 
 use orf::{
-    Diagnostic, FoldOptions, Rule, UnifiedDiff, check_anchors, fold, is_grade, parse_log,
-    parse_unified_diff, render_incomplete, render_page,
+    Diagnostic, Rule, UnifiedDiff, check_anchors, fold, is_grade, parse_log, parse_unified_diff,
+    render_incomplete, render_page,
 };
 use serde_json::{Value, json};
 
@@ -120,6 +120,13 @@ fn root(id: &str, extra: Value) -> Value {
     c
 }
 
+/// An annotation: a root with an empty body and no kind, as grades are.
+fn annotation(id: &str, extra: Value) -> Value {
+    let mut c = root(id, extra);
+    c["body"] = json!("");
+    c
+}
+
 fn page(view: &Value) -> String {
     render_page(view, Some(&parse_unified_diff(DIFF).unwrap()), &[], "risk")
 }
@@ -143,7 +150,7 @@ fn graded_hunks_come_read_carefully_not_graded_read_skim() {
 
 #[test]
 fn without_a_definition_there_is_one_group_and_ungraded_hunks_come_second() {
-    let comments = json!([root(
+    let comments = json!([annotation(
         "a",
         json!({ "path": "f.kt", "side": "RIGHT", "line": 31,
             "tags": [{ "id": "risk", "by": "x@1", "value": 0.2 }] })
@@ -154,9 +161,9 @@ fn without_a_definition_there_is_one_group_and_ungraded_hunks_come_second() {
 }
 
 #[test]
-fn the_grade_is_the_highest_value_on_an_open_root_and_closed_roots_do_not_count() {
+fn the_grade_is_the_highest_value_on_an_annotation_and_threads_do_not_count() {
     let comments = json!([
-        root(
+        annotation(
             "a",
             json!({ "path": "f.kt", "side": "RIGHT", "line": 10,
             "tags": [{ "id": "risk", "by": "x@1", "value": 0.2 }, { "id": "risk", "by": "y@1", "value": 0.4 }] })
@@ -166,15 +173,16 @@ fn the_grade_is_the_highest_value_on_an_open_root_and_closed_roots_do_not_count(
             json!({ "path": "f.kt", "side": "RIGHT", "line": 31, "status": "resolved",
             "tags": [{ "id": "risk", "by": "x@1", "value": 0.9 }] })
         ),
-        root(
+        annotation(
             "c",
             json!({ "path": "f.kt", "side": "RIGHT", "line": 32,
             "tags": [{ "id": "risk", "by": "x@1", "value": 0.3 }] })
         ),
     ]);
     let html = page(&view(comments));
-    // 0.4 beats 0.3; the closed 0.9 is not a grade.
+    // 0.4 beats 0.3; the thread's 0.9 is not a grade.
     assert_eq!(ids_of(&html, "hunk"), ["h-0-0", "h-0-1"]);
+    assert_eq!(texts_of(&html, "group"), ["risk"], "both hunks are graded");
 }
 
 #[test]
@@ -183,15 +191,18 @@ fn tag_orders_by_another_tag() {
     let html = render_page(&view, Some(&example_diff("full")), &[], "attention");
     assert_eq!(
         groups(&html),
+        // `attention 0.8` is on c1, a thread: a grade is an annotation, so no hunk is graded.
         [
-            ("A decision the story did not cover".to_string(), true),
-            ("Not graded".to_string(), false),
+            ("A decision the story did not cover".to_string(), false),
+            ("Not graded".to_string(), true),
             ("Routine change, skim".to_string(), false)
         ]
     );
     assert_eq!(ids_of(&html, "hunk"), ["h-0-0"]);
     // The top's count still links to a group without hunks.
-    assert!(html.contains("<p class=\"muted nohunks\" id=\"g-1\">Not graded: no hunks</p>"));
+    assert!(html.contains(
+        "<p class=\"muted nohunks\" id=\"g-0\">A decision the story did not cover: no hunks</p>"
+    ));
     assert!(!html.contains("No hunks."), "no section for an empty group");
 }
 
@@ -218,14 +229,54 @@ fn the_top_shows_the_diff_reviews_tags_counts_and_open_blocking_threads() {
 }
 
 #[test]
-fn a_stale_review_is_marked() {
+fn a_stale_or_superseded_review_is_marked() {
     let html = render_page(
         &example_view("rework"),
         Some(&example_diff("rework")),
         &[],
         "risk",
     );
-    assert_eq!(html.matches("class=\"stale\"").count(), 2);
+    // r1 and r2 looked at the earlier head, and r3 and r4 are their authors' later reviews.
+    assert_eq!(html.matches("stale: looked at d4e5f6a").count(), 2);
+    assert_eq!(html.matches(">superseded</span>").count(), 2);
+    assert_eq!(html.matches("class=\"stale\"").count(), 4);
+    // The diff's only tag is of the earlier head.
+    assert!(!html.contains("Tags on the change"));
+}
+
+#[test]
+fn annotations_that_are_not_current_are_left_out_and_orphaned_threads_are_open() {
+    let mut v = view(json!([
+        annotation(
+            "old",
+            json!({ "path": "f.kt", "side": "RIGHT", "line": 10,
+            "tags": [{ "id": "risk", "by": "x@1", "value": 0.9, "head": "h0" }] })
+        ),
+        annotation(
+            "now",
+            json!({ "path": "f.kt", "tags": [{ "id": "note/x", "by": "x@1", "head": "h1" },
+                { "id": "note/gone", "by": "x@1", "head": "h0" }] })
+        ),
+        root(
+            "orph",
+            json!({ "path": "f.kt", "side": "RIGHT", "line": 10, "status": "orphaned",
+                "blocking": true })
+        ),
+    ]));
+    v["diff"]["head"] = json!("h1");
+    let html = page(&v);
+    assert!(!html.contains("id=\"t-old\""), "a stale grade is no grade");
+    assert_eq!(texts_of(&html, "group"), ["Not graded"]);
+    assert!(html.contains("id=\"t-now\"") && html.contains("note/x"));
+    assert!(
+        !html.contains("note/gone"),
+        "a stale tag on an annotation is left out"
+    );
+    assert!(
+        html.contains("<div class=\"thread\" id=\"t-orph\">"),
+        "open, not folded"
+    );
+    assert!(html.contains("href=\"#t-orph\""), "an open blocking thread");
 }
 
 #[test]
@@ -430,7 +481,7 @@ fn nonsense_shapes_do_not_panic() {
 
 #[test]
 fn a_value_outside_every_band_gets_a_group_after_the_bands() {
-    let mut v = view(json!([root(
+    let mut v = view(json!([annotation(
         "c",
         json!({ "path": "f.kt", "side": "RIGHT", "line": 10,
         "tags": [{ "id": "risk", "by": "x", "value": 0.8 }] })
@@ -460,7 +511,7 @@ fn a_value_outside_every_band_gets_a_group_after_the_bands() {
 fn every_example_renders_from_its_folded_log() {
     for name in ["minimal", "full", "rework", "graded"] {
         let (events, _) = parse_log(&read(&format!("{name}.review.jsonl")));
-        let folded = fold(&events, FoldOptions::default());
+        let folded = fold(&events);
         let view = folded.view.unwrap();
         let diff = (name != "minimal").then(|| example_diff(name));
         let html = render_page(&view, diff.as_ref(), &folded.diagnostics, "risk");
@@ -496,26 +547,30 @@ fn the_incomplete_page_says_there_is_no_diff_event() {
 }
 
 #[test]
-fn a_grade_is_an_open_root_with_a_value_for_the_tag() {
+fn a_grade_is_a_current_annotation_with_a_value_for_the_tag() {
     let view = example_view("graded");
-    let grades = |tag: &str| -> Vec<&str> {
+    let head = view["diff"]["head"].as_str().unwrap();
+    let grades = |tag: &str, head: &str| -> Vec<&str> {
         view["comments"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|c| is_grade(c, tag))
+            .filter(|c| is_grade(c, tag, head))
             .map(|c| c["id"].as_str().unwrap())
             .collect()
     };
-    assert_eq!(grades("risk"), ["g1", "g2", "g3", "g4"]);
-    // `c1` has the tag without a value, and is closed.
-    assert!(grades("assumption").is_empty());
+    assert_eq!(grades("risk", head), ["g1", "g2", "g3", "g4"]);
+    // `c1` has the tag without a value, and is a thread.
+    assert!(grades("assumption", head).is_empty());
+    // A stale grade is no grade.
+    assert!(grades("risk", "other").is_empty());
 
-    let grade = json!({ "id": "g", "tags": [{ "id": "risk", "by": "risk", "value": 0.4 }] });
-    assert!(is_grade(&grade, "risk"));
-    for (key, value) in [("status", "resolved"), ("reply_to", "c2")] {
+    let grade = json!({ "id": "g", "body": "", "tags": [{ "id": "risk", "by": "risk", "value": 0.4, "head": "h" }] });
+    assert!(is_grade(&grade, "risk", "h"));
+    assert!(!is_grade(&grade, "risk", "h2"));
+    for (key, value) in [("body", "Why?"), ("kind", "note"), ("reply_to", "c2")] {
         let mut other = grade.clone();
         other[key] = json!(value);
-        assert!(!is_grade(&other, "risk"), "{key}");
+        assert!(!is_grade(&other, "risk", "h"), "{key}");
     }
 }

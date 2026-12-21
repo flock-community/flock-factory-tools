@@ -1,0 +1,10 @@
+{
+  "case": "anchors",
+  "about": "Old line 11 reads `eleven`; `eleven!` is the text of the new side.",
+  "expect": [
+    {
+      "code": "selected-text-mismatch",
+      "severity": "error"
+    }
+  ]
+}

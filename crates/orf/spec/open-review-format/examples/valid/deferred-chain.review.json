@@ -57,7 +57,8 @@
       "tags": [
         {
           "id": "risk",
-          "by": "sjors"
+          "by": "sjors",
+          "head": "abc"
         }
       ]
     }

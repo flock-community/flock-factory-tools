@@ -1,3 +1,4 @@
 {"eid":"e1","type":"diff","at":"2026-12-18T10:00:00+01:00","actor":{"name":"sjors","type":"human"},"diff":{"base":"main","head":"abc"}}
 {"eid":"e2","type":"define_tag","at":"2026-12-18T10:01:00+01:00","actor":{"name":"sjors","type":"human"},"tag":{"id":"risk","description":"How risky the change is"}}
-{"eid":"e3","type":"define_tag","at":"2026-12-18T10:02:00+01:00","actor":{"name":"sjors","type":"human"},"tag":{"id":"noise","description":"How little a comment adds","defined_by":"anna"}}
+{"eid":"e3","type":"define_tag","at":"2026-12-18T10:02:00+01:00","actor":{"name":"security-review","type":"agent","version":"1.2"},"tag":{"id":"security/input-validation","description":"Untrusted input is used without checking it"}}
+{"eid":"e4","type":"define_tag","at":"2026-12-18T10:03:00+01:00","actor":{"name":"sjors","type":"human"},"tag":{"id":"noise","description":"How little a comment adds","defined_by":"anna"}}

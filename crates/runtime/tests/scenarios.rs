@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use common::{INPUT, World, done, exit, fixture, output, questions, wait_until};
+use common::{INPUT, World, done, exit, fixture, graded_last, output, questions, wait_until};
 use runtime::{
     AnswerSource, Answered, Driver, Error, ItemKind, LaunchRequest, LaunchResult, NewRun, Phase,
     Progress, Purpose, Resume, Status,
@@ -121,11 +121,12 @@ fn deliver_flow_takes_a_ticket_to_the_merge_gate_and_the_end() {
         "only the start needed a choice"
     );
 
-    // One commit per quiet point, and the review's diff follows the head.
-    assert_eq!(w.workspace.commits().len(), 8);
+    // One commit per quiet point that changed files (the risk stage changes none), and the
+    // review's diff follows the head.
+    assert_eq!(w.workspace.commits().len(), 7);
     let view = w.review.view();
     assert_eq!(view["diff"]["base"], "c0");
-    assert_eq!(view["diff"]["head"], "c8");
+    assert_eq!(view["diff"]["head"], "c7");
     assert_eq!(view["diff"]["run"], "run-1");
     assert_eq!(view["diff"].get("ticket"), None);
     let diffs = w
@@ -134,7 +135,7 @@ fn deliver_flow_takes_a_ticket_to_the_merge_gate_and_the_end() {
         .iter()
         .filter(|e| e["type"] == "diff")
         .count();
-    assert_eq!(diffs, 9, "one at the start and one per commit");
+    assert_eq!(diffs, 8, "one at the start and one per commit");
 
     // Later stages get the summaries of the stages before them.
     let merge = &w.launcher.stage("merge")[0];
@@ -145,7 +146,7 @@ fn deliver_flow_takes_a_ticket_to_the_merge_gate_and_the_end() {
     w.answer_gate("merge", "merge", None);
     assert_eq!(w.drive(), Progress::Done);
     assert_eq!(w.publisher.calls().len(), 1);
-    assert_eq!(w.publisher.calls()[0].head, "c8");
+    assert_eq!(w.publisher.calls()[0].head, "c7");
     for stage in &w.factory.blueprint.stages {
         let expected = u64::from(!["ticket", "review-light"].contains(&stage.name.as_str()));
         assert_eq!(w.round(&stage.name), expected, "{}", stage.name);
@@ -488,8 +489,9 @@ fn an_interrupted_worker_is_resumed_in_the_same_round() {
 
 #[test]
 fn low_risk_follows_the_light_review_without_asking() {
-    // The condition holds, so it decides. An unscripted choice would panic.
-    let w = World::new("low-risk");
+    // The condition holds, so it decides. An unscripted choice would panic. The grading stage
+    // carries the edge, as a factory must be built now that a grade counts for one head only.
+    let w = World::with("low-risk", graded_last(), None);
     w.deliver(0.29);
 
     assert_eq!(w.drive(), Progress::Waiting);
@@ -500,6 +502,123 @@ fn low_risk_follows_the_light_review_without_asking() {
     assert!(order.contains(&"review-light".to_string()));
     assert!(!order.contains(&"review-full".to_string()));
     assert!(!order.contains(&"verify-findings".to_string()));
+}
+
+#[test]
+fn a_commit_between_the_grade_and_a_tag_below_edge_makes_the_condition_fail() {
+    // The fixture as it was: `risk` grades, then `qa-run` changes files and carries the edge.
+    // The grade is of the head before `qa-run`'s commit, so it no longer counts and the run
+    // takes the edge without a condition: the full review, the safe default.
+    let w = World::new("stale-grade");
+    w.deliver(0.1);
+
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    assert_eq!(w.launcher.choices().len(), 1, "only the start");
+    let order = w.launcher.order();
+    assert!(order.contains(&"review-full".to_string()), "{order:?}");
+    assert!(!order.contains(&"review-light".to_string()), "{order:?}");
+    let view = w.review.view();
+    assert_ne!(
+        view["tags"][0]["head"], view["diff"]["head"],
+        "the grade is stale"
+    );
+    let routed: Vec<_> = w
+        .of("checks-evaluated")
+        .into_iter()
+        .filter(|e| e["stage"] == "qa-run" && e["purpose"] == "edges")
+        .collect();
+    assert_eq!(routed.len(), 1);
+    assert_eq!(routed[0]["results"][0]["passed"], false, "{routed:?}");
+}
+
+/// [`graded_last`] with flock-factory 8.0.0's end: after `verify-findings`, `hasTag: risk`
+/// goes to `merge` while the grades are of the current head, otherwise `regrade` (the `risk`
+/// worker) grades again first. `merge` changes no files, so the pull request is of the head
+/// the grades were given to.
+fn regrading(name: &str) -> World {
+    let mut factory = graded_last();
+    let stages = &mut factory.blueprint.stages;
+    let mut regrade = stages.iter().find(|s| s.name == "risk").unwrap().clone();
+    regrade.name = "regrade".into();
+    regrade.check = None;
+    regrade.to = profile::Edges::To(profile::Target::Stage("merge".into()));
+    let verify = stages
+        .iter_mut()
+        .find(|s| s.name == "verify-findings")
+        .unwrap();
+    verify.to = profile::Edges::When(vec![
+        profile::Edge {
+            target: profile::Target::Stage("merge".into()),
+            when: "The grades are still those of this version of the change.".into(),
+            x_when: Some(profile::When::Check(profile::Check::HasTag {
+                id: "risk".into(),
+            })),
+        },
+        profile::Edge {
+            target: profile::Target::Stage("regrade".into()),
+            when: "Otherwise.".into(),
+            x_when: None,
+        },
+    ]);
+    stages.push(regrade);
+    let w = World::with(name, factory, None);
+    w.deliver(0.8);
+    let review = w.review.clone();
+    w.launcher.always("risk", move |_| {
+        review.risk(0.8);
+        review.grade("g-1", 0.8);
+        done("risk tagged")
+    });
+    let review = w.review.clone();
+    w.launcher.always("regrade", move |_| {
+        review.risk(0.8);
+        review.grade("g-2", 0.8);
+        done("graded again")
+    });
+    w.launcher.changes_nothing("merge");
+    w
+}
+
+fn grades_in_the_pull_request(w: &World) -> String {
+    w.answer_gate("merge", "merge", None);
+    assert_eq!(w.drive(), Progress::Done);
+    let body = w.publisher.calls()[0].body.clone();
+    body.lines()
+        .find(|l| l.starts_with("- Grades: "))
+        .unwrap_or_else(|| panic!("{body}"))
+        .to_string()
+}
+
+#[test]
+fn has_tag_as_an_edge_holds_while_the_grades_are_of_the_current_head() {
+    let w = regrading("grades-current");
+    // Neither the review nor the verifier changes the code.
+    w.launcher.changes_nothing("review-full");
+    w.launcher.changes_nothing("verify-findings");
+
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let order = w.launcher.order();
+    assert!(!order.contains(&"regrade".to_string()), "{order:?}");
+    assert_eq!(order.last().map(String::as_str), Some("merge"));
+    assert_eq!(grades_in_the_pull_request(&w), "- Grades: 1");
+}
+
+#[test]
+fn has_tag_as_an_edge_fails_after_a_later_commit_and_a_regrade_counts_again() {
+    let w = regrading("grades-stale");
+
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    // `verify-findings` changed files after `risk` graded: the grades are of an earlier head.
+    let order = w.launcher.order();
+    let at = |stage: &str| order.iter().position(|s| s == stage).unwrap();
+    assert!(at("verify-findings") < at("regrade"), "{order:?}");
+    assert!(at("regrade") < at("merge"), "{order:?}");
+    assert_eq!(w.launcher.choices().len(), 1, "only the start");
+    // `g-1` is stale, `regrade`'s `g-2` is of the head the pull request is opened on.
+    assert_eq!(grades_in_the_pull_request(&w), "- Grades: 1");
 }
 
 /// The fixture with a second edge without a condition out of `qa-run`: for a change that is
@@ -607,7 +726,7 @@ fn no_risk_tag_follows_the_full_review_without_asking() {
     assert_eq!(evaluated[0]["results"][0]["passed"], false);
     assert_eq!(
         evaluated[0]["results"][0]["detail"],
-        "- risk has no value on the diff or on an open thread"
+        "- risk has no value of this head on the diff or an annotation, nor on an open thread"
     );
 }
 
@@ -1538,6 +1657,7 @@ fn a_second_run_for_a_ticket_is_refused_while_the_first_is_unfinished() {
             input_file: None,
             ticket,
             branch: "factory/other",
+            started_from: None,
         };
         runtime::create(&w.runs, &run, w.clock.as_ref())
     };

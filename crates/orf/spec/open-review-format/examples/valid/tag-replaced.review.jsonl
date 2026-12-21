@@ -5,6 +5,9 @@
 {"eid":"e5","type":"tag","at":"2026-12-18T10:04:00+01:00","actor":{"name":"sjors","type":"human"},"target":"diff","tag":{"id":"risk","by":"sjors","value":0.2,"reason":"First look"}}
 {"eid":"e6","type":"tag","at":"2026-12-18T10:05:00+01:00","actor":{"name":"sjors","type":"human"},"target":"review:r1","tag":{"id":"risk","by":"sjors","value":0.2,"reason":"First look"}}
 {"eid":"e7","type":"tag","at":"2026-12-18T10:06:00+01:00","actor":{"name":"sjors","type":"human"},"target":"comment:c1","tag":{"id":"risk","by":"sjors","value":0.2,"reason":"First look"}}
-{"eid":"e8","type":"tag","at":"2026-12-18T10:07:00+01:00","actor":{"name":"sjors","type":"human"},"target":"diff","tag":{"id":"risk","by":"sjors","value":0.9}}
-{"eid":"e9","type":"tag","at":"2026-12-18T10:08:00+01:00","actor":{"name":"sjors","type":"human"},"target":"review:r1","tag":{"id":"risk","by":"sjors","value":0.9}}
-{"eid":"e10","type":"tag","at":"2026-12-18T10:09:00+01:00","actor":{"name":"sjors","type":"human"},"target":"comment:c1","tag":{"id":"risk","by":"sjors","value":0.9}}
+{"eid":"e8","type":"tag","at":"2026-12-18T10:07:00+01:00","actor":{"name":"anna","type":"human"},"target":"diff","tag":{"id":"risk","by":"anna","value":0.5}}
+{"eid":"e9","type":"tag","at":"2026-12-18T10:08:00+01:00","actor":{"name":"anna","type":"human"},"target":"review:r1","tag":{"id":"risk","by":"anna","value":0.5}}
+{"eid":"e10","type":"tag","at":"2026-12-18T10:09:00+01:00","actor":{"name":"anna","type":"human"},"target":"comment:c1","tag":{"id":"risk","by":"anna","value":0.5}}
+{"eid":"e11","type":"tag","at":"2026-12-18T10:10:00+01:00","actor":{"name":"sjors","type":"human"},"target":"diff","tag":{"id":"risk","by":"sjors","value":0.9}}
+{"eid":"e12","type":"tag","at":"2026-12-18T10:11:00+01:00","actor":{"name":"sjors","type":"human"},"target":"review:r1","tag":{"id":"risk","by":"sjors","value":0.9}}
+{"eid":"e13","type":"tag","at":"2026-12-18T10:12:00+01:00","actor":{"name":"sjors","type":"human"},"target":"comment:c1","tag":{"id":"risk","by":"sjors","value":0.9}}

@@ -8,8 +8,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use orf::{
-    Diagnostic, FoldOptions, RefLog, check_anchors, fold, parse_log, parse_unified_diff,
-    render_incomplete, render_page, to_pretty,
+    Diagnostic, RefLog, check_anchors, fold, parse_log, parse_unified_diff, render_incomplete,
+    render_page, to_pretty,
 };
 use serde_json::Value;
 
@@ -72,7 +72,7 @@ fn render(log: &Log, diff: Option<&DiffText>, tag: &str) -> Result<Rendered, Str
         None => None,
     };
     let (events, mut diagnostics) = parse_log(&log.read_text()?);
-    let folded = fold(&events, FoldOptions::default());
+    let folded = fold(&events);
     diagnostics.extend(folded.diagnostics);
     let html = match &folded.view {
         Some(view) => {

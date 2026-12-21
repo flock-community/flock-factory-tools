@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "The agent `coding-agent` sets `resolved` on a blocking thread that `security-review` wrote.",
+  "expect": [
+    {
+      "code": "close-not-allowed",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

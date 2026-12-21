@@ -384,6 +384,8 @@ fn start(
         now.minute(),
         now.second()
     );
+    // The pull request goes back to this branch (DESIGN §3 rule 11); a detached HEAD has none.
+    let started_from = started_from(&repo);
     let mut number = 1;
     let (id, store) = loop {
         let id = match number {
@@ -403,6 +405,7 @@ fn start(
             input_file: input_file.as_deref(),
             ticket,
             branch: &branch,
+            started_from: started_from.as_deref(),
         };
         match runtime::create(&runs, &new, &SystemClock) {
             Ok(store) => break (id, store),
@@ -740,6 +743,13 @@ fn close_thread(
         return Err(Fail::usage("give a reason: it goes into the review"));
     }
     let name = git_user(&repo)?;
+    let handle = handle(&name);
+    if handle.is_empty() {
+        return Err(Fail::usage(format!(
+            "git's user.name {name:?} gives no name for the review: ORF's actor name has no white \
+             space and no `@`; set one with `git config user.name \"Your Name\"`"
+        )));
+    }
     let status = match closing {
         Closing::Resolved => "resolved",
         Closing::Wontfix => "wontfix",
@@ -764,7 +774,7 @@ fn close_thread(
         "eid": eid,
         "type": "status",
         "at": runtime::Clock::now(&SystemClock),
-        "actor": { "name": name, "type": "human" },
+        "actor": { "name": handle, "type": "human", "x_display_name": name },
         "comment": thread,
         "status": status,
         "status_reason": reason,
@@ -783,6 +793,33 @@ fn close_thread(
 }
 
 /// The person closing a thread, as git knows them in the product repository.
+/// The branch `HEAD` points to in `repo`, or `None` when it is detached.
+fn started_from(repo: &Path) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["symbolic-ref", "--quiet", "HEAD"])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let branch = name.strip_prefix("refs/heads/")?;
+    (output.status.success() && !branch.is_empty()).then(|| branch.to_string())
+}
+
+/// ORF's actor name for a person: their git name with each run of white space as one `-` and
+/// every `@` dropped, as ORF's `name` has neither. ECMAScript's `\s`, which the schema uses,
+/// also counts U+FEFF.
+fn handle(name: &str) -> String {
+    name.replace('@', "")
+        .split(|c: char| c.is_whitespace() || c == '\u{feff}')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 fn git_user(repo: &Path) -> Result<String, Fail> {
     let output = Command::new("git")
         .arg("-C")
@@ -917,23 +954,24 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
     let review = RefReview::new(&repo, &run.id).map_err(|e| Fail::usage(e.to_string()))?;
     let text = runtime::Review::read(&review).map_err(|e| Fail::usage(e.to_string()))?;
     let roots = if text.is_empty() {
-        Ok(Vec::new())
+        Ok(Default::default())
     } else {
-        runtime::open_threads(&review)
+        runtime::current_annotations(&review)
+            .and_then(|annotations| Ok((annotations, runtime::open_threads(&review)?)))
     };
     // What an empty list says: that there are none, or why nothing could be listed.
-    let (roots, empty) = match roots {
+    // A grade on every hunk is not a thread someone has to answer, so the two are listed apart.
+    let (((grades, annotations), threads), empty): ((_, Vec<Value>), _) = match roots {
         Ok(_) if text.is_empty() => (
-            Vec::new(),
+            Default::default(),
             "none: the review starts with the first drive".to_string(),
         ),
         Ok(roots) => (roots, "none".to_string()),
-        Err(error) => (Vec::new(), format!("the review can't be read: {error}")),
+        Err(error) => (
+            Default::default(),
+            format!("the review can't be read: {error}"),
+        ),
     };
-    // A grade on every hunk is not a thread someone has to answer, so the two are listed apart.
-    let (grades, threads): (Vec<Value>, Vec<Value>) = roots
-        .into_iter()
-        .partition(|root| orf::is_grade(root, orf::DEFAULT_TAG));
     let tags = |out: &mut String, thread: &Value| {
         for tag in thread["tags"].as_array().into_iter().flatten() {
             let _ = writeln!(out, "    tag {}", runtime::tag_text(tag));
@@ -943,14 +981,24 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
     if grades.is_empty() {
         let _ = writeln!(out, "  {empty}");
     }
-    for grade in &grades {
-        let id = grade["id"].as_str().unwrap_or_default();
-        let _ = match (grade["path"].as_str(), grade["line"].as_u64()) {
+    let annotation = |out: &mut String, annotation: &Value| {
+        let id = annotation["id"].as_str().unwrap_or_default();
+        let _ = match (annotation["path"].as_str(), annotation["line"].as_u64()) {
             (Some(path), Some(line)) => writeln!(out, "  {id} at {path}:{line}"),
             (Some(path), None) => writeln!(out, "  {id} at {path}"),
             _ => writeln!(out, "  {id}"),
         };
-        tags(&mut out, grade);
+        tags(out, annotation);
+    };
+    for grade in &grades {
+        annotation(&mut out, grade);
+    }
+    // Only when there are any: most runs have grades and threads alone.
+    if !annotations.is_empty() {
+        let _ = writeln!(out, "other annotations:");
+        for other in &annotations {
+            annotation(&mut out, other);
+        }
     }
     let _ = writeln!(out, "open review threads:");
     if threads.is_empty() {
@@ -1320,4 +1368,18 @@ fn source_text(source: &Option<AnswerSource>) -> String {
 
 fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_handle_has_no_white_space_and_no_at() {
+        assert_eq!(super::handle("Product Owner"), "Product-Owner");
+        assert_eq!(
+            super::handle("  Ann \t van\u{a0}Dam @home "),
+            "Ann-van-Dam-home"
+        );
+        assert_eq!(super::handle("a@b"), "ab");
+        assert_eq!(super::handle(" @ \u{feff}"), "");
+    }
 }

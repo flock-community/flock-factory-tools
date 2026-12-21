@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "A view with an unknown field and two comments that share an id: a view that fails the schema is reported once and not checked further.",
+  "expect": [
+    {
+      "code": "view-schema",
+      "severity": "error"
+    }
+  ]
+}

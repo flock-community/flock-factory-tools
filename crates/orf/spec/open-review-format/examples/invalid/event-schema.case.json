@@ -1,10 +1,11 @@
 {
   "case": "fold",
-  "about": "A comment event with an unknown field `colour` in its payload.",
+  "about": "A comment event with an unknown field `colour` in its payload; it is not applied.",
   "expect": [
     {
       "code": "event-schema",
       "severity": "error"
     }
-  ]
+  ],
+  "view": true
 }

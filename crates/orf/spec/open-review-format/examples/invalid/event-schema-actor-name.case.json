@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "An actor whose name holds a space.",
+  "expect": [
+    {
+      "code": "event-schema",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

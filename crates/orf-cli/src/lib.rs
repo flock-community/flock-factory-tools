@@ -1,7 +1,8 @@
 //! The `orf` command line, shared by the `orf` binary and `factory orf`.
 //!
-//! Exit codes: 0 ok (warnings allowed); 1 errors, a refused append or a failed check;
-//! 2 usage or I/O; 3 the log has no `diff` event yet, so there is no view.
+//! Exit codes: 0 ok (warnings allowed); 1 errors (events left out of the view), a refused
+//! append or a failed check; 2 usage or I/O; 3 the log has no `diff` event yet, so there is no
+//! view.
 
 use std::fs;
 use std::io::{self, Write};
@@ -15,7 +16,7 @@ pub use serve::{DiffText, serve_ref};
 
 use clap::{ArgGroup, Args, Subcommand};
 use orf::{
-    AppendError, Diagnostic, Failure, FoldOptions, RefLog, Severity, append, check_anchors, fold,
+    AppendError, Diagnostic, Failure, RefLog, Severity, append, check_anchors, fold, fold_sources,
     has_tag, no_open_blocking, parse_log, parse_unified_diff, tag_below, to_pretty,
 };
 use serde_json::Value;
@@ -40,12 +41,16 @@ pub enum OrfCommand {
         #[command(flatten)]
         at: RefArgs,
     },
-    /// Fold a log and print the view.
+    /// Fold one log, or several together, and print the view.
+    ///
+    /// The view goes to standard output also when events were left out of it; what was left
+    /// out, and every other finding, goes to standard error. Exit codes: 0 no errors; 1 errors;
+    /// 2 usage or I/O; 3 no `diff` event yet (nothing printed).
     #[command(group = ArgGroup::new("source").required(true))]
     View {
-        /// The `*.review.jsonl` log.
-        #[arg(group = "source")]
-        log: Option<PathBuf>,
+        /// The `*.review.jsonl` logs, folded together as one.
+        #[arg(group = "source", value_name = "LOG")]
+        logs: Vec<PathBuf>,
         #[command(flatten)]
         at: RefArgs,
         /// Unified diff to check anchors against.
@@ -151,7 +156,7 @@ pub enum CheckCommand {
 pub fn run(command: OrfCommand) -> ExitCode {
     ExitCode::from(match command {
         OrfCommand::Append { files, at } => run_append(files, at),
-        OrfCommand::View { log, at, diff } => run_view(log, at, diff.as_deref()),
+        OrfCommand::View { logs, at, diff } => run_view(logs, at, diff.as_deref()),
         OrfCommand::Check { log, at, check } => run_check(log, at, &check),
         OrfCommand::Github {
             log,
@@ -245,7 +250,7 @@ fn run_append(mut files: Vec<PathBuf>, at: RefArgs) -> u8 {
         Ok(text) => text,
         Err(code) => return code,
     };
-    let parsed: Value = match serde_json::from_str(&text) {
+    let parsed: Value = match orf::parse_json(&text) {
         Ok(parsed) => parsed,
         Err(error) => {
             eprintln!("orf: {} is not one JSON value: {error}", event.display());
@@ -275,8 +280,8 @@ fn run_append(mut files: Vec<PathBuf>, at: RefArgs) -> u8 {
     }
 }
 
-fn run_view(log: Option<PathBuf>, at: RefArgs, diff: Option<&Path>) -> u8 {
-    let (view, mut diagnostics) = match load(log, at) {
+fn run_view(logs: Vec<PathBuf>, at: RefArgs, diff: Option<&Path>) -> u8 {
+    let (view, mut diagnostics) = match load_all(logs, at) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
@@ -295,16 +300,44 @@ fn run_view(log: Option<PathBuf>, at: RefArgs, diff: Option<&Path>) -> u8 {
     if let (Some(view), Some(diff)) = (&view, &diff) {
         diagnostics.extend(check_anchors(view, diff));
     }
-    let Some(view) = settle(view, &diagnostics) else {
+    report(&diagnostics);
+    // The fold leaves out what would break the view, so the view is valid whatever was reported.
+    let Some(view) = view else {
+        eprintln!("orf: the log has no `diff` event yet, so there is no view");
         return outcome(&diagnostics);
     };
     match io::stdout().lock().write_all(to_pretty(&view).as_bytes()) {
+        Ok(()) if has_errors(&diagnostics) => FAILED,
         Ok(()) => OK,
         Err(error) => {
             eprintln!("orf: cannot write the view: {error}");
             USAGE_OR_IO
         }
     }
+}
+
+/// Fold one log under a ref, or the files together (ORF 4.1: sources are folded as one log).
+/// A parse finding of one of several files names the file.
+fn load_all(logs: Vec<PathBuf>, at: RefArgs) -> Result<(Option<Value>, Vec<Diagnostic>), u8> {
+    if logs.len() <= 1 {
+        return load(logs.into_iter().next(), at);
+    }
+    if at.repo.is_some() {
+        return Err(usage("--repo goes with --ref"));
+    }
+    let mut sources = Vec::new();
+    let mut diagnostics = Vec::new();
+    for path in &logs {
+        let (events, found) = parse_log(&read(path)?);
+        diagnostics.extend(found.into_iter().map(|mut d| {
+            d.at = format!("{} {}", path.display(), d.at);
+            d
+        }));
+        sources.push(events);
+    }
+    let folded = fold_sources(&sources);
+    diagnostics.extend(folded.diagnostics);
+    Ok((folded.view, diagnostics))
 }
 
 fn run_check(log: Option<PathBuf>, at: RefArgs, check: &CheckCommand) -> u8 {
@@ -341,16 +374,17 @@ fn run_check(log: Option<PathBuf>, at: RefArgs, check: &CheckCommand) -> u8 {
     if failures.is_empty() { OK } else { FAILED }
 }
 
-/// Fold the log as a reader does (with deferral); report its diagnostics.
+/// Fold the log; its diagnostics are those of reading it and of the fold.
 fn load(log: Option<PathBuf>, at: RefArgs) -> Result<(Option<Value>, Vec<Diagnostic>), u8> {
     let text = Log::locate(log, at)?.text()?;
     let (events, mut diagnostics) = parse_log(&text);
-    let folded = fold(&events, FoldOptions::default());
+    let folded = fold(&events);
     diagnostics.extend(folded.diagnostics);
     Ok((folded.view, diagnostics))
 }
 
-/// Report the diagnostics; the view survives only when none of them is an error.
+/// Report the diagnostics; the view survives only when none of them is an error, so a gate or
+/// an export never passes on a log that had events left out.
 fn settle(view: Option<Value>, diagnostics: &[Diagnostic]) -> Option<Value> {
     report(diagnostics);
     if has_errors(diagnostics) {

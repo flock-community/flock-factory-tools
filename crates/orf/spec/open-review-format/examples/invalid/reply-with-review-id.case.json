@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "The reply `c2` names a review too. It waits for its parent `c1`, then for the review `r1`, and is then refused: a reply carries no `review_id`.",
+  "expect": [
+    {
+      "code": "root-only-field-on-reply",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

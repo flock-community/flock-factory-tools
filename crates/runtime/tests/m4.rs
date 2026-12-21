@@ -352,7 +352,19 @@ fn sign_replaces_whatever_the_worker_said_about_itself() {
     );
     let mut definition = json!({ "type": "define_tag", "tag": { "id": "risk", "description": "d", "defined_by": "x" } });
     sign(&mut definition, "risk", "1.0.0", "2026-12-18T10:00:00Z").unwrap();
-    assert_eq!(definition["tag"]["defined_by"], "risk");
+    assert_eq!(definition["tag"]["defined_by"], "risk@1.0.0");
+    // An untag keeps a `by` of the worker's own, of any version; another becomes its own.
+    for (by, signed) in [
+        ("risk@0.9", "risk@0.9"),
+        ("risk", "risk"),
+        ("qa@1", "risk@1.0.0"),
+        ("riskier", "risk@1.0.0"),
+    ] {
+        let mut untag =
+            json!({ "type": "untag", "target": "diff", "tag": { "id": "risk", "by": by } });
+        sign(&mut untag, "risk", "1.0.0", "2026-12-18T10:00:00Z").unwrap();
+        assert_eq!(untag["tag"]["by"], signed, "{by}");
+    }
     assert!(sign(&mut json!([1]), "risk", "1.0.0", "now").is_err());
 }
 
@@ -392,6 +404,7 @@ fn every_stage_start_gets_the_review_so_far() {
         "{prepare}"
     );
     let qa = &w.launcher.stage("qa-run")[0].input;
+    // The risk stage changes no files, so its tag is of the head `qa-run` starts on.
     assert!(qa.contains("- `risk` 0.8 by risk@1.0.0\n"), "{qa}");
     assert!(qa.contains("Open threads: 0"), "{qa}");
 
@@ -411,7 +424,7 @@ fn every_stage_start_gets_the_review_so_far() {
 
 #[test]
 fn the_review_in_the_input_counts_grades_apart_from_open_threads() {
-    let actor = |name: &str| json!({ "name": name, "type": "agent" });
+    let actor = |name: &str| json!({ "name": name, "type": "agent", "version": "1.0.0" });
     let events = [
         json!({ "eid": "d", "type": "diff", "at": "2026-12-18T10:00:00Z", "actor": actor("f"),
             "diff": { "base": "a", "head": "b" } }),
@@ -425,7 +438,7 @@ fn the_review_in_the_input_counts_grades_apart_from_open_threads() {
     let text = review_input(&log);
     assert!(
         text.contains(
-            "Grades: 1\n\n- `g1`, at src/Price.kt:3, by risk:\n  tag `risk` 0.7 by risk@1.0.0: touches money\n\nOpen threads: 1\n\n- `c1`, not blocking, nitpick, on the whole diff, by qa:\n  Rename.\n"
+            "Grades: 1\n\n- `g1`, at src/Price.kt:3, by risk@1.0.0:\n  tag `risk` 0.7 by risk@1.0.0: touches money\n\nOpen threads: 1\n\n- `c1`, not blocking, nitpick, on the whole diff, by qa@1.0.0:\n  Rename.\n"
         ),
         "{text}"
     );
@@ -526,8 +539,15 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
         opened["stage"].as_str().unwrap(),
         answered["at"].as_str().unwrap()
     );
-    // The grade is no thread to answer: it is counted apart.
-    let review = "\n## Review\n\n- Verdicts: reviewer@1.0.0 APPROVE (stale)\n- Open threads: 1, blocking: 0\n- Grades: 1\n";
+    // The grade is no thread to answer, and it is of the head `review-full` saw: a later stage
+    // moved the head, so it grades nothing now.
+    let events = w.review.events();
+    let grade = events
+        .iter()
+        .position(|e| e["comment"]["id"] == "g-1")
+        .unwrap();
+    assert!(events[grade..].iter().any(|e| e["type"] == "diff"));
+    let review = "\n## Review\n\n- Verdicts: reviewer@1.0.0 APPROVE (stale)\n- Open threads: 1, blocking: 0\n- Grades: 0\n";
     assert!(
         body.contains(&format!("{answers}{review}")),
         "the answers come after the checks, before the review\n---\n{body}"
@@ -681,6 +701,7 @@ fn a_pull_request_without_answers_has_no_answers_section() {
         },
         ticket: None,
         branch: "factory/run-1".into(),
+        started_from: None,
         input: "An idea.".into(),
         input_file: None,
     };
@@ -747,9 +768,9 @@ fn tags_show_their_value_who_set_them_and_why_also_on_a_tag_only_comment() {
     let log = [
         json!({ "eid": "d", "type": "diff", "at": "2026-12-18T10:00:00Z", "actor": { "name": "factory", "type": "agent" },
                 "diff": { "base": "a", "head": "b" } }),
-        json!({ "eid": "t", "type": "tag", "at": "2026-12-18T10:00:01Z", "actor": { "name": "risk", "type": "agent" },
+        json!({ "eid": "t", "type": "tag", "at": "2026-12-18T10:00:01Z", "actor": { "name": "risk", "type": "agent", "version": "1.0.0" },
                 "target": "diff", "tag": { "id": "risk", "by": "risk@1.0.0", "value": 0.7, "reason": "Touches pricing." } }),
-        json!({ "eid": "c", "type": "comment", "at": "2026-12-18T10:00:02Z", "actor": { "name": "reviewer", "type": "agent" },
+        json!({ "eid": "c", "type": "comment", "at": "2026-12-18T10:00:02Z", "actor": { "name": "reviewer", "type": "agent", "version": "1.0.0" },
                 "comment": { "id": "c-1", "body": "", "path": "src/Price.kt",
                              "tags": [{ "id": "attention", "by": "reviewer@1.0.0", "value": 0.9, "reason": "Currency assumed." }] } }),
     ]
@@ -763,7 +784,7 @@ fn tags_show_their_value_who_set_them_and_why_also_on_a_tag_only_comment() {
     );
     assert!(
         text.contains(
-            "- `c-1`, blocking not stated, at src/Price.kt, by reviewer:\n  tag `attention` 0.9 by reviewer@1.0.0: Currency assumed.\n"
+            "Other annotations: 1\n\n- `c-1`, at src/Price.kt, by reviewer@1.0.0:\n  tag `attention` 0.9 by reviewer@1.0.0: Currency assumed.\n"
         ),
         "{text}"
     );

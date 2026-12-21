@@ -79,6 +79,10 @@ pub enum Event {
         ticket: Option<String>,
         /// The run's branch.
         branch: String,
+        /// The branch checked out when the run started; absent on a detached HEAD and in runs
+        /// from before it was recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_from: Option<String>,
         /// The run's input.
         input: String,
         /// The file the input was read from; `None` for an idea.

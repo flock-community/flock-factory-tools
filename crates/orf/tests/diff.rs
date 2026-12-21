@@ -550,101 +550,140 @@ fn context_line_valid_on_both_sides_with_their_own_numbers() {
     let ok = check(
         TWO_HUNKS,
         json!([
-            root("a", json!({ "path": F, "side": "LEFT", "line": 30 })),
-            root("b", json!({ "path": F, "side": "RIGHT", "line": 31 })),
+            root(
+                "a",
+                json!({ "path": F, "side": "LEFT", "line": 30, "selected_text": "thirty" })
+            ),
+            root(
+                "b",
+                json!({ "path": F, "side": "RIGHT", "line": 31, "selected_text": "thirty" })
+            ),
         ]),
     );
     assert_eq!(ok, vec![]);
+    // Old 31 is "thirty-one", new 32 is "thirty-one!".
     let bad = check(
         TWO_HUNKS,
-        json!([root("a", json!({ "path": F, "side": "RIGHT", "line": 30 }))]),
+        json!([root(
+            "a",
+            json!({ "path": F, "side": "LEFT", "line": 31, "selected_text": "one!" })
+        )]),
     );
-    assert_eq!(bad, vec![(Rule::LineNotInHunk, "/comments/0/line".into())]);
+    assert_eq!(
+        bad,
+        vec![(
+            Rule::SelectedTextMismatch,
+            "/comments/0/selected_text".into()
+        )]
+    );
 }
 
 #[test]
-fn added_line_only_on_right() {
-    // New 13 is "eleven-and-a-half"; old 13 does not exist in the hunk.
+fn added_line_has_its_text_only_on_the_right() {
+    // New 12 is "eleven-and-a-half"; old 11 is "eleven".
     let r = check(
         TWO_HUNKS,
         json!([
-            root("a", json!({ "path": F, "side": "RIGHT", "line": 13 })),
-            root("b", json!({ "path": F, "side": "LEFT", "line": 13 })),
-        ]),
-    );
-    assert_eq!(r, vec![(Rule::LineNotInHunk, "/comments/1/line".into())]);
-}
-
-#[test]
-fn removed_line_only_on_left() {
-    // A pure removal: old 5 exists, nothing on the new side.
-    let text = "--- a/f.kt\n+++ b/f.kt\n@@ -5,1 +4,0 @@\n-gone\n";
-    let r = check(
-        text,
-        json!([
-            root("a", json!({ "path": F, "side": "LEFT", "line": 5 })),
-            root("b", json!({ "path": F, "side": "RIGHT", "line": 5 })),
-        ]),
-    );
-    assert_eq!(r, vec![(Rule::LineNotInHunk, "/comments/1/line".into())]);
-}
-
-#[test]
-fn line_between_hunks_is_not_in_a_hunk() {
-    let r = check(
-        TWO_HUNKS,
-        json!([
-            root("a", json!({ "path": F, "side": "RIGHT", "line": 20 })),
-            root("b", json!({ "path": F, "side": "LEFT", "line": 20 })),
+            root(
+                "a",
+                json!({ "path": F, "side": "RIGHT", "line": 12, "selected_text": "and-a-half" })
+            ),
+            root(
+                "b",
+                json!({ "path": F, "side": "LEFT", "line": 11, "selected_text": "and-a-half" })
+            ),
         ]),
     );
     assert_eq!(
         r,
-        vec![
-            (Rule::LineNotInHunk, "/comments/0/line".into()),
-            (Rule::LineNotInHunk, "/comments/1/line".into()),
-        ]
+        vec![(
+            Rule::SelectedTextMismatch,
+            "/comments/1/selected_text".into()
+        )]
     );
 }
 
 #[test]
-fn hunk_boundaries() {
+fn removed_line_has_its_text_on_the_left_and_a_line_the_diff_does_not_show_is_valid() {
+    // A pure removal: old 5 exists; the diff shows nothing of the new side.
+    let text = "--- a/f.kt\n+++ b/f.kt\n@@ -5,1 +4,0 @@\n-gone\n";
+    let r = check(
+        text,
+        json!([
+            root(
+                "a",
+                json!({ "path": F, "side": "LEFT", "line": 5, "selected_text": "gone" })
+            ),
+            root(
+                "b",
+                json!({ "path": F, "side": "RIGHT", "line": 5, "selected_text": "gone" })
+            ),
+        ]),
+    );
+    assert_eq!(r, vec![]);
+}
+
+#[test]
+fn a_line_of_a_modified_file_is_valid_inside_or_outside_its_hunks() {
     // First hunk: old 10..=12, new 10..=13. Second: old 30..=31, new 31..=32.
-    let inside = [
+    let lines = [
         ("LEFT", 10),
         ("LEFT", 12),
-        ("RIGHT", 10),
         ("RIGHT", 13),
-        ("LEFT", 30),
-        ("LEFT", 31),
-        ("RIGHT", 31),
         ("RIGHT", 32),
-    ];
-    let outside = [
         ("LEFT", 9),
         ("LEFT", 13),
-        ("RIGHT", 9),
-        ("RIGHT", 14),
-        ("LEFT", 29),
-        ("LEFT", 32),
-        ("RIGHT", 30),
+        ("RIGHT", 20),
+        ("LEFT", 20),
         ("RIGHT", 33),
+        ("RIGHT", 999),
     ];
-    for (side, line) in inside {
+    for (side, line) in lines {
         let r = check(
             TWO_HUNKS,
             json!([root("a", json!({ "path": F, "side": side, "line": line }))]),
         );
         assert_eq!(r, vec![], "{side} {line}");
     }
+}
+
+// An added file: the diff shows all of it, three lines on the new side.
+const ADDED: &str = "\
+diff --git a/n.kt b/n.kt
+new file mode 100644
+--- /dev/null
++++ b/n.kt
+@@ -0,0 +1,3 @@
++one
++two
++three
+";
+
+#[test]
+fn added_file_has_no_old_side_and_no_line_after_its_last() {
+    let inside = [("RIGHT", 1), ("RIGHT", 3)];
+    let outside = [("RIGHT", 4), ("LEFT", 1)];
+    for (side, line) in inside {
+        let r = check(
+            ADDED,
+            json!([root(
+                "a",
+                json!({ "path": "n.kt", "side": side, "line": line })
+            )]),
+        );
+        assert_eq!(r, vec![], "{side} {line}");
+    }
     for (side, line) in outside {
         let r = check(
-            TWO_HUNKS,
-            json!([root("a", json!({ "path": F, "side": side, "line": line }))]),
+            ADDED,
+            json!([root(
+                "a",
+                json!({ "path": "n.kt", "side": side, "line": line })
+            )]),
         );
         assert_eq!(
             r,
-            vec![(Rule::LineNotInHunk, "/comments/0/line".into())],
+            vec![(Rule::LineNotInFile, "/comments/0/line".into())],
             "{side} {line}"
         );
     }
@@ -663,17 +702,19 @@ fn orphaned_root_is_skipped() {
 }
 
 #[test]
-fn other_statuses_are_checked() {
-    for status in ["open", "resolved", "wontfix"] {
+fn only_open_threads_are_checked() {
+    let r = check(
+        TWO_HUNKS,
+        json!([root("a", json!({ "path": "gone.kt", "status": "open" }))]),
+    );
+    assert_eq!(r, vec![(Rule::PathNotInDiff, "/comments/0/path".into())]);
+    // A closed thread keeps the place it had when it was closed.
+    for status in ["resolved", "wontfix", "orphaned"] {
         let r = check(
             TWO_HUNKS,
             json!([root("a", json!({ "path": "gone.kt", "status": status }))]),
         );
-        assert_eq!(
-            r,
-            vec![(Rule::PathNotInDiff, "/comments/0/path".into())],
-            "{status}"
-        );
+        assert_eq!(r, vec![], "{status}");
     }
 }
 
@@ -774,58 +815,54 @@ deleted file mode 100644
             root("b", json!({ "path": "d.kt", "side": "RIGHT", "line": 1 })),
         ]),
     );
-    assert_eq!(r, vec![(Rule::LineNotInHunk, "/comments/1/line".into())]);
+    assert_eq!(r, vec![(Rule::LineNotInFile, "/comments/1/line".into())]);
 }
 
 #[test]
 fn range_start_fine_end_not() {
     let r = check(
-        TWO_HUNKS,
+        ADDED,
         json!([root(
             "a",
-            json!({ "path": F, "side": "RIGHT", "line": 14, "start_side": "RIGHT", "start_line": 12 })
+            json!({ "path": "n.kt", "side": "RIGHT", "line": 4, "start_side": "RIGHT", "start_line": 2 })
         )]),
     );
-    assert_eq!(r, vec![(Rule::LineNotInHunk, "/comments/0/line".into())]);
+    assert_eq!(r, vec![(Rule::LineNotInFile, "/comments/0/line".into())]);
 }
 
 #[test]
 fn range_end_fine_start_not() {
     let r = check(
-        TWO_HUNKS,
+        ADDED,
         json!([root(
             "a",
-            json!({ "path": F, "side": "RIGHT", "line": 11, "start_side": "RIGHT", "start_line": 9 })
+            json!({ "path": "n.kt", "side": "RIGHT", "line": 2, "start_side": "LEFT", "start_line": 1 })
         )]),
     );
     assert_eq!(
         r,
-        vec![(Rule::StartLineNotInHunk, "/comments/0/start_line".into())]
+        vec![(Rule::LineNotInFile, "/comments/0/start_line".into())]
     );
 }
 
 #[test]
 fn range_start_on_left_end_on_right() {
-    // Old 11 is removed (LEFT only); new 13 is added (RIGHT only).
-    let ok = check(
-        TWO_HUNKS,
+    // Old 11 is removed (LEFT only); new 12 is added (RIGHT only): the rows between them are
+    // "eleven", "eleven!" and "eleven-and-a-half", as the hunk lists them.
+    let range = |selected: &str| {
         json!([root(
             "a",
-            json!({ "path": F, "side": "RIGHT", "line": 13, "start_side": "LEFT", "start_line": 11 })
-        )]),
-    );
-    assert_eq!(ok, vec![]);
-    // Old 13 is outside the hunk on LEFT, though new 13 exists on RIGHT.
-    let bad = check(
-        TWO_HUNKS,
-        json!([root(
-            "a",
-            json!({ "path": F, "side": "RIGHT", "line": 13, "start_side": "LEFT", "start_line": 13 })
-        )]),
-    );
+            json!({ "path": F, "side": "RIGHT", "line": 12, "start_side": "LEFT", "start_line": 11,
+                    "selected_text": selected })
+        )])
+    };
+    assert_eq!(check(TWO_HUNKS, range("eleven!\neleven-and")), vec![]);
     assert_eq!(
-        bad,
-        vec![(Rule::StartLineNotInHunk, "/comments/0/start_line".into())]
+        check(TWO_HUNKS, range("twelve")),
+        vec![(
+            Rule::SelectedTextMismatch,
+            "/comments/0/selected_text".into()
+        )]
     );
 }
 
@@ -834,13 +871,13 @@ fn message_names_comment_path_side_and_line() {
     let diags = check_anchors(
         &view(json!([root(
             "c9",
-            json!({ "path": F, "side": "LEFT", "line": 77 })
+            json!({ "path": "n.kt", "side": "LEFT", "line": 77 })
         )])),
-        &parse(TWO_HUNKS),
+        &parse(ADDED),
     );
     assert_eq!(diags.len(), 1);
     let m = &diags[0].message;
-    for needle in ["c9", F, "LEFT", "77"] {
+    for needle in ["c9", "n.kt", "LEFT", "77"] {
         assert!(m.contains(needle), "{m} lacks {needle}");
     }
 }

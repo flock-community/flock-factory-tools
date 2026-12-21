@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "A definition with an empty `bands` list does not match the schema: `bands`, when there, has at least one band. It is not applied, and the definition after it, without `bands`, is the first.",
+  "expect": [
+    {
+      "code": "event-schema",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

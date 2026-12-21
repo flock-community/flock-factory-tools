@@ -274,13 +274,12 @@ fn the_requests_follow_the_mapping_for_graded() {
         text.contains("<sub>risk 0.7: The highest hunk; it changes a public signature.</sub>"),
         "{text}"
     );
-    let inline: Vec<Value> = own["comments"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| orf::hidden_block(c["body"].as_str().unwrap()).unwrap()["id"].clone())
-        .collect();
-    assert_eq!(inline, [json!("g1"), json!("g2"), json!("g3"), json!("g4")]);
+    // The grades are annotations: lines of this body, not threads on their lines.
+    assert!(own.get("comments").is_none(), "{own}");
+    assert!(
+        text.contains("· **risk 0.45**: A path variable goes straight to the service."),
+        "{text}"
+    );
 }
 
 #[test]

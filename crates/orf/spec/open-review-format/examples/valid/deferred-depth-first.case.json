@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "`c2` and `c3` wait for `c1`, and `c4` waits for `c2`. What waits for a released event is applied right after it, before the events released with it: `c1`, `c2`, `c4`, `c3`.",
+  "expect": [],
+  "view": true
+}

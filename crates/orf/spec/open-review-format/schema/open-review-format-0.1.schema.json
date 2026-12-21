@@ -102,8 +102,7 @@
       ],
       "properties": {
         "name": {
-          "type": "string",
-          "minLength": 1
+          "$ref": "#/$defs/actorPart"
         },
         "type": {
           "enum": [
@@ -118,8 +117,7 @@
           "type": "string"
         },
         "version": {
-          "type": "string",
-          "minLength": 1
+          "$ref": "#/$defs/actorPart"
         }
       },
       "patternProperties": {
@@ -282,6 +280,9 @@
         ],
         "start_side": [
           "start_line"
+        ],
+        "selected_text": [
+          "line"
         ]
       },
       "patternProperties": {
@@ -368,6 +369,10 @@
         "by": {
           "$ref": "#/$defs/actorId"
         },
+        "head": {
+          "type": "string",
+          "minLength": 1
+        },
         "value": {
           "$ref": "#/$defs/unit"
         },
@@ -400,6 +405,10 @@
     "actorId": {
       "type": "string",
       "pattern": "^[^@\\s]+(@[^@\\s]+)?$"
+    },
+    "actorPart": {
+      "type": "string",
+      "pattern": "^[^@\\s]+$"
     }
   }
 }

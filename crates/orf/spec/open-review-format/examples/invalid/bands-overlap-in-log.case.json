@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "A definition of `risk` whose bands overlap is not applied, so the definition that follows it is the first one.",
+  "expect": [
+    {
+      "code": "bands-overlap",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

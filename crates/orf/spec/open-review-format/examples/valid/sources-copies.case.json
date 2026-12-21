@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "Three sources: a log, a copy of its first two events with a reply added, and a fragment that starts with a copy of the `diff` event. Folded together, each event is applied once.",
+  "expect": [],
+  "view": true
+}

@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -19,8 +19,10 @@ use crate::event::parse_log;
 
 /// The one file in each commit's tree.
 const FILE: &str = "review.jsonl";
-/// Swaps tried before giving up.
-const ATTEMPTS: usize = 10;
+/// How long a writer keeps trying to swap. A swap is lost only to another writer whose append
+/// landed, so the writers together always progress; a fixed number of attempts would let one
+/// writer among many lose every round to the others' appends and give up while they all land.
+const PATIENCE: Duration = Duration::from_secs(60);
 /// Repository-locating variables an outer git (a hook, say) may have set: the directory given
 /// to [`RefLog::new`] names the repository, so they must not redirect it.
 const LOCATING: [&str; 5] = [
@@ -182,26 +184,29 @@ impl RefLog {
     /// [`check_append`](crate::check_append), as [`append`](crate::append) does for a file.
     ///
     /// When another writer moved the ref first, the event is checked again against that
-    /// log, up to 10 times.
+    /// log, and tried again for up to a minute.
     pub fn append(&self, event: &Value) -> Result<Appended, AppendError> {
-        self.append_racing(event, &mut || {})
+        self.append_racing(event, PATIENCE, &mut || {})
     }
 
-    /// [`RefLog::append`], calling `before_swap` between writing the commit and moving the
-    /// ref, so a test can put a competing append exactly there.
+    /// [`RefLog::append`] trying for `patience`, calling `before_swap` between writing the
+    /// commit and moving the ref, so a test can put a competing append exactly there.
     fn append_racing(
         &self,
         event: &Value,
+        patience: Duration,
         before_swap: &mut dyn FnMut(),
     ) -> Result<Appended, AppendError> {
         let mut detail = String::new();
-        for attempt in 0..ATTEMPTS {
+        let started = Instant::now();
+        let mut attempts = 0;
+        while attempts == 0 || started.elapsed() < patience {
+            let attempt = attempts;
+            attempts += 1;
             let current = self.read()?;
             let text = current.as_ref().map_or("", |s| s.text.as_str());
-            let (existing, parse_errors) = parse_log(text);
-            if !parse_errors.is_empty() {
-                return Err(AppendError::Refused(parse_errors));
-            }
+            // Lines no fold applies stand in nobody's way: the writer judges the events it reads.
+            let (existing, _) = parse_log(text);
             if check_append(&existing, event).map_err(AppendError::Refused)?
                 == Appended::AlreadyPresent
             {
@@ -230,7 +235,7 @@ impl RefLog {
         }
         Err(RefError::Contended {
             reference: self.name.clone(),
-            attempts: ATTEMPTS,
+            attempts,
             detail,
         }
         .into())
@@ -313,10 +318,10 @@ fn stderr(output: &Output) -> String {
     }
 }
 
-/// Wait a random while that doubles with each lost race, so writers that collided don't
-/// collide again in lockstep.
+/// Wait a random while that doubles with each lost race up to 80 ms, so writers that collided
+/// don't collide again in lockstep and one that keeps losing still tries often.
 fn back_off(attempt: usize) {
-    let ceiling_micros = 5_000u64 << attempt.min(9);
+    let ceiling_micros = 5_000u64 << attempt.min(4);
     let jitter = RandomState::new().hash_one(attempt) % ceiling_micros;
     thread::sleep(Duration::from_micros(jitter));
 }
@@ -391,7 +396,7 @@ mod tests {
         log.append(&diff()).unwrap();
         let mut competitor = Some(comment("e2", "c2"));
         let appended = log
-            .append_racing(&comment("e3", "c3"), &mut || {
+            .append_racing(&comment("e3", "c3"), PATIENCE, &mut || {
                 if let Some(event) = competitor.take() {
                     assert_eq!(log.append(&event).unwrap(), Appended::Written);
                 }
@@ -408,7 +413,7 @@ mod tests {
         log.append(&diff()).unwrap();
         let mut competitor = Some(comment("e2", "c2"));
         let mut swaps = 0;
-        let result = log.append_racing(&comment("e3", "c2"), &mut || {
+        let result = log.append_racing(&comment("e3", "c2"), PATIENCE, &mut || {
             swaps += 1;
             if let Some(event) = competitor.take() {
                 log.append(&event).unwrap();
@@ -430,7 +435,10 @@ mod tests {
         let repo = Repo::new("create");
         let log = RefLog::new(&repo.0, "refs/orf/x").unwrap();
         let mut competitor = Some(diff());
-        log.append_racing(&comment("e2", "c2"), &mut || {
+        // Only a `diff` may start a log, so both writers bring one.
+        let mut second_diff = diff();
+        second_diff["eid"] = "e2".into();
+        log.append_racing(&second_diff, PATIENCE, &mut || {
             if let Some(event) = competitor.take() {
                 log.append(&event).unwrap();
             }
@@ -445,18 +453,22 @@ mod tests {
         let log = RefLog::new(&repo.0, "refs/orf/x").unwrap();
         log.append(&diff()).unwrap();
         let mut next = 100;
-        let result = log.append_racing(&comment("e2", "c2"), &mut || {
+        let patience = Duration::from_millis(300);
+        let started = Instant::now();
+        let result = log.append_racing(&comment("e2", "c2"), patience, &mut || {
             next += 1;
             log.append(&comment(&format!("e{next}"), &format!("c{next}")))
                 .unwrap();
         });
         match result {
             Err(AppendError::Ref(RefError::Contended { attempts, .. })) => {
-                assert_eq!(attempts, ATTEMPTS);
+                assert!(started.elapsed() >= patience);
+                assert!(attempts > 1);
+                // Every lost swap is one competing append that landed.
+                assert_eq!(eids(&log).len(), 1 + attempts);
             }
             other => panic!("expected Contended, got {other:?}"),
         }
         assert!(!eids(&log).contains(&"e2".to_string()));
-        assert_eq!(eids(&log).len(), 1 + ATTEMPTS);
     }
 }

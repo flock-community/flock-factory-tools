@@ -1,0 +1,5 @@
+{
+  "case": "view",
+  "about": "Bands from 0.2 to 0.8 only: bands need not start at 0 or end at 1.",
+  "expect": []
+}

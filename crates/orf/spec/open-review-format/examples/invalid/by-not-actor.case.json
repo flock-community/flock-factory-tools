@@ -1,0 +1,19 @@
+{
+  "case": "fold",
+  "about": "`sjors` writes a tag by `anna`, a comment with one tag of his own and one by `anna`, and an `untag` for a tag by `anna`: none of the three events is applied. His `untag` for a tag by `sjors@9`, an earlier version of himself, is his to write.",
+  "expect": [
+    {
+      "code": "by-not-actor",
+      "severity": "error"
+    },
+    {
+      "code": "by-not-actor",
+      "severity": "error"
+    },
+    {
+      "code": "by-not-actor",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

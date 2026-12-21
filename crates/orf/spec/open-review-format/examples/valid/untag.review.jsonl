@@ -1,0 +1,13 @@
+{"eid":"e1","type":"diff","at":"2026-12-18T10:00:00+01:00","actor":{"name":"sjors","type":"human"},"diff":{"base":"main","head":"abc"}}
+{"eid":"e2","type":"define_tag","at":"2026-12-18T10:01:00+01:00","actor":{"name":"sjors","type":"human"},"tag":{"id":"risk","description":"How risky the change is","defined_by":"sjors"}}
+{"eid":"e3","type":"untag","at":"2026-12-18T10:02:00+01:00","actor":{"name":"sjors","type":"human"},"target":"comment:c2","tag":{"id":"risk","by":"sjors"}}
+{"eid":"e4","type":"comment","at":"2026-12-18T10:03:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c1","body":"A root.","tags":[{"id":"risk","by":"sjors","value":0.2}]}}
+{"eid":"e5","type":"tag","at":"2026-12-18T10:04:00+01:00","actor":{"name":"sjors","type":"human"},"target":"diff","tag":{"id":"risk","by":"sjors","value":0.2}}
+{"eid":"e6","type":"tag","at":"2026-12-18T10:05:00+01:00","actor":{"name":"anna","type":"human"},"target":"diff","tag":{"id":"risk","by":"anna","value":0.5}}
+{"eid":"e7","type":"tag","at":"2026-12-18T10:06:00+01:00","actor":{"name":"anna","type":"human"},"target":"comment:c1","tag":{"id":"risk","by":"anna","value":0.5}}
+{"eid":"e8","type":"untag","at":"2026-12-18T10:07:00+01:00","actor":{"name":"sjors","type":"human"},"target":"diff","tag":{"id":"risk","by":"sjors"}}
+{"eid":"e9","type":"untag","at":"2026-12-18T10:08:00+01:00","actor":{"name":"sjors","type":"human"},"target":"comment:c1","tag":{"id":"risk","by":"sjors"}}
+{"eid":"e10","type":"untag","at":"2026-12-18T10:09:00+01:00","actor":{"name":"sjors","type":"human"},"target":"diff","tag":{"id":"risk","by":"sjors"}}
+{"eid":"e11","type":"untag","at":"2026-12-18T10:10:00+01:00","actor":{"name":"anna","type":"human"},"target":"diff","tag":{"id":"risk","by":"anna"}}
+{"eid":"e12","type":"untag","at":"2026-12-18T10:11:00+01:00","actor":{"name":"anna","type":"human"},"target":"comment:c1","tag":{"id":"risk","by":"anna"}}
+{"eid":"e13","type":"comment","at":"2026-12-18T10:12:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c2","body":"A root.","tags":[{"id":"risk","by":"sjors","value":0.9}]}}

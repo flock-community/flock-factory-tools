@@ -1,0 +1,15 @@
+{
+  "case": "fold",
+  "about": "A reply that carries `blocking` and `path`: it is not applied, and each field is reported.",
+  "expect": [
+    {
+      "code": "root-only-field-on-reply",
+      "severity": "error"
+    },
+    {
+      "code": "root-only-field-on-reply",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

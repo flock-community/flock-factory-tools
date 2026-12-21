@@ -1,0 +1,28 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "risk",
+        "description": "How risky the change is",
+        "defined_by": "sjors"
+      }
+    ]
+  },
+  "comments": [
+    {
+      "id": "c2",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "timestamp": "2026-12-18T10:06:00+01:00",
+      "body": "A root."
+    }
+  ]
+}

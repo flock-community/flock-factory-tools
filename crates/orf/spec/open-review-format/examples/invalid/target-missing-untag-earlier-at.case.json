@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "An `untag` whose `at` is before that of the tag it names: folded, it comes first and removes nothing.",
+  "expect": [
+    {
+      "code": "target-missing",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

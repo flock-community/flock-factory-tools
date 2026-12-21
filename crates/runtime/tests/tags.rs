@@ -102,6 +102,14 @@ fn a_log_that_has_a_definition_already_does_not_get_it_again() {
     let w = World::with("tags-again", tagged(), None);
     w.deliver(0.8);
     let id = w.state().id;
+    // ORF takes nothing before a diff, and the driver writes it first.
+    w.review
+        .append(&json!({
+            "eid": "earlier-diff", "type": "diff", "at": "2026-12-18T00:00:00Z",
+            "actor": { "name": "factory", "type": "agent", "role": "runtime" },
+            "diff": { "base": "c0", "head": "c0" }
+        }))
+        .unwrap();
     w.review
         .append(&json!({
             "eid": format!("{id}:tag:risk"), "type": "define_tag", "at": "2026-12-18T00:00:00Z",
@@ -123,8 +131,8 @@ fn a_log_that_has_a_definition_already_does_not_get_it_again() {
     assert_eq!(ids, ["risk", "assumption"]);
 }
 
-/// ORF keeps one definition per id. A worker's own, signed as the worker, differs from the
-/// factory's and the writer refuses it; one that repeats it changes nothing.
+/// ORF keeps one definition per id. A worker's own with another meaning is refused; one that
+/// repeats the factory's meaning, signed as the worker, is reuse and changes nothing.
 #[test]
 fn a_worker_cannot_replace_a_tag_the_factory_defined() {
     let w = World::with("tags-worker", tagged(), None);
@@ -153,10 +161,9 @@ fn a_worker_cannot_replace_a_tag_the_factory_defined() {
 
     let outcomes = outcomes.lock().unwrap().clone();
     assert_eq!(outcomes.len(), 2);
-    for outcome in &outcomes {
-        let refused = outcome.as_ref().unwrap_err();
-        assert!(refused.contains("tag-redefined"), "{refused}");
-    }
+    let refused = outcomes[0].as_ref().unwrap_err();
+    assert!(refused.contains("tag-redefined"), "{refused}");
+    assert!(outcomes[1].is_ok(), "{:?}", outcomes[1]);
     let view = w.review.view();
     let risk = &view["definitions"]["tags"][0];
     assert_eq!(risk["defined_by"], "flock-factory@2.0.0");

@@ -165,21 +165,26 @@ fn view_with_diff_checks_anchors() {
     );
     let out = factory_orf(&["view", path(&log), "--diff", &example("full.diff")]);
     assert_eq!(out.code, 1, "{}", out.stderr);
-    assert_eq!(out.stdout, "", "with errors there is no view");
     assert!(
         out.stderr.contains("error[path-not-in-diff] "),
         "{}",
         out.stderr
     );
-    // Without --diff the same log is a valid view.
-    assert_eq!(factory_orf(&["view", path(&log)]).code, 0);
+    // Without --diff the same log is a valid view, and it is the one printed with the error.
+    let plain = factory_orf(&["view", path(&log)]);
+    assert_eq!(plain.code, 0);
+    assert_eq!(
+        out.stdout, plain.stdout,
+        "the view is printed also with errors"
+    );
 }
 
 #[test]
-fn view_exits_1_on_errors_without_printing_a_view() {
+fn view_exits_1_on_errors_and_prints_the_view_without_what_was_left_out() {
     let out = factory_orf(&["view", path(&invalid_log())]);
     assert_eq!(out.code, 1);
-    assert_eq!(out.stdout, "");
+    let view: serde_json::Value = serde_json::from_str(&out.stdout).expect("the view");
+    assert_eq!(view["format"], "open-review-format");
     assert!(
         out.stderr.starts_with("error[duplicate-comment-id] "),
         "{}",
@@ -234,9 +239,10 @@ fn check_passes_with_exit_0() {
         let log = example(&format!("{name}.review.jsonl"));
         assert_eq!(factory_orf(&["check", &log, "no-open-blocking"]).code, 0);
     }
-    let rework = example("rework.review.jsonl");
+    // `full`'s `noise` 0.1 is on an open thread; `rework`'s `attention` is stale or closed.
+    let full = example("full.review.jsonl");
     assert_eq!(
-        factory_orf(&["check", &rework, "tag-below", "attention", "0.7"]).code,
+        factory_orf(&["check", &full, "tag-below", "noise", "0.7"]).code,
         0
     );
 }
@@ -248,7 +254,7 @@ fn tag_below_fails_when_the_tag_has_no_value() {
     assert_eq!(out.code, 1);
     assert_eq!(
         out.stderr,
-        "tag-below: attention has no value on the diff or on an open thread\n"
+        "tag-below: attention has no value of this head on the diff or an annotation, nor on an open thread\n"
     );
 }
 
@@ -262,7 +268,7 @@ fn has_tag_passes_through_to_orf() {
     assert_eq!(out.code, 1);
     assert!(
         out.stderr
-            .ends_with("\nhas-tag: noise has no value on the diff or on an open thread\n"),
+            .ends_with("\nhas-tag: noise has no value of this head on the diff or an annotation, nor on an open thread\n"),
         "{}",
         out.stderr
     );
@@ -424,7 +430,7 @@ fn append_exits_2_on_usage_and_io_problems() {
 }
 
 #[test]
-fn append_never_exits_3_a_log_without_diff_takes_appends() {
+fn append_never_exits_3_a_log_without_diff_takes_only_a_diff() {
     let dir = scratch("append-incomplete");
     let log = dir.join("r.review.jsonl");
     let event = event_file(
@@ -432,8 +438,18 @@ fn append_never_exits_3_a_log_without_diff_takes_appends() {
         "c1.json",
         &comment_event("e2", "c1", human(), json!({})),
     );
-    assert_eq!(factory_orf(&["append", path(&log), path(&event)]).code, 0);
+    let out = factory_orf(&["append", path(&log), path(&event)]);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("error[target-missing] "),
+        "{}",
+        out.stderr
+    );
     assert_eq!(factory_orf(&["view", path(&log)]).code, 3);
+    let diff = event_file(&dir, "diff.json", &diff_event());
+    assert_eq!(factory_orf(&["append", path(&log), path(&diff)]).code, 0);
+    assert_eq!(factory_orf(&["append", path(&log), path(&event)]).code, 0);
+    assert_eq!(factory_orf(&["view", path(&log)]).code, 0);
 }
 
 #[test]

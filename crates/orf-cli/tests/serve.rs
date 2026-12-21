@@ -177,7 +177,8 @@ fn out_with_errors_still_writes_the_page_and_exits_1() {
     let path = "src/main/kotlin/PriceService.kt";
     fs::write(
         &diff,
-        format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,2 +1,3 @@\n a\n+b\n c\n"),
+        // An added file of three lines: the comment's line 44 is past its end.
+        format!("diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,3 @@\n+a\n+b\n+c\n"),
     )
     .unwrap();
     let page = scratch.file("page.html");
@@ -190,9 +191,9 @@ fn out_with_errors_still_writes_the_page_and_exits_1() {
         &page,
     ]);
     assert_eq!(code, 1);
-    assert!(stderr.contains("error[line-not-in-hunk]"), "{stderr}");
+    assert!(stderr.contains("error[line-not-in-file]"), "{stderr}");
     let written = fs::read_to_string(&page).unwrap();
-    assert!(written.contains("error[line-not-in-hunk]"));
+    assert!(written.contains("error[line-not-in-file]"));
     assert!(
         written.contains("class=\"lost\""),
         "the thread is listed last"

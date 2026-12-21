@@ -1,0 +1,31 @@
+{
+  "reviews": [
+    {
+      "id": "r1",
+      "stale": true,
+      "superseded": true
+    },
+    {
+      "id": "r2",
+      "stale": false,
+      "superseded": true
+    },
+    {
+      "id": "r3",
+      "stale": false,
+      "superseded": false
+    },
+    {
+      "id": "r4",
+      "stale": true,
+      "superseded": false
+    },
+    {
+      "id": "r5",
+      "stale": false,
+      "superseded": false
+    }
+  ],
+  "roots": [],
+  "tags": []
+}

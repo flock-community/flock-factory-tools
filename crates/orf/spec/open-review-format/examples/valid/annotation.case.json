@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "An annotation: a root comment with an empty body and no `kind`, here on a range of lines and on a file. It holds tags, others may tag it, and an anchor event may move it. `c1`, with an empty body and a `kind`, is a thread.",
+  "expect": [],
+  "view": true
+}

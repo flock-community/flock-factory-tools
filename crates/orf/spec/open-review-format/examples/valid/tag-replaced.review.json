@@ -28,7 +28,14 @@
         {
           "id": "risk",
           "by": "sjors",
-          "value": 0.9
+          "value": 0.9,
+          "head": "abc"
+        },
+        {
+          "id": "risk",
+          "by": "anna",
+          "value": 0.5,
+          "head": "abc"
         }
       ]
     }
@@ -37,7 +44,14 @@
     {
       "id": "risk",
       "by": "sjors",
-      "value": 0.9
+      "value": 0.9,
+      "head": "abc"
+    },
+    {
+      "id": "risk",
+      "by": "anna",
+      "value": 0.5,
+      "head": "abc"
     }
   ],
   "comments": [
@@ -53,7 +67,14 @@
         {
           "id": "risk",
           "by": "sjors",
-          "value": 0.9
+          "value": 0.9,
+          "head": "abc"
+        },
+        {
+          "id": "risk",
+          "by": "anna",
+          "value": 0.5,
+          "head": "abc"
         }
       ]
     }

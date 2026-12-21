@@ -1,0 +1,5 @@
+{
+  "case": "read",
+  "about": "Uncommitted work: each state has a head of its own, `WORKTREE` and then `WORKTREE:2`. What looked at the first state is stale.",
+  "expect": []
+}

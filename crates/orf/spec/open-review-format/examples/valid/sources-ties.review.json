@@ -1,0 +1,46 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "comments": [
+    {
+      "id": "from-a-2",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "timestamp": "2026-12-18T10:05:00+01:00",
+      "body": "A root."
+    },
+    {
+      "id": "from-a-1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "timestamp": "2026-12-18T10:05:00+01:00",
+      "body": "A root."
+    },
+    {
+      "id": "from-b-1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "timestamp": "2026-12-18T10:05:00+01:00",
+      "body": "A root."
+    },
+    {
+      "id": "from-b-2",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "timestamp": "2026-12-18T10:05:00+01:00",
+      "body": "A root."
+    }
+  ]
+}

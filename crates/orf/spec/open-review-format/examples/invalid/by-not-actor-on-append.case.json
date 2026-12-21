@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "`security-review`, version 1.2, writes a tag whose `by` is `security-review`: `by` is `name@version` for an actor with a version.",
+  "expect": [
+    {
+      "code": "by-not-actor",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

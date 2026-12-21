@@ -1,0 +1,36 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "comments": [
+    {
+      "id": "c1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "path": "gone.kt",
+      "side": "RIGHT",
+      "line": 99,
+      "status": "resolved"
+    },
+    {
+      "id": "c2",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "path": "f.kt",
+      "side": "RIGHT",
+      "line": 11,
+      "selected_text": "no longer there",
+      "status": "wontfix",
+      "status_reason": "Rewritten since"
+    }
+  ]
+}

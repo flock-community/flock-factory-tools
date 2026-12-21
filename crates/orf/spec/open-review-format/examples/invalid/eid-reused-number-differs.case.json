@@ -1,0 +1,15 @@
+{
+  "case": "fold",
+  "about": "Two events with the eid `e2` differ in one number only, `1.00000000000000000001` and `1`. Numbers are compared exactly, not as floating-point numbers, so these are two events: the eid is reused, and with the same `at` neither is kept.",
+  "expect": [
+    {
+      "code": "eid-reused",
+      "severity": "error"
+    },
+    {
+      "code": "eid-reused",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

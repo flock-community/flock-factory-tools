@@ -1,0 +1,10 @@
+{
+  "case": "anchors",
+  "about": "A range that starts on the new side of a deleted file and ends on its old line 2: `start_line` is checked like `line`.",
+  "expect": [
+    {
+      "code": "line-not-in-file",
+      "severity": "error"
+    }
+  ]
+}

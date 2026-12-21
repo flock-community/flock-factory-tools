@@ -223,20 +223,21 @@ fn open_threads_outside_any_review_go_into_one_comment_review_of_the_tools_own()
             comment(
                 "g1",
                 None,
-                json!({ "path": "src/A.kt", "side": "RIGHT", "line": 3,
-                "tags": [{ "id": "risk", "by": "risk@1", "value": 0.7, "reason": "Adds a line." }] })
+                json!({ "path": "src/A.kt", "side": "RIGHT", "line": 3, "body": "",
+                "tags": [{ "id": "risk", "by": "risk@1", "value": 0.7, "reason": "Adds a line.", "head": "h2" }] })
             ),
             comment("n1", None, json!({ "body": "Note on the whole change." })),
             comment("c1", Some("r1"), on_line("src/A.kt", 22)),
         ]),
     );
-    v["tags"] = json!([{ "id": "risk", "by": "risk@1", "value": 0.7 }, { "id": "untested", "by": "coder@1" }]);
+    v["tags"] = json!([{ "id": "risk", "by": "risk@1", "value": 0.7 }, { "id": "untested", "by": "coder@1" },
+        { "id": "old", "by": "x@1", "head": "h1" }]);
     let out = export(&v, &diff());
     assert_eq!(reviews(&out).len(), 2);
     let own = own_review(&out).expect("the tool's own review");
     assert_eq!(own["event"], "COMMENT");
     assert_eq!(own["commit_id"], "h2");
-    assert!(inline(own, "g1").is_some(), "the grade is on its line");
+    assert!(inline(own, "g1").is_none(), "an annotation is not a thread");
     assert!(
         inline(own, "c1").is_none(),
         "no thread of someone else's review"
@@ -259,6 +260,10 @@ fn open_threads_outside_any_review_go_into_one_comment_review_of_the_tools_own()
         text.contains("- `src/A.kt` `@@ -20,3 +21,3 @@ fun b()`"),
         "{text}"
     );
+    assert!(
+        !text.contains("old"),
+        "a stale diff tag is not posted: {text}"
+    );
     // The review it belongs to is r1's, posted first.
     assert!(matches!(&out.requests[0], Request::Review { id: Some(id), .. } if id == "r1"));
 }
@@ -272,6 +277,42 @@ fn without_such_threads_and_diff_tags_there_is_no_review_of_the_tools_own() {
     let out = export(&tagged, &diff());
     let own = own_review(&out).expect("the diff's tags alone make one");
     assert!(body(own).contains("<sub>risk 0.2</sub>"));
+    let mut stale = v.clone();
+    stale["tags"] = json!([{ "id": "risk", "by": "risk@1", "value": 0.2, "head": "h1" }]);
+    assert!(
+        own_review(&export(&stale, &diff())).is_none(),
+        "stale diff tags make none"
+    );
+}
+
+#[test]
+fn current_annotations_alone_make_the_tools_review_and_stale_ones_do_not() {
+    let note = |head: &str| {
+        comment(
+            "a1",
+            None,
+            json!({ "body": "", "tags": [{ "id": "untested", "by": "coder@1", "head": head }] }),
+        )
+    };
+    let v = view(json!([review("r1", "h2", "APPROVE")]), json!([note("h2")]));
+    let out = export(&v, &diff());
+    let own = own_review(&out).expect("a current annotation makes one");
+    assert!(inline(own, "a1").is_none());
+    let text = body(own);
+    assert!(
+        text.contains("- the whole change: <sub>untested</sub>"),
+        "{text}"
+    );
+    let stale = view(json!([review("r1", "h2", "APPROVE")]), json!([note("h1")]));
+    assert!(own_review(&export(&stale, &diff())).is_none());
+}
+
+#[test]
+fn a_labelled_worktree_head_has_no_commit_id() {
+    let mut v = view(json!([review("r1", "WORKTREE:wip", "COMMENT")]), json!([]));
+    v["diff"]["head"] = json!("WORKTREE:wip");
+    let out = export(&v, &diff());
+    assert!(the_review(&out, "r1").get("commit_id").is_none());
 }
 
 #[test]

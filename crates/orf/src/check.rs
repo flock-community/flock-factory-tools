@@ -5,6 +5,8 @@ use std::fmt;
 
 use serde_json::Value;
 
+use crate::reading::{is_annotation, is_open, is_stale};
+
 /// Why a [`tag_below`] check failed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
@@ -31,13 +33,17 @@ impl fmt::Display for Failure {
         match self {
             Self::NotBelow { on, id, by, value } => write!(f, "{id} by {by} on {on} is {value}"),
             Self::NoValue { id } => {
-                write!(f, "{id} has no value on the diff or on an open thread")
+                write!(
+                    f,
+                    "{id} has no value of this head on the diff or an annotation, nor on an open thread"
+                )
             }
         }
     }
 }
 
-/// Ids of thread roots with `blocking: true` whose status is open (absent counts as open).
+/// Ids of open thread roots with `blocking: true`. An `orphaned` thread is open: a finding that
+/// lost its place has not been dealt with.
 pub fn no_open_blocking(view: &Value) -> Vec<String> {
     open_roots(view)
         .filter(|root| root["blocking"] == true)
@@ -46,14 +52,25 @@ pub fn no_open_blocking(view: &Value) -> Vec<String> {
 }
 
 /// Empty when the tag with exactly this `id` has at least one value and every value is strictly
-/// below `value`, on the diff and on open thread roots, from every `by`. Tags on replies, reviews
-/// and closed roots don't count, and neither does a tag without a value.
+/// below `value`, from every `by`: on the diff and on annotations, the tags of the diff's head
+/// (a stale grade is no grade); on open thread roots, every tag. Tags on replies, reviews and
+/// closed threads don't count, and neither does a tag without a value.
 pub fn tag_below(view: &Value, id: &str, value: f64) -> Vec<Failure> {
-    let diff = tags(view).map(|tag| ("diff".to_string(), tag));
-    let roots = open_roots(view).flat_map(|root| {
-        let on = format!("comment:{}", root["id"].as_str().unwrap_or_default());
-        tags(root).map(move |tag| (on.clone(), tag))
-    });
+    let head = view["diff"]["head"].as_str().unwrap_or_default();
+    let current = move |tag: &&Value| !is_stale(tag, head);
+    let diff = tags(view)
+        .filter(current)
+        .map(|tag| ("diff".to_string(), tag));
+    let roots = items(&view["comments"])
+        .filter(|c| c["reply_to"].is_null())
+        .flat_map(move |root| {
+            let on = format!("comment:{}", root["id"].as_str().unwrap_or_default());
+            let annotation = is_annotation(root);
+            let counted = annotation || is_open(root);
+            tags(root)
+                .filter(move |tag| counted && (!annotation || current(tag)))
+                .map(move |tag| (on.clone(), tag))
+        });
     let values: Vec<_> = diff
         .chain(roots)
         .filter(|(_, tag)| tag["id"] == id)
@@ -74,8 +91,8 @@ pub fn tag_below(view: &Value, id: &str, value: f64) -> Vec<Failure> {
         .collect()
 }
 
-/// Whether the tag with exactly this `id` has at least one value, on the diff or on an open
-/// thread root: the same values [`tag_below`] reads.
+/// Whether the tag with exactly this `id` has at least one value where [`tag_below`] reads
+/// values.
 pub fn has_tag(view: &Value, id: &str) -> bool {
     !matches!(
         tag_below(view, id, f64::INFINITY).as_slice(),
@@ -83,9 +100,10 @@ pub fn has_tag(view: &Value, id: &str) -> bool {
     )
 }
 
+/// Open thread roots; annotations are not threads.
 fn open_roots(view: &Value) -> impl Iterator<Item = &Value> {
     items(&view["comments"]).filter(|comment| {
-        comment["reply_to"].is_null() && matches!(comment["status"].as_str(), None | Some("open"))
+        comment["reply_to"].is_null() && !is_annotation(comment) && is_open(comment)
     })
 }
 

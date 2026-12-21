@@ -6,5 +6,6 @@
       "code": "event-schema",
       "severity": "error"
     }
-  ]
+  ],
+  "view": true
 }

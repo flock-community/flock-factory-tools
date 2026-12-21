@@ -1,0 +1,58 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "h2"
+  },
+  "reviews": [
+    {
+      "id": "r1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "head": "h1",
+      "verdict": "REJECT"
+    },
+    {
+      "id": "r2",
+      "author": {
+        "name": "security-review",
+        "type": "agent",
+        "version": "1.2"
+      },
+      "head": "h2",
+      "verdict": "REJECT"
+    },
+    {
+      "id": "r3",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "head": "h2",
+      "verdict": "APPROVE"
+    },
+    {
+      "id": "r4",
+      "author": {
+        "name": "security-review",
+        "type": "agent",
+        "version": "1.3"
+      },
+      "head": "h1",
+      "verdict": "APPROVE"
+    },
+    {
+      "id": "r5",
+      "author": {
+        "name": "anna",
+        "type": "human"
+      },
+      "head": "h2",
+      "verdict": "COMMENT"
+    }
+  ],
+  "comments": []
+}

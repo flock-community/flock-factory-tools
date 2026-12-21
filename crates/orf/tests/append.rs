@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use orf::{
-    AppendError, Appended, Diagnostic, FoldOptions, Rule, Severity, append, check_append, fold,
-    parse_log, to_pretty,
+    AppendError, Appended, Diagnostic, Rule, Severity, append, check_append, fold, parse_log,
+    to_pretty,
 };
 use serde_json::{Value, json};
 
@@ -94,14 +94,19 @@ fn accepted(existing: &[Value], event: &Value) -> Appended {
 // --- check_append: refusals and their positive counterparts ---
 
 #[test]
-fn existing_log_with_errors_refuses_every_append() {
+fn a_log_with_errors_still_takes_appends_that_add_none() {
+    // e2 is never applied; it stands in nobody's way.
     let broken = [
         diff_event(),
         root("e1", "c1", human("sjors"), None),
         root("e2", "c1", human("sjors"), None),
     ];
     assert_eq!(
-        refused(&broken, &root("e3", "c3", human("sjors"), None)),
+        accepted(&broken, &root("e3", "c3", human("sjors"), None)),
+        Appended::Written
+    );
+    assert_eq!(
+        refused(&broken, &root("e3", "c1", human("sjors"), None)),
         [Rule::DuplicateCommentId]
     );
 }
@@ -173,43 +178,6 @@ fn duplicate_comment_and_review_ids_are_refused() {
 }
 
 #[test]
-fn duplicate_ids_are_refused_before_the_log_has_a_diff() {
-    // Otherwise the log would accept them now and refuse its first `diff` forever after.
-    let existing = [root("e1", "c1", human("sjors"), None)];
-    assert_eq!(
-        refused(&existing, &root("e2", "c1", human("sjors"), None)),
-        [Rule::DuplicateCommentId]
-    );
-}
-
-#[test]
-fn the_stand_in_diff_never_shows() {
-    let log = scratch("stand-in").join("r.review.jsonl");
-    let first = root("e1", "c1", human("sjors"), None);
-    append_ok(&log, &first);
-    assert_eq!(
-        fs::read_to_string(&log).unwrap(),
-        format!("{}\n", serde_json::to_string(&first).unwrap()),
-        "only the event is written"
-    );
-    let refusal = match append(&log, &root("e2", "c1", human("sjors"), None)) {
-        Err(AppendError::Refused(diagnostics)) => diagnostics,
-        other => panic!("expected a refusal, got {other:?}"),
-    };
-    for diagnostic in &refusal {
-        let text = diagnostic.to_string();
-        assert!(
-            !text.contains("placeholder") && !text.contains("stand-in"),
-            "{text}"
-        );
-        assert!(!text.contains("/diff"), "{text}");
-    }
-    let (events, _) = parse_log(&fs::read_to_string(&log).unwrap());
-    assert_eq!(events, [first]);
-    assert!(fold(&events, FoldOptions::default()).view.is_none());
-}
-
-#[test]
 fn tag_redefinition_is_refused_and_a_reuse_accepted() {
     let define = |eid: &str, actor: Value, tag: Value| json!({ "eid": eid, "type": "define_tag", "at": at(1), "actor": actor, "tag": tag });
     let existing = [
@@ -225,16 +193,6 @@ fn tag_redefinition_is_refused_and_a_reuse_accepted() {
             "other description",
             human("sjors"),
             json!({ "id": "risk", "description": "Other" }),
-        ),
-        (
-            "stated other definer",
-            human("anna"),
-            json!({ "id": "risk", "description": "How risky", "defined_by": "anna" }),
-        ),
-        (
-            "extra x_ field",
-            human("sjors"),
-            json!({ "id": "risk", "description": "How risky", "x_note": "n" }),
         ),
         (
             "bands added",
@@ -255,7 +213,7 @@ fn tag_redefinition_is_refused_and_a_reuse_accepted() {
             human("sjors"),
             json!({ "id": "risk", "description": "How risky" }),
         ),
-        // `defined_by` only counts when the event states it.
+        // The meaning is the description and the bands: who repeats it does not count.
         (
             "reuse by someone else",
             human("anna"),
@@ -267,6 +225,16 @@ fn tag_redefinition_is_refused_and_a_reuse_accepted() {
             json!({ "id": "risk", "description": "How risky", "defined_by": "sjors" }),
         ),
         (
+            "stated other definer",
+            human("anna"),
+            json!({ "id": "risk", "description": "How risky", "defined_by": "anna" }),
+        ),
+        (
+            "extra x_ field",
+            human("sjors"),
+            json!({ "id": "risk", "description": "How risky", "x_note": "n" }),
+        ),
+        (
             "new id",
             human("anna"),
             json!({ "id": "noise", "description": "New" }),
@@ -276,7 +244,7 @@ fn tag_redefinition_is_refused_and_a_reuse_accepted() {
         assert_eq!(accepted(&existing, &event), Appended::Written, "{why}");
         let mut events = existing.to_vec();
         events.push(event);
-        let view = fold(&events, FoldOptions::default()).view.unwrap();
+        let view = fold(&events).view.unwrap();
         assert_eq!(
             view["definitions"]["tags"][0],
             json!({ "id": "risk", "description": "How risky", "defined_by": "sjors" }),
@@ -372,7 +340,7 @@ fn a_candidate_with_an_earlier_at_than_its_target_is_accepted() {
     events.push(early_reply);
     assert_eq!(accepted(&events, &early_status), Appended::Written);
     events.push(early_status);
-    let folded = fold(&events, FoldOptions::default());
+    let folded = fold(&events);
     assert!(folded.diagnostics.is_empty(), "{:?}", folded.diagnostics);
     let view = folded.view.unwrap();
     assert_eq!(view["comments"][1]["id"], "c2");
@@ -492,15 +460,17 @@ fn warnings_never_block() {
 }
 
 #[test]
-fn a_log_without_diff_accepts_appends_including_a_first_non_diff_event() {
+fn a_log_without_diff_takes_only_a_diff() {
     assert_eq!(
-        accepted(&[], &root("e1", "c1", human("sjors"), None)),
-        Appended::Written
+        refused(&[], &root("e1", "c1", human("sjors"), None)),
+        [Rule::TargetMissing]
     );
+    assert_eq!(accepted(&[], &diff_event()), Appended::Written);
+    // A log written before this rule may hold events ahead of its diff; it still takes one.
     let existing = [root("e1", "c1", human("sjors"), None)];
     assert_eq!(
-        accepted(&existing, &status("e2", human("sjors"), "c1", "resolved")),
-        Appended::Written
+        refused(&existing, &status("e2", human("sjors"), "c1", "resolved")),
+        [Rule::TargetMissing]
     );
     assert_eq!(accepted(&existing, &diff_event()), Appended::Written);
 }
@@ -663,18 +633,19 @@ fn a_refused_append_leaves_the_file_byte_identical() {
 }
 
 #[test]
-fn an_unparsable_existing_log_is_refused() {
+fn a_log_with_an_unreadable_line_still_takes_appends() {
     let log = scratch("garbage").join("r.review.jsonl");
     let existing = format!(
         "{}\nnot json\n",
         serde_json::to_string(&diff_event()).unwrap()
     );
     fs::write(&log, &existing).unwrap();
+    let event = root("e1", "c1", human("sjors"), None);
+    assert_eq!(append_ok(&log, &event), Appended::Written);
     assert_eq!(
-        append_refused(&log, &root("e1", "c1", human("sjors"), None)),
-        [Rule::InvalidJson]
+        fs::read_to_string(&log).unwrap(),
+        format!("{existing}{}\n", serde_json::to_string(&event).unwrap())
     );
-    assert_eq!(fs::read_to_string(&log).unwrap(), existing);
 }
 
 #[test]
@@ -691,7 +662,7 @@ fn replaying_each_example_in_file_order_reproduces_its_view() {
         }
         let (events, diagnostics) = parse_log(&fs::read_to_string(&log).unwrap());
         assert!(diagnostics.is_empty(), "{name}");
-        let folded = fold(&events, FoldOptions::default());
+        let folded = fold(&events);
         let errors: Vec<&Diagnostic> = folded
             .diagnostics
             .iter()
@@ -721,7 +692,7 @@ fn the_rework_log_as_it_stands_takes_a_further_append() {
         format!("{original}{}\n", serde_json::to_string(&reply).unwrap())
     );
     let (events, _) = parse_log(&text);
-    let folded = fold(&events, FoldOptions::default());
+    let folded = fold(&events);
     assert!(
         folded
             .diagnostics
@@ -769,7 +740,7 @@ fn concurrent_appends_from_threads_never_interleave() {
     assert_eq!(eids, expected);
     let (events, diagnostics) = parse_log(&text);
     assert!(diagnostics.is_empty());
-    let errors: Vec<Diagnostic> = fold(&events, FoldOptions::default())
+    let errors: Vec<Diagnostic> = fold(&events)
         .diagnostics
         .into_iter()
         .filter(|d| d.severity() == Severity::Error)

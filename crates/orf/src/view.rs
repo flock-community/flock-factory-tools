@@ -4,16 +4,18 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
+use crate::event::whole_number;
 use crate::rule::{Diagnostic, Rule};
 
 /// Tags that need no namespace.
-const CORE_TAGS: [&str; 6] = [
+const CORE_TAGS: [&str; 7] = [
     "assumption",
     "untested",
     "attention",
     "risk",
     "confidence",
     "noise",
+    "unexamined",
 ];
 
 // The ✓ rows of the spec's Comments table.
@@ -30,11 +32,26 @@ const ROOT_ONLY: [&str; 10] = [
     "status_reason",
 ];
 
-/// Validate a view; stops after the schema when the schema fails.
+// What an annotation may not carry: the fields that only make sense on a thread.
+const THREAD_ONLY: [&str; 7] = [
+    "review_id",
+    "blocking",
+    "to",
+    "status",
+    "status_reason",
+    "suggestion",
+    "applied_in",
+];
+
+/// Validate a view; a view that fails the schema is reported once and not checked further.
 pub fn validate_view(view: &Value) -> Vec<Diagnostic> {
     let schema = crate::schema::validate_view_schema(view);
     if !schema.is_empty() {
-        return schema;
+        let each: Vec<String> = schema
+            .iter()
+            .map(|d| format!("at {}: {}", d.at, d.message))
+            .collect();
+        return vec![diagnostic(Rule::ViewSchema, "/".into(), each.join("; "))];
     }
     let mut out = Vec::new();
     let reviews = objects(view.get("reviews"));
@@ -57,7 +74,7 @@ pub fn validate_view(view: &Value) -> Vec<Diagnostic> {
     );
     check_references(&comments, &review_ids, &comment_index, &mut out);
     let roots = thread_roots(&comments, &comment_index, &mut out);
-    check_replies(&comments, &roots, &mut out);
+    check_replies(&comments, &comment_index, &roots, &mut out);
     check_definitions(&definitions, &mut out);
     let defined: HashSet<&str> = definitions.iter().filter_map(|d| str_of(d, "id")).collect();
     check_tags(view, &reviews, &comments, &defined, &mut out);
@@ -76,9 +93,39 @@ fn str_of<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     object.get(key).and_then(Value::as_str)
 }
 
-/// A field set to `null` is treated as absent, as the spec does for `reply_to`.
-fn present(object: &Map<String, Value>, key: &str) -> bool {
+/// A field set to `null` is treated as absent, as the spec does for the fields that allow it.
+pub(crate) fn present(object: &Map<String, Value>, key: &str) -> bool {
     object.get(key).is_some_and(|v| !v.is_null())
+}
+
+/// A root comment with an empty `body` and no `kind`: it holds tags, it is not a thread.
+pub(crate) fn is_annotation(comment: &Map<String, Value>) -> bool {
+    !present(comment, "reply_to")
+        && comment.get("body").and_then(Value::as_str) == Some("")
+        && !comment.contains_key("kind")
+}
+
+/// The "root only" fields a reply carries.
+pub(crate) fn root_only_fields(reply: &Map<String, Value>) -> Vec<&'static str> {
+    ROOT_ONLY
+        .into_iter()
+        .filter(|field| present(reply, field))
+        .collect()
+}
+
+/// The thread fields an annotation carries.
+pub(crate) fn thread_fields(annotation: &Map<String, Value>) -> Vec<&'static str> {
+    THREAD_ONLY
+        .into_iter()
+        .filter(|field| present(annotation, field))
+        .collect()
+}
+
+/// `start_line` and `line` on one side, the start after the end.
+pub(crate) fn starts_after_line(comment: &Map<String, Value>) -> Option<(u64, u64)> {
+    let start = comment.get("start_line").and_then(whole_number)?;
+    let line = comment.get("line").and_then(whole_number)?;
+    (start > line && comment.get("start_side") == comment.get("side")).then_some((start, line))
 }
 
 fn diagnostic(rule: Rule, at: String, message: String) -> Diagnostic {
@@ -211,26 +258,40 @@ fn report_cycle(comments: &[&Map<String, Value>], cycle: &[usize], out: &mut Vec
 
 fn check_replies(
     comments: &[&Map<String, Value>],
+    index: &HashMap<&str, usize>,
     roots: &[Option<usize>],
     out: &mut Vec<Diagnostic>,
 ) {
     for (i, c) in comments.iter().enumerate() {
         let id = str_of(c, "id").unwrap_or("?");
         if present(c, "reply_to") {
-            for field in ROOT_ONLY.iter().filter(|f| present(c, f)) {
+            for field in root_only_fields(c) {
                 out.push(diagnostic(
                     Rule::RootOnlyFieldOnReply,
                     format!("/comments/{i}/{field}"),
                     format!("reply `{id}` carries `{field}`, which only a thread root may."),
                 ));
             }
+            if let Some(parent) = str_of(c, "reply_to")
+                && let Some(&p) = index.get(parent)
+                && is_annotation(comments[p])
+            {
+                out.push(diagnostic(
+                    Rule::ReplyToAnnotation,
+                    format!("/comments/{i}/reply_to"),
+                    format!("comment `{id}` replies to `{parent}`, an annotation, which cannot be replied to."),
+                ));
+            }
+        } else if is_annotation(c) {
+            for field in thread_fields(c) {
+                out.push(diagnostic(
+                    Rule::ThreadFieldOnAnnotation,
+                    format!("/comments/{i}/{field}"),
+                    format!("annotation `{id}` carries `{field}`, which only a thread may."),
+                ));
+            }
         }
-        if let (Some(start), Some(line)) = (
-            c.get("start_line").and_then(Value::as_u64),
-            c.get("line").and_then(Value::as_u64),
-        ) && start > line
-            && c.get("start_side").or(c.get("side")) == c.get("side")
-        {
+        if let Some((start, line)) = starts_after_line(c) {
             out.push(diagnostic(
                 Rule::StartLineAfterLine,
                 format!("/comments/{i}/start_line"),
@@ -267,57 +328,64 @@ fn check_definitions(definitions: &[&Map<String, Value>], out: &mut Vec<Diagnost
         out,
     );
     for (j, definition) in definitions.iter().enumerate() {
-        let id = str_of(definition, "id").unwrap_or("?");
-        let bands: Vec<(f64, f64)> = objects(definition.get("bands"))
-            .iter()
-            .map(|b| {
-                let num = |k: &str| b.get(k).and_then(Value::as_f64).unwrap_or(f64::NAN);
-                (num("min"), num("max"))
-            })
-            .collect();
-        let band = |k: usize| format!("/definitions/tags/{j}/bands/{k}");
-        for (k, &(min, max)) in bands.iter().enumerate() {
-            if min >= max {
-                out.push(diagnostic(
-                    Rule::BandMinNotBelowMax,
-                    band(k),
-                    format!("band {k} of tag `{id}` has min {min} not below max {max}."),
-                ));
-            }
-            if k > 0 && min < bands[k - 1].0 {
-                out.push(diagnostic(
-                    Rule::BandsUnsorted,
-                    band(k),
-                    format!(
-                        "band {k} of tag `{id}` starts at {min}, before band {} at {}.",
-                        k - 1,
-                        bands[k - 1].0
-                    ),
-                ));
-            }
+        out.extend(check_bands(definition, &format!("/definitions/tags/{j}")));
+    }
+}
+
+/// The band rules of one definition, errors and warnings, with pointers under `base`.
+pub(crate) fn check_bands(definition: &Map<String, Value>, base: &str) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    let id = str_of(definition, "id").unwrap_or("?");
+    let bands: Vec<(f64, f64)> = objects(definition.get("bands"))
+        .iter()
+        .map(|b| {
+            let num = |k: &str| b.get(k).and_then(Value::as_f64).unwrap_or(f64::NAN);
+            (num("min"), num("max"))
+        })
+        .collect();
+    let band = |k: usize| format!("{base}/bands/{k}");
+    for (k, &(min, max)) in bands.iter().enumerate() {
+        if min >= max {
+            out.push(diagnostic(
+                Rule::BandMinNotBelowMax,
+                band(k),
+                format!("band {k} of tag `{id}` has min {min} not below max {max}."),
+            ));
         }
-        // Overlap and gap are judged in `min` order, so an unsorted list is not also reported
-        // for gaps that sorting would close.
-        let mut order: Vec<usize> = (0..bands.len()).collect();
-        order.sort_by(|&a, &b| bands[a].0.total_cmp(&bands[b].0));
-        for pair in order.windows(2) {
-            let (previous, k) = (pair[0], pair[1]);
-            let (min, prev_max) = (bands[k].0, bands[previous].1);
-            if min < prev_max {
-                out.push(diagnostic(
-                    Rule::BandsOverlap,
-                    band(k),
-                    format!("band {k} of tag `{id}` starts at {min}, inside band {previous} which ends at {prev_max}."),
-                ));
-            } else if min > prev_max {
-                out.push(diagnostic(
-                    Rule::BandGap,
-                    band(k),
-                    format!("tag `{id}` has no band from {prev_max} to {min}, between bands {previous} and {k}."),
-                ));
-            }
+        if k > 0 && min < bands[k - 1].0 {
+            out.push(diagnostic(
+                Rule::BandsUnsorted,
+                band(k),
+                format!(
+                    "band {k} of tag `{id}` starts at {min}, before band {} at {}.",
+                    k - 1,
+                    bands[k - 1].0
+                ),
+            ));
         }
     }
+    // Overlap and gap are judged in `min` order, so an unsorted list is not also reported
+    // for gaps that sorting would close.
+    let mut order: Vec<usize> = (0..bands.len()).collect();
+    order.sort_by(|&a, &b| bands[a].0.total_cmp(&bands[b].0));
+    for pair in order.windows(2) {
+        let (previous, k) = (pair[0], pair[1]);
+        let (min, prev_max) = (bands[k].0, bands[previous].1);
+        if min < prev_max {
+            out.push(diagnostic(
+                Rule::BandsOverlap,
+                band(k),
+                format!("band {k} of tag `{id}` starts at {min}, inside band {previous} which ends at {prev_max}."),
+            ));
+        } else if min > prev_max {
+            out.push(diagnostic(
+                Rule::BandGap,
+                band(k),
+                format!("tag `{id}` has no band from {prev_max} to {min}, between bands {previous} and {k}."),
+            ));
+        }
+    }
+    out
 }
 
 /// Pointer to a tag list, a name for the item it is on, and its tags.
@@ -419,7 +487,8 @@ fn check_reviews(view: &Value, reviews: &[&Map<String, Value>], out: &mut Vec<Di
 fn check_wontfix(comments: &[&Map<String, Value>], out: &mut Vec<Diagnostic>) {
     for (i, c) in comments.iter().enumerate() {
         // A blank reason says nothing, so it counts as no reason.
-        let has_reason = str_of(c, "status_reason").is_some_and(|r| !r.trim().is_empty());
+        let has_reason = str_of(c, "status_reason")
+            .is_some_and(|r| !r.trim_matches([' ', '\t', '\n', '\r']).is_empty());
         if str_of(c, "status") == Some("wontfix") && !has_reason {
             let id = str_of(c, "id").unwrap_or("?");
             out.push(diagnostic(

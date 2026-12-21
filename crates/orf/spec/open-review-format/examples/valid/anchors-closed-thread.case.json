@@ -1,0 +1,5 @@
+{
+  "case": "anchors",
+  "about": "A `resolved` and a `wontfix` thread are not checked: a closed thread keeps the place it had when it was closed.",
+  "expect": []
+}

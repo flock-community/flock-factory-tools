@@ -1,21 +1,21 @@
 //! The spec's shared cases (`examples/invalid`, `examples/valid`), every one, against this crate.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use orf::{
-    Diagnostic, FoldOptions, Rule, Severity, check_anchors, check_append, fold, parse_log,
-    parse_unified_diff, to_pretty, validate_event_schema, validate_view, validate_view_schema,
+    Appended, Diagnostic, Rule, Severity, check_anchors, check_append, derive, fold_sources,
+    parse_json, parse_log, parse_unified_diff, to_pretty, validate_event_schema, validate_view,
+    validate_view_schema,
 };
 use serde::Deserialize;
 use serde_json::Value;
 
 const FOLDERS: [&str; 2] = ["invalid", "valid"];
 
-// The spec leaves closing a thread to the consumer (its OPEN-POINTS.md), so the shared set has
-// no case for the one rule this crate adds; `tests/rules` and `tests/append.rs` cover it.
-const NOT_IN_THE_SPEC: [Rule; 1] = [Rule::CloseNotAllowed];
+/// The number of cases at the vendored commit, so a case that fails to load cannot go unnoticed.
+const CASES: usize = 150;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -24,6 +24,7 @@ enum Kind {
     Append,
     View,
     Anchors,
+    Read,
 }
 
 #[derive(Deserialize)]
@@ -40,6 +41,7 @@ struct Manifest {
     about: String,
     expect: Vec<Expected>,
     refused: Option<bool>,
+    written: Option<bool>,
     view: Option<bool>,
 }
 
@@ -57,6 +59,15 @@ fn rule(code: &str) -> Option<Rule> {
     Rule::ALL.iter().copied().find(|rule| rule.code() == code)
 }
 
+/// Codes as a multiset: a code listed twice must be reported twice.
+fn count<'a>(codes: impl IntoIterator<Item = &'a str>) -> BTreeMap<&'a str, usize> {
+    let mut counted = BTreeMap::new();
+    for code in codes {
+        *counted.entry(code).or_insert(0) += 1;
+    }
+    counted
+}
+
 impl Case {
     fn label(&self) -> String {
         format!("{}/{}", self.folder, self.name)
@@ -66,13 +77,17 @@ impl Case {
         format!("{}.{extension}", self.name)
     }
 
+    fn path(&self, extension: &str) -> PathBuf {
+        examples().join(self.folder).join(self.file(extension))
+    }
+
     fn text(&self, extension: &str) -> String {
-        let path = examples().join(self.folder).join(self.file(extension));
+        let path = self.path(extension);
         fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
 
     fn json(&self, extension: &str) -> Value {
-        serde_json::from_str(&self.text(extension))
+        parse_json(&self.text(extension))
             .unwrap_or_else(|e| panic!("{} .{extension}: {e}", self.label()))
     }
 
@@ -80,16 +95,34 @@ impl Case {
         self.manifest.case
     }
 
-    fn expected(&self) -> BTreeSet<&str> {
-        self.manifest
-            .expect
-            .iter()
-            .map(|e| e.code.as_str())
-            .collect()
+    fn is(&self, names: &[&str]) -> bool {
+        names.iter().any(|name| match name.strip_suffix('*') {
+            Some(prefix) => self.name.starts_with(prefix),
+            None => self.name == *name,
+        })
+    }
+
+    /// `review.jsonl`, then `2.review.jsonl`, `3.review.jsonl`, … as long as they exist.
+    fn sources(&self) -> Vec<String> {
+        let mut sources = vec!["review.jsonl".to_string()];
+        if self.kind() == Kind::Fold {
+            for n in 2.. {
+                let extension = format!("{n}.review.jsonl");
+                if !self.path(&extension).exists() {
+                    break;
+                }
+                sources.push(extension);
+            }
+        }
+        sources
+    }
+
+    fn expected(&self) -> BTreeMap<&str, usize> {
+        count(self.manifest.expect.iter().map(|e| e.code.as_str()))
     }
 
     fn expects(&self, rule: Rule) -> bool {
-        self.expected().contains(rule.code())
+        self.expected().contains_key(rule.code())
     }
 
     fn expects_an_error(&self) -> bool {
@@ -97,16 +130,21 @@ impl Case {
     }
 
     fn files(&self) -> Vec<String> {
-        let inputs: &[&str] = match self.kind() {
-            Kind::Fold if self.manifest.view == Some(true) => &["review.jsonl", "review.json"],
-            Kind::Fold => &["review.jsonl"],
-            Kind::Append => &["review.jsonl", "event.json"],
-            Kind::View => &["review.json"],
-            Kind::Anchors => &["review.json", "diff"],
+        let inputs: Vec<String> = match self.kind() {
+            Kind::Fold if self.manifest.view == Some(true) => {
+                let mut inputs = self.sources();
+                inputs.push("review.json".into());
+                inputs
+            }
+            Kind::Fold => self.sources(),
+            Kind::Append => vec!["review.jsonl".into(), "event.json".into()],
+            Kind::View => vec!["review.json".into()],
+            Kind::Anchors => vec!["review.json".into(), "diff".into()],
+            Kind::Read => vec!["review.json".into(), "read.json".into()],
         };
-        std::iter::once(&"case.json")
+        std::iter::once("case.json".to_string())
             .chain(inputs)
-            .map(|extension| self.file(extension))
+            .map(|extension| self.file(&extension))
             .collect()
     }
 }
@@ -138,7 +176,7 @@ fn cases() -> Vec<Case> {
             });
         }
     }
-    assert!(!cases.is_empty(), "no cases under {}", examples().display());
+    assert_eq!(cases.len(), CASES, "cases under {}", examples().display());
     cases
 }
 
@@ -146,55 +184,96 @@ fn cases() -> Vec<Case> {
 struct Outcome {
     diagnostics: Vec<Diagnostic>,
     refused: Option<bool>,
+    written: Option<bool>,
     /// For a fold: the view as `orf view` would print it, or `None` without a `diff` event.
     view: Option<Option<String>>,
+    /// For a read: what the reader derives.
+    read: Option<Value>,
 }
 
-fn run(case: &Case) -> Outcome {
+impl Outcome {
+    fn of(diagnostics: Vec<Diagnostic>) -> Self {
+        Outcome {
+            diagnostics,
+            refused: None,
+            written: None,
+            view: None,
+            read: None,
+        }
+    }
+}
+
+/// Read every source, then fold them in the order given.
+fn fold_texts(texts: &[String]) -> (Vec<Diagnostic>, Option<String>) {
+    let mut diagnostics = Vec::new();
+    let mut sources = Vec::new();
+    for text in texts {
+        let (events, found) = parse_log(text);
+        diagnostics.extend(found);
+        sources.push(events);
+    }
+    let folded = fold_sources(&sources);
+    diagnostics.extend(folded.diagnostics);
+    (diagnostics, folded.view.as_ref().map(to_pretty))
+}
+
+/// The fold of the sources in the given order and in reverse; the spec makes both the same.
+fn run_fold(case: &Case) -> (Outcome, Outcome) {
+    let mut texts: Vec<String> = case.sources().iter().map(|s| case.text(s)).collect();
+    let (diagnostics, view) = fold_texts(&texts);
+    let forward = Outcome {
+        view: Some(view),
+        ..Outcome::of(diagnostics)
+    };
+    texts.reverse();
+    let (diagnostics, view) = fold_texts(&texts);
+    let reversed = Outcome {
+        view: Some(view),
+        ..Outcome::of(diagnostics)
+    };
+    (forward, reversed)
+}
+
+fn run(case: &Case) -> Vec<Outcome> {
     match case.kind() {
         Kind::Fold => {
-            let (events, mut diagnostics) = parse_log(&case.text("review.jsonl"));
-            let folded = fold(&events, FoldOptions::default());
-            diagnostics.extend(folded.diagnostics);
-            Outcome {
-                diagnostics,
-                refused: None,
-                view: Some(folded.view.as_ref().map(to_pretty)),
-            }
+            let (forward, reversed) = run_fold(case);
+            vec![forward, reversed]
         }
         Kind::Append => {
-            let (existing, unreadable) = parse_log(&case.text("review.jsonl"));
-            assert!(unreadable.is_empty(), "{}: {unreadable:?}", case.label());
-            let (diagnostics, refused) = match check_append(&existing, &case.json("event.json")) {
-                Ok(_) => (Vec::new(), false),
-                Err(diagnostics) => (diagnostics, true),
-            };
-            Outcome {
-                diagnostics,
+            // A log may hold events no fold applies; the writer works on those it can read.
+            let (existing, _) = parse_log(&case.text("review.jsonl"));
+            let (diagnostics, refused, written) =
+                match check_append(&existing, &case.json("event.json")) {
+                    Ok(Appended::Written) => (Vec::new(), false, None),
+                    Ok(Appended::AlreadyPresent) => (Vec::new(), false, Some(false)),
+                    Err(diagnostics) => (diagnostics, true, None),
+                };
+            vec![Outcome {
                 refused: Some(refused),
-                view: None,
-            }
+                written,
+                ..Outcome::of(diagnostics)
+            }]
         }
-        Kind::View => Outcome {
-            diagnostics: validate_view(&case.json("review.json")),
-            refused: None,
-            view: None,
-        },
+        Kind::View => vec![Outcome::of(validate_view(&case.json("review.json")))],
         Kind::Anchors => {
             let diff = parse_unified_diff(&case.text("diff"))
                 .unwrap_or_else(|e| panic!("{}: {e}", case.label()));
-            Outcome {
-                diagnostics: check_anchors(&case.json("review.json"), &diff),
-                refused: None,
-                view: None,
-            }
+            vec![Outcome::of(check_anchors(&case.json("review.json"), &diff))]
+        }
+        Kind::Read => {
+            let read = serde_json::to_value(derive(&case.json("review.json"))).unwrap();
+            vec![Outcome {
+                read: Some(read),
+                ..Outcome::of(Vec::new())
+            }]
         }
     }
 }
 
 fn failures(case: &Case, outcome: &Outcome) -> Vec<String> {
     let mut failures = Vec::new();
-    let reported: BTreeSet<&str> = outcome.diagnostics.iter().map(|d| d.rule.code()).collect();
+    let reported = count(outcome.diagnostics.iter().map(|d| d.rule.code()));
     if reported != case.expected() {
         failures.push(format!(
             "expected the codes {:?}, got {:?}",
@@ -212,6 +291,12 @@ fn failures(case: &Case, outcome: &Outcome) -> Vec<String> {
             case.manifest.refused, outcome.refused
         ));
     }
+    if outcome.written != case.manifest.written {
+        failures.push(format!(
+            "expected written {:?}, got {:?}",
+            case.manifest.written, outcome.written
+        ));
+    }
     match (case.manifest.view, &outcome.view) {
         (Some(true), Some(view)) => {
             let expected = case.text("review.json");
@@ -227,21 +312,41 @@ fn failures(case: &Case, outcome: &Outcome) -> Vec<String> {
         }
         _ => {}
     }
+    if let Some(read) = &outcome.read {
+        let expected = case.json("read.json");
+        if *read != expected {
+            failures.push(format!(
+                "the reader derives\n{}\nnot\n{}",
+                to_pretty(read),
+                to_pretty(&expected)
+            ));
+        }
+    }
     failures
 }
 
 #[test]
 fn every_case_gives_what_it_expects() {
     let mut failed = Vec::new();
+    let mut ran = BTreeMap::new();
     for case in cases() {
-        for failure in failures(&case, &run(&case)) {
-            failed.push(format!(
-                "{} ({}): {failure}",
-                case.label(),
-                case.manifest.about
-            ));
+        *ran.entry(format!("{:?}", case.kind())).or_insert(0) += 1;
+        for (pass, outcome) in run(&case).iter().enumerate() {
+            for failure in failures(&case, outcome) {
+                let order = if pass == 0 { "" } else { ", sources reversed" };
+                failed.push(format!(
+                    "{}{order} ({}): {failure}",
+                    case.label(),
+                    case.manifest.about
+                ));
+            }
         }
     }
+    println!(
+        "ran {} cases: {ran:?}",
+        ran.values().copied().sum::<usize>()
+    );
+    assert_eq!(ran.len(), 5, "every kind of case ran: {ran:?}");
     assert!(failed.is_empty(), "\n{}", failed.join("\n\n"));
 }
 
@@ -249,12 +354,12 @@ fn every_case_gives_what_it_expects() {
 fn every_file_in_the_set_belongs_to_a_case() {
     let cases = cases();
     for folder in FOLDERS {
-        let expected: BTreeSet<String> = cases
+        let expected: std::collections::BTreeSet<String> = cases
             .iter()
             .filter(|case| case.folder == folder)
             .flat_map(Case::files)
             .collect();
-        let found: BTreeSet<String> = file_names(folder).into_iter().collect();
+        let found: std::collections::BTreeSet<String> = file_names(folder).into_iter().collect();
         let missing: Vec<&String> = expected.difference(&found).collect();
         let stray: Vec<&String> = found.difference(&expected).collect();
         assert!(
@@ -281,17 +386,29 @@ fn manifests_say_what_their_folder_and_kind_ask_for() {
             );
         }
         let invalid = case.folder == "invalid";
+        let append = case.kind() == Kind::Append;
         assert_eq!(case.expects_an_error(), invalid, "{label}: errors expected");
         assert_eq!(
             manifest.refused,
-            (case.kind() == Kind::Append).then_some(invalid),
+            append.then_some(invalid),
             "{label}: `refused`"
+        );
+        assert!(
+            manifest.written.is_none() || (append && !invalid && manifest.written == Some(false)),
+            "{label}: `written`"
         );
         assert_eq!(
             manifest.view.is_some(),
-            case.kind() == Kind::Fold && !invalid,
+            case.kind() == Kind::Fold,
             "{label}: `view`"
         );
+        if invalid && case.kind() == Kind::Fold {
+            assert_eq!(
+                manifest.view,
+                Some(true),
+                "{label}: an invalid log has a view"
+            );
+        }
     }
 }
 
@@ -306,13 +423,18 @@ fn every_rule_the_spec_states_has_a_case() {
         let covered = cases
             .iter()
             .any(|case| case.folder == folder && case.expects(rule));
-        assert_eq!(
-            covered,
-            !NOT_IN_THE_SPEC.contains(&rule),
-            "{} in {folder}",
-            rule.code()
-        );
+        assert!(covered, "{} has no case in {folder}", rule.code());
     }
+}
+
+/// Whether every non-blank line of a log is a JSON object that matches the event schema.
+fn lines_match_the_event_schema(text: &str) -> bool {
+    text.lines()
+        .filter(|line| !line.trim_matches([' ', '\t', '\r']).is_empty())
+        .all(|line| match parse_json(line) {
+            Ok(event @ Value::Object(_)) => validate_event_schema(&event).is_empty(),
+            _ => false,
+        })
 }
 
 // A case about a duplicate id must not fail on a typo first: only the cases that are about a
@@ -322,43 +444,56 @@ fn inputs_match_the_schemas_unless_the_case_is_about_them() {
     let render = |diagnostics: Vec<Diagnostic>| -> Vec<String> {
         diagnostics.iter().map(ToString::to_string).collect()
     };
+    let bad_logs = [
+        "event-schema*",
+        "invalid-json*",
+        "errors-do-not-stop-the-fold",
+    ];
     for case in cases() {
         let label = case.label();
         let kind = case.kind();
         if matches!(kind, Kind::Fold | Kind::Append) {
-            let about_the_log = kind == Kind::Fold
-                && (case.expects(Rule::InvalidJson) || case.expects(Rule::EventSchema));
-            let (events, diagnostics) = parse_log(&case.text("review.jsonl"));
-            assert_eq!(diagnostics.is_empty(), !about_the_log, "{label}: the log");
-            if kind == Kind::Append {
-                let errors: Vec<Diagnostic> = fold(&events, FoldOptions::default())
+            let all_match = case
+                .sources()
+                .iter()
+                .all(|source| lines_match_the_event_schema(&case.text(source)));
+            let about_the_log = match kind {
+                Kind::Fold => case.is(&bad_logs),
+                _ => case.is(&["append-to-log-with-errors"]),
+            };
+            assert_eq!(all_match, !about_the_log, "{label}: the log");
+        }
+        if kind == Kind::Append {
+            if !case.is(&["append-to-log-with-errors"]) {
+                let (events, _) = parse_log(&case.text("review.jsonl"));
+                let errors: Vec<Diagnostic> = orf::fold(&events)
                     .diagnostics
                     .into_iter()
                     .filter(|d| d.severity() == Severity::Error)
                     .collect();
                 assert_eq!(render(errors), Vec::<String>::new(), "{label}: the log");
-                let event = validate_event_schema(&case.json("event.json"));
-                assert_eq!(
-                    event.is_empty(),
-                    !case.expects(Rule::EventSchema),
-                    "{label}: the event"
-                );
             }
+            let event = validate_event_schema(&case.json("event.json"));
+            assert_eq!(
+                event.is_empty(),
+                !case.is(&["event-schema-on-append"]),
+                "{label}: the event"
+            );
         }
         if case.files().contains(&case.file("review.json")) {
             let view = case.json("review.json");
             let schema = validate_view_schema(&view);
             assert_eq!(
                 schema.is_empty(),
-                !case.expects(Rule::ViewSchema),
+                !case.is(&["view-schema*"]),
                 "{label}: the view"
             );
-            if kind == Kind::Anchors {
-                assert_eq!(
-                    render(validate_view(&view)),
-                    Vec::<String>::new(),
-                    "{label}: the view"
-                );
+            if matches!(kind, Kind::Anchors | Kind::Read) {
+                let errors: Vec<Diagnostic> = validate_view(&view)
+                    .into_iter()
+                    .filter(|d| d.severity() == Severity::Error)
+                    .collect();
+                assert_eq!(render(errors), Vec::<String>::new(), "{label}: the view");
             }
         }
     }

@@ -6,10 +6,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use orf::{
-    AppendError, Appended, FoldOptions, RefError, RefLog, Rule, Severity, fold, parse_log,
-    to_pretty,
-};
+use orf::{AppendError, Appended, RefError, RefLog, Rule, Severity, fold, parse_log, to_pretty};
 use serde_json::{Value, json};
 
 fn example(file: &str) -> String {
@@ -207,7 +204,7 @@ fn replay_examples(format: &str) {
 
         let (events, diagnostics) = parse_log(&snapshot.text);
         assert!(diagnostics.is_empty(), "{name}");
-        let folded = fold(&events, FoldOptions::default());
+        let folded = fold(&events);
         assert!(
             folded
                 .diagnostics
@@ -313,12 +310,16 @@ fn separate_refs_are_separate_logs() {
     let b = log(&repo, "refs/orf/run/b");
     append_ok(&a, &diff_event());
     assert_eq!(b.read().unwrap(), None);
-    append_ok(
-        &b,
-        &comment("e2", json!({ "id": "c1", "body": "Only in b." })),
-    );
+    // A log takes its `diff` event first; `a`'s does not count for `b`.
+    let comment_in_b = comment("e2", json!({ "id": "c1", "body": "Only in b." }));
+    assert!(matches!(
+        b.append(&comment_in_b),
+        Err(AppendError::Refused(_))
+    ));
+    append_ok(&b, &diff_event());
+    append_ok(&b, &comment_in_b);
     assert_eq!(history(&repo.0, "refs/orf/a").len(), 1);
-    assert_eq!(history(&repo.0, "refs/orf/run/b").len(), 1);
+    assert_eq!(history(&repo.0, "refs/orf/run/b").len(), 2);
 }
 
 #[test]

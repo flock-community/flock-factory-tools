@@ -1,0 +1,10 @@
+{
+  "case": "anchors",
+  "about": "New line 11 reads `eleven!`; the comment's `selected_text` is `eleven?`.",
+  "expect": [
+    {
+      "code": "selected-text-mismatch",
+      "severity": "error"
+    }
+  ]
+}

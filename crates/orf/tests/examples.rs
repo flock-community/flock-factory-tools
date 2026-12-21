@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use orf::{Diagnostic, FoldOptions, Folded, Rule, Severity, fold, instant, parse_log, to_pretty};
+use orf::{Diagnostic, Folded, Severity, fold, instant, parse_log, same_json, to_pretty};
 use serde_json::Value;
 
 const NAMES: [&str; 4] = ["minimal", "full", "rework", "graded"];
@@ -57,12 +57,16 @@ fn comment<'a>(view: &'a Value, id: &str) -> Option<&'a Value> {
 #[test]
 fn examples_fold_exactly_into_their_views() {
     for name in NAMES {
-        let folded = fold(&log(name), FoldOptions::default());
+        let folded = fold(&log(name));
         assert!(errors(&folded).is_empty(), "{name}: {:?}", errors(&folded));
         let view = folded
             .view
             .unwrap_or_else(|| panic!("{name}: the log has a diff event"));
-        assert_eq!(view, expected_view(name), "{name}: view as a JSON value");
+        // By value: the log spells a band end `0.0` where the view writes `0`.
+        assert!(
+            same_json(&view, &expected_view(name)),
+            "{name}: view as a JSON value\n{view:#}"
+        );
         assert_eq!(
             to_pretty(&view),
             example(&format!("{name}.review.json")),
@@ -98,7 +102,7 @@ fn rework_log_is_not_in_at_order_and_the_fold_sorts_it() {
         "the reply e22 and the status e23 carry an earlier `at` than their target's event e21"
     );
 
-    let folded = fold(&events, FoldOptions::default());
+    let folded = fold(&events);
     assert!(errors(&folded).is_empty(), "{:?}", errors(&folded));
     let view = folded.view.unwrap();
     let ids = comment_ids(&view);
@@ -109,32 +113,4 @@ fn rework_log_is_not_in_at_order_and_the_fold_sorts_it() {
         "c7 applied right after c6: {ids:?}"
     );
     assert_eq!(comment(&view, "c6").unwrap()["status"], "resolved");
-}
-
-#[test]
-fn rework_fails_without_deferral() {
-    let folded = fold(&log("rework"), FoldOptions { defer: false });
-    let found: Vec<(Rule, &str)> = errors(&folded)
-        .iter()
-        .map(|d| (d.rule, d.at.as_str()))
-        .collect();
-    assert_eq!(
-        found,
-        [
-            (Rule::TargetMissing, "event e22"),
-            (Rule::TargetMissing, "event e23")
-        ]
-    );
-
-    let view = folded
-        .view
-        .expect("the skipped events do not take the view away");
-    assert_ne!(view, expected_view("rework"));
-    assert!(
-        comment(&view, "c7").is_none(),
-        "the reply e22 was skipped, not applied late"
-    );
-    let c6 = comment(&view, "c6").unwrap();
-    assert_eq!(c6["status"], "open");
-    assert!(c6.get("status_reason").is_none());
 }

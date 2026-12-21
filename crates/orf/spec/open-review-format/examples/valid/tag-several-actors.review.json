@@ -27,12 +27,14 @@
         {
           "id": "risk",
           "by": "security-review@1.2",
-          "value": 0.55
+          "value": 0.55,
+          "head": "abc"
         },
         {
           "id": "risk",
           "by": "sjors",
-          "value": 0.1
+          "value": 0.1,
+          "head": "abc"
         }
       ]
     }

@@ -1,0 +1,22 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "comments": [
+    {
+      "id": "c1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "A comment.",
+      "path": "f.kt",
+      "side": "LEFT",
+      "line": 11,
+      "selected_text": "eleven!"
+    }
+  ]
+}

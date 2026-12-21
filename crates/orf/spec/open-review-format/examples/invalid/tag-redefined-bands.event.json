@@ -1,0 +1,1 @@
+{"eid":"e3","type":"define_tag","at":"2026-12-18T10:02:00+01:00","actor":{"name":"sjors","type":"human"},"tag":{"id":"risk","description":"How risky","bands":[{"min":0.0,"max":0.4,"meaning":"m"},{"min":0.4,"max":1.0,"meaning":"m"}]}}

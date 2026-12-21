@@ -1,0 +1,73 @@
+{
+  "reviews": [],
+  "roots": [
+    {
+      "id": "c1",
+      "is": "thread",
+      "open": true
+    },
+    {
+      "id": "c2",
+      "is": "thread",
+      "open": true
+    },
+    {
+      "id": "c3",
+      "is": "thread",
+      "open": false
+    },
+    {
+      "id": "c4",
+      "is": "thread",
+      "open": false
+    },
+    {
+      "id": "c5",
+      "is": "thread",
+      "open": true
+    },
+    {
+      "id": "g1",
+      "is": "annotation",
+      "current": true
+    },
+    {
+      "id": "g2",
+      "is": "annotation",
+      "current": false
+    },
+    {
+      "id": "g3",
+      "is": "annotation",
+      "current": false
+    },
+    {
+      "id": "c6",
+      "is": "thread",
+      "open": true
+    }
+  ],
+  "tags": [
+    {
+      "on": "comment:g1",
+      "id": "risk",
+      "by": "risk-agent@1.0",
+      "stale": true,
+      "band": null
+    },
+    {
+      "on": "comment:g1",
+      "id": "risk",
+      "by": "sjors",
+      "stale": false,
+      "band": null
+    },
+    {
+      "on": "comment:g2",
+      "id": "risk",
+      "by": "risk-agent@1.0",
+      "stale": true,
+      "band": null
+    }
+  ]
+}

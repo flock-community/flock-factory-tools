@@ -1,0 +1,78 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "risk",
+        "description": "How risky the change is",
+        "defined_by": "risk-agent@1.0"
+      }
+    ]
+  },
+  "comments": [
+    {
+      "id": "g1",
+      "author": {
+        "name": "risk-agent",
+        "type": "agent",
+        "version": "1.0"
+      },
+      "timestamp": "2026-12-18T10:02:00+01:00",
+      "body": "",
+      "tags": [
+        {
+          "id": "risk",
+          "by": "risk-agent@1.0",
+          "value": 0.7,
+          "head": "abc"
+        },
+        {
+          "id": "risk",
+          "by": "sjors",
+          "value": 0.4,
+          "head": "abc"
+        }
+      ],
+      "path": "a.kt",
+      "side": "RIGHT",
+      "start_side": "RIGHT",
+      "start_line": 4,
+      "line": 10
+    },
+    {
+      "id": "g2",
+      "author": {
+        "name": "risk-agent",
+        "type": "agent",
+        "version": "1.0"
+      },
+      "timestamp": "2026-12-18T10:03:00+01:00",
+      "body": "",
+      "path": "b.kt",
+      "tags": [
+        {
+          "id": "risk",
+          "by": "risk-agent@1.0",
+          "value": 0.1,
+          "head": "abc"
+        }
+      ]
+    },
+    {
+      "id": "c1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "timestamp": "2026-12-18T10:06:00+01:00",
+      "kind": "praise",
+      "body": "",
+      "status": "resolved"
+    }
+  ]
+}

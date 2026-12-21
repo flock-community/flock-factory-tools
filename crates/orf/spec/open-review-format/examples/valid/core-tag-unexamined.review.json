@@ -1,0 +1,25 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "unexamined",
+        "description": "Whoever applied it did not look at this"
+      }
+    ]
+  },
+  "tags": [
+    {
+      "id": "unexamined",
+      "by": "reviewer@2.1",
+      "head": "abc",
+      "reason": "Generated code, 4,000 lines"
+    }
+  ],
+  "comments": []
+}

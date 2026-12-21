@@ -59,6 +59,9 @@ pub struct RunState {
     pub ticket: Option<String>,
     /// The run's branch.
     pub branch: String,
+    /// The branch checked out when the run started, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_from: Option<String>,
     /// The run's input text.
     pub input: String,
     /// The file the input was read from; `None` for an idea.
@@ -853,6 +856,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         factory,
         ticket,
         branch,
+        started_from,
         input,
         input_file,
     } = events.next()?
@@ -864,6 +868,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         factory: factory.clone(),
         ticket: ticket.clone(),
         branch: branch.clone(),
+        started_from: started_from.clone(),
         input: input.clone(),
         input_file: input_file.clone(),
         status: Status::Created,

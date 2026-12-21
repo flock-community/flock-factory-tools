@@ -1,0 +1,5 @@
+{
+  "case": "read",
+  "about": "Threads and annotations. A thread is open until it is `resolved` or `wontfix`; an `orphaned` thread is still open. An annotation is current when one of its tags is not stale. A root with an empty body and a `kind` is a thread; replies are not roots.",
+  "expect": []
+}

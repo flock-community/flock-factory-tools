@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "`null` reads as absent: a reply with `review_id`, `status_reason` and `applied_in` set to `null` carries no root-only field, and a root with `reply_to: null` and `review_id: null` belongs to no thread and no review. The view keeps each `null` as written.",
+  "expect": [],
+  "view": true
+}

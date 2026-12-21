@@ -1,0 +1,6 @@
+{
+  "case": "append",
+  "about": "Another agent resolves a thread that is not blocking.",
+  "expect": [],
+  "refused": false
+}

@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "A file comment with `selected_text`: selected text needs a `line`.",
+  "expect": [
+    {
+      "code": "view-schema",
+      "severity": "error"
+    }
+  ]
+}

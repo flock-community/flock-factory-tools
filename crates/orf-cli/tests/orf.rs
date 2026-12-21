@@ -52,6 +52,52 @@ fn orf_view_prints_the_example_view() {
 }
 
 #[test]
+fn orf_view_folds_several_files_as_one_log() {
+    let dir = Repo::new("several");
+    let text = fs::read_to_string(example("full.review.jsonl")).unwrap();
+    // Events of one instant keep their sources' order, which is by eid: split into a first and
+    // a second half, so the halves sort as the log had them, whichever is named first.
+    let lines: Vec<&str> = text.lines().collect();
+    let (first, second) = lines.split_at(lines.len() / 2);
+    let (a, b) = (dir.0.join("a.review.jsonl"), dir.0.join("b.review.jsonl"));
+    fs::write(&a, first.join("\n") + "\n").unwrap();
+    fs::write(&b, second.join("\n") + "\n").unwrap();
+    let (code, stdout, stderr) = orf(&["view", b.to_str().unwrap(), a.to_str().unwrap()]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        fs::read_to_string(example("full.review.json")).unwrap()
+    );
+}
+
+#[test]
+fn orf_view_prints_the_view_also_when_events_were_left_out() {
+    let dir = Repo::new("left-out");
+    let mut text = fs::read_to_string(example("minimal.review.jsonl")).unwrap();
+    // The comment again under another eid: a duplicate id, left out of the view.
+    let again = text
+        .lines()
+        .nth(1)
+        .unwrap()
+        .replace("\"m2\"", "\"m9\"")
+        .replace("10:01", "10:09");
+    text.push_str(&again);
+    text.push('\n');
+    let log = dir.0.join("x.review.jsonl");
+    fs::write(&log, text).unwrap();
+    let (code, stdout, stderr) = orf(&["view", log.to_str().unwrap()]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("error[duplicate-comment-id] event m9"),
+        "{stderr}"
+    );
+    assert_eq!(
+        stdout,
+        fs::read_to_string(example("minimal.review.json")).unwrap()
+    );
+}
+
+#[test]
 fn tag_below_fails_when_the_tag_has_no_value() {
     // `minimal` carries no `attention` tag: nobody judged it, so the check does not pass.
     let (code, stdout, stderr) = orf(&[
@@ -66,14 +112,15 @@ fn tag_below_fails_when_the_tag_has_no_value() {
         (
             1,
             "",
-            "tag-below: attention has no value on the diff or on an open thread\n"
+            "tag-below: attention has no value of this head on the diff or an annotation, nor on an open thread\n"
         )
     );
-    // `rework` has `attention` values, all below 0.7; `full` has one that is not.
+    // `rework`'s `attention` values are on the diff at the earlier head (stale) and on a
+    // resolved thread: none counts. `full` has one that is not below.
     let rework = example("rework.review.jsonl");
     assert_eq!(
         orf(&["check", &rework, "tag-below", "attention", "0.7"]).0,
-        0
+        1
     );
     let (code, _, stderr) = orf(&[
         "check",
@@ -109,22 +156,19 @@ fn has_tag_passes_when_the_tag_has_a_value_on_the_diff_or_an_open_thread() {
         (code, stdout, own)
     };
     // On the diff, on an open thread, or both.
-    for (log, id) in [
-        (&rework, "attention"),
-        (&full, "noise"),
-        (&full, "attention"),
-    ] {
+    for (log, id) in [(&full, "noise"), (&full, "attention")] {
         assert_eq!(
             check(log, id),
             (0, String::new(), String::new()),
             "{log} {id}"
         );
     }
-    // Nowhere; only on resolved threads (`rework`'s `noise`); or without a value
-    // (`assumption`).
+    // Nowhere; only on resolved threads (`rework`'s `noise`); only stale on the diff and on a
+    // resolved thread (`rework`'s `attention`); or without a value (`assumption`).
     for (log, id) in [
         (&minimal, "attention"),
         (&rework, "noise"),
+        (&rework, "attention"),
         (&full, "assumption"),
     ] {
         assert_eq!(
@@ -132,7 +176,9 @@ fn has_tag_passes_when_the_tag_has_a_value_on_the_diff_or_an_open_thread() {
             (
                 1,
                 String::new(),
-                format!("has-tag: {id} has no value on the diff or on an open thread\n")
+                format!(
+                    "has-tag: {id} has no value of this head on the diff or an annotation, nor on an open thread\n"
+                )
             ),
             "{log} {id}"
         );

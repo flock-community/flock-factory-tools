@@ -1,0 +1,9 @@
+diff --git a/e.kt b/e.kt
+--- a/e.kt
++++ b/e.kt
+@@ -1,2 +1,2 @@
+ first
+-last
+\ No newline at end of file
++last!
+\ No newline at end of file

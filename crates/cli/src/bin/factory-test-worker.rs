@@ -21,7 +21,8 @@
 //! `factory:<key>` and `shell:<key>`.
 //!
 //! Called as `gh` (through a link of that name) it is a fake `gh api` for one repository,
-//! `flock/price-service` with default branch `main`: it appends `{args, stdin, cwd}` to
+//! `flock/price-service` with default branch `main`, or what `<log>.default-branch` holds: it
+//! appends `{args, stdin, cwd}` to
 //! `FACTORY_TEST_GH_LOG`, answers `repos/{owner}/{repo}`, lists the pull requests of a head
 //! and opens one, kept in `<log>.pulls` so a later call finds it. With `FACTORY_TEST_GH_EXIT`
 //! set to another code than 0 every call fails with it.
@@ -89,7 +90,9 @@ fn gh() -> Result<u8, String> {
     let post = args.windows(2).any(|pair| pair == ["--method", "POST"]);
     let endpoint = args.last().map(String::as_str).unwrap_or_default();
     let answer = if endpoint == REPOSITORY {
-        json!({ "default_branch": "main", "owner": { "login": "flock" } })
+        let default = fs::read_to_string(format!("{log}.default-branch"))
+            .map_or_else(|_| "main".to_string(), |b| b.trim().to_string());
+        json!({ "default_branch": default, "owner": { "login": "flock" } })
     } else if let Some(query) = endpoint.strip_prefix(&format!("{REPOSITORY}/pulls?head=flock:")) {
         let head = query.split('&').next().unwrap_or_default();
         pulls.retain(|pull| pull["head"]["ref"] == head);

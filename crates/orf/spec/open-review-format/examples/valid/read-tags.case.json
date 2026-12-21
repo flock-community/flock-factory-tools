@@ -1,0 +1,5 @@
+{
+  "case": "read",
+  "about": "Bands from 0.2 to 0.8. `min` is inclusive and `max` exclusive, the last band includes its own `max`, and a value outside every band, a tag without a value and a tag without bands have no band. A tag is stale when its `head` is not the diff's; a tag without `head` is not.",
+  "expect": []
+}

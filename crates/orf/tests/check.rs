@@ -66,11 +66,15 @@ fn full_example_has_two_open_blocking_threads_and_one_high_attention() {
 }
 
 #[test]
-fn minimal_and_rework_have_no_open_blocking_thread_and_rework_is_below() {
+fn minimal_and_rework_have_no_open_blocking_thread_and_rework_no_current_attention() {
     for name in ["minimal", "rework"] {
         assert!(no_open_blocking(&example_view(name)).is_empty(), "{name}");
     }
-    assert!(tag_below(&example_view("rework"), "attention", 0.7).is_empty());
+    // Its `attention` on the diff is of the earlier head, and the threads with one are closed.
+    assert_eq!(
+        tag_below(&example_view("rework"), "attention", 0.7),
+        [no_value("attention")]
+    );
 }
 
 #[test]
@@ -152,7 +156,11 @@ fn no_open_blocking_counts_open_blocking_roots_only() {
         ]),
         json!([]),
     );
-    assert_eq!(no_open_blocking(&v), ["absent", "open", "null-reply"]);
+    // An orphaned thread lost its place; it was not dealt with.
+    assert_eq!(
+        no_open_blocking(&v),
+        ["absent", "open", "orphaned", "null-reply"]
+    );
 }
 
 #[test]
@@ -197,8 +205,8 @@ fn tag_below_ignores_what_does_not_count() {
                 json!({ "status": "wontfix", "status_reason": "r", "tags": [risk("a@1", 0.9)] })
             ),
             comment(
-                "orphaned",
-                json!({ "status": "orphaned", "tags": [risk("a@1", 0.9)] })
+                "stale-annotation",
+                json!({ "body": "", "tags": [ { "id": "risk", "by": "a@1", "value": 0.9, "head": "h0" } ] })
             ),
             comment(
                 "reply",
@@ -209,14 +217,46 @@ fn tag_below_ignores_what_does_not_count() {
                 json!({ "status": "open", "tags": [risk("a@1", 0.2)] })
             )
         ]),
-        json!([ { "id": "risk", "by": "d@1" } ]),
+        json!([
+            { "id": "risk", "by": "d@1" },
+            { "id": "risk", "by": "e@1", "value": 0.9, "head": "h0" }
+        ]),
     );
-    // The review in `view` carries risk 0.9 too: reviews don't count.
+    // The review in `view` carries risk 0.9 too: reviews don't count. Neither do grades of
+    // an earlier head, on the diff or on an annotation.
     assert!(tag_below(&v, "risk", 0.5).is_empty());
     assert_eq!(
         tag_below(&v, "risk", 0.2),
         [failure("comment:open", "a@1", 0.2)]
     );
+}
+
+#[test]
+fn tag_below_counts_current_annotations_and_orphaned_threads() {
+    let v = view(
+        json!([
+            comment(
+                "grade",
+                json!({ "body": "", "tags": [ { "id": "risk", "by": "a@1", "value": 0.6, "head": "h1" } ] })
+            ),
+            comment("no-head", json!({ "body": "", "tags": [risk("b@1", 0.7)] })),
+            comment(
+                "orphaned",
+                json!({ "status": "orphaned", "tags": [risk("c@1", 0.8)] })
+            )
+        ]),
+        json!([]),
+    );
+    assert_eq!(
+        tag_below(&v, "risk", 0.5),
+        [
+            failure("comment:grade", "a@1", 0.6),
+            failure("comment:no-head", "b@1", 0.7),
+            failure("comment:orphaned", "c@1", 0.8)
+        ]
+    );
+    // An annotation is no thread, so it is never an open blocking one.
+    assert!(no_open_blocking(&v).is_empty());
 }
 
 #[test]
@@ -236,7 +276,7 @@ fn failure_says_where_by_whom_and_what() {
     );
     assert_eq!(
         no_value("risk").to_string(),
-        "risk has no value on the diff or on an open thread"
+        "risk has no value of this head on the diff or an annotation, nor on an open thread"
     );
 }
 

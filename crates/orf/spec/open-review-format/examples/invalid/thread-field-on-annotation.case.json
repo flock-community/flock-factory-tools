@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "An annotation (empty body, no `kind`) carries `status`, which only a thread has.",
+  "expect": [
+    {
+      "code": "thread-field-on-annotation",
+      "severity": "error"
+    }
+  ]
+}

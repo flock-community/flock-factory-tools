@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "An anchor event with a range that ends before it starts; it is not applied.",
+  "expect": [
+    {
+      "code": "start-line-after-line",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

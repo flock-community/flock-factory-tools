@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "Two review events add a review with the id `r1`; the second is not applied.",
+  "expect": [
+    {
+      "code": "duplicate-review-id",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

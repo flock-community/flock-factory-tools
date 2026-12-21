@@ -1,10 +1,11 @@
 {
   "case": "fold",
-  "about": "The second line of the log is cut off and is not JSON.",
+  "about": "The second line of the log is cut off and is not JSON; the third line is still folded.",
   "expect": [
     {
       "code": "invalid-json",
       "severity": "error"
     }
-  ]
+  ],
+  "view": true
 }

@@ -6,5 +6,6 @@
       "code": "target-never-appeared",
       "severity": "error"
     }
-  ]
+  ],
+  "view": true
 }

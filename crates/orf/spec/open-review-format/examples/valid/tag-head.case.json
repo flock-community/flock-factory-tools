@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "A tag gets the head of the diff it was applied to: on the diff, on a comment, in a comment's own `tags`. A stated `head` stays as written. After the second `diff` event the tags of `h1` are stale; the view keeps them.",
+  "expect": [],
+  "view": true
+}

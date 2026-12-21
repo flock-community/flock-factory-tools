@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "Two definitions of `risk` with different descriptions; the one with the earlier `at` wins, though it comes later in the log, and the other is reported.",
+  "expect": [
+    {
+      "code": "tag-redefined",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

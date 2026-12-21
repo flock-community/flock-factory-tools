@@ -3,8 +3,8 @@
 use orf::event::same_json;
 use orf::fold::fold_state;
 use orf::{
-    Diagnostic, FoldOptions, Folded, Rule, Severity, fold, parse_log, to_pretty,
-    validate_event_schema,
+    Diagnostic, Folded, Rule, Severity, fold, parse_log, to_pretty, validate_event_schema,
+    whole_number,
 };
 use serde_json::{Value, json};
 
@@ -99,16 +99,12 @@ fn applied(eid: &str, minute: u32, comment: &str, commit: &str) -> Value {
     )
 }
 
-fn run_with(events: &[Value], options: FoldOptions) -> Folded {
+fn run(events: &[Value]) -> Folded {
     for event in events {
         let found = validate_event_schema(event);
         assert!(found.is_empty(), "fixture is not a valid event: {found:?}");
     }
-    fold(events, options)
-}
-
-fn run(events: &[Value]) -> Folded {
-    run_with(events, FoldOptions::default())
+    fold(events)
 }
 
 fn errors(folded: &Folded) -> Vec<(Rule, String)> {
@@ -200,7 +196,7 @@ fn duplicate_differing_only_in_key_order_and_whitespace_is_dropped() {
     let (events, diagnostics) = parse_log(log);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(events.len(), 3);
-    let folded = fold(&events, FoldOptions::default());
+    let folded = fold(&events);
     assert_eq!(errors(&folded), no_errors());
     let view = view(&folded);
     assert_eq!(ids(view, "comments"), ["c1"]);
@@ -237,13 +233,52 @@ fn duplicates_compare_numbers_by_value_not_by_spelling() {
         &json!({ "a": 1, "b": null })
     ));
     assert!(!same_json(&json!("1"), &json!(1)));
+    let parse = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    assert!(same_json(&parse("0.1"), &parse("0.10")));
+    assert!(same_json(&parse("-0"), &parse("0e5")));
+    assert!(
+        !same_json(
+            &parse("0.1"),
+            &parse("0.1000000000000000055511151231257827")
+        ),
+        "exact, not as the nearest float"
+    );
+    assert!(!same_json(
+        &parse("12345678901234567890"),
+        &parse("12345678901234567891")
+    ));
+    for (text, whole) in [
+        ("3", Some(3)),
+        ("3.0", Some(3)),
+        ("0.3e1", Some(3)),
+        ("3.5", None),
+        ("-1", None),
+    ] {
+        assert_eq!(whole_number(&parse(text)), whole, "{text}");
+    }
+    // The view writes every number in its one form, whatever its event spelled.
+    assert_eq!(
+        to_pretty(&parse("[0.50, 5e-1, -0, 1.0]")),
+        "[\n  0.5,\n  0.5,\n  0,\n  1\n]\n"
+    );
 }
 
 #[test]
-fn eid_reused_for_a_different_event_keeps_the_first() {
-    let folded = run(&[diff("e1", 0), root("e2", 1, "c1"), root("e2", 1, "c9")]);
+fn eid_reused_for_a_different_event_keeps_the_earliest() {
+    let folded = run(&[diff("e1", 0), root("e2", 2, "c1"), root("e2", 1, "c9")]);
     assert_eq!(errors(&folded), [(Rule::EidReused, "event e2".to_string())]);
-    assert_eq!(ids(view(&folded), "comments"), ["c1"]);
+    assert_eq!(ids(view(&folded), "comments"), ["c9"]);
+
+    // At one instant neither is kept, and both are reported.
+    let folded = run(&[diff("e1", 0), root("e2", 1, "c1"), root("e2", 1, "c9")]);
+    assert_eq!(
+        errors(&folded),
+        [
+            (Rule::EidReused, "event e2".to_string()),
+            (Rule::EidReused, "event e2".to_string())
+        ]
+    );
+    assert_eq!(ids(view(&folded), "comments"), Vec::<String>::new());
 }
 
 #[test]
@@ -252,7 +287,13 @@ fn eid_reused_when_only_the_order_inside_an_array_differs() {
     let a = json!({ "id": "risk", "by": "a" });
     let b = json!({ "id": "noise", "by": "a" });
     let folded = run(&[diff("e1", 0), tagged(json!([a, b])), tagged(json!([b, a]))]);
-    assert_eq!(errors(&folded), [(Rule::EidReused, "event e2".to_string())]);
+    assert_eq!(
+        errors(&folded),
+        [
+            (Rule::EidReused, "event e2".to_string()),
+            (Rule::EidReused, "event e2".to_string())
+        ]
+    );
 }
 
 // ---- step 2: order ----
@@ -375,7 +416,11 @@ fn later_diff_replaces_the_first_and_keeps_the_rest() {
         json!({ "base": "main", "head": "def", "ticket": "T-1" })
     );
     assert_eq!(keys(&view["diff"]), ["base", "head", "ticket"]);
-    assert_eq!(view["tags"], json!([{ "id": "risk", "by": "a" }]));
+    // The tag gets the head in effect when it is applied, not the later one.
+    assert_eq!(
+        view["tags"],
+        json!([{ "id": "risk", "by": "a", "head": "abc" }])
+    );
     assert_eq!(ids(&view, "comments"), ["c1"]);
 }
 
@@ -482,9 +527,9 @@ fn tag_event_replaces_same_id_and_by_in_place() {
         assert_eq!(
             item["tags"],
             json!([
-                { "id": "risk", "by": "a", "value": 0.9 },
-                { "id": "noise", "by": "a" },
-                { "id": "risk", "by": "b", "value": 0.3 }
+                { "id": "risk", "by": "a", "value": 0.9, "head": "abc" },
+                { "id": "noise", "by": "a", "head": "abc" },
+                { "id": "risk", "by": "b", "value": 0.3, "head": "abc" }
             ]),
             "{target}"
         );
@@ -540,18 +585,21 @@ fn tag_event_adds_to_the_tags_a_comment_was_created_with() {
     assert_eq!(keys(c1), ["id", "author", "timestamp", "tags", "body"]);
     assert_eq!(
         c1["tags"],
-        json!([{ "id": "risk", "by": "a", "value": 0.6 }, { "id": "noise", "by": "a" }])
+        json!([
+            { "id": "risk", "by": "a", "value": 0.6, "head": "abc" },
+            { "id": "noise", "by": "a", "head": "abc" }
+        ])
     );
 }
 
 #[test]
-fn define_tag_first_wins_and_defined_by_defaults_to_the_actor_name() {
+fn define_tag_first_wins_another_meaning_is_refused_and_defined_by_defaults_to_the_actor_id() {
     let define = |eid: &str, minute: u32, definition: Value| {
         event(eid, minute, "define_tag", json!({ "tag": definition }))
     };
     let agent = json!({ "name": "security-review", "type": "agent", "version": "1.2" });
     // Source order is the reverse of `at` order: "first" is by instant.
-    let view = valid_view(&[
+    let folded = run(&[
         define(
             "e4",
             3,
@@ -569,9 +617,14 @@ fn define_tag_first_wins_and_defined_by_defaults_to_the_actor_name() {
         diff("e1", 0),
     ]);
     assert_eq!(
+        errors(&folded),
+        [(Rule::TagRedefined, "event e3".to_string())]
+    );
+    let view = view(&folded);
+    assert_eq!(
         view["definitions"]["tags"],
         json!([
-            { "id": "risk", "description": "first", "defined_by": "security-review" },
+            { "id": "risk", "description": "first", "defined_by": "security-review@1.2" },
             { "id": "noise", "description": "n", "defined_by": "someone-else" }
         ])
     );
@@ -820,7 +873,7 @@ fn x_fields_on_payloads_survive_and_envelope_x_fields_stay_out() {
     assert_eq!(c1["tags"][0]["x_t"], true);
     assert_eq!(
         view["tags"],
-        json!([{ "id": "risk", "by": "a", "x_why": null }])
+        json!([{ "id": "risk", "by": "a", "x_why": null, "head": "abc" }])
     );
     assert!(!to_pretty(&view).contains("x_env"));
 }
@@ -870,7 +923,7 @@ fn several_deferred_events_on_one_target_keep_their_relative_order() {
     );
     assert_eq!(
         c1["tags"],
-        json!([{ "id": "risk", "by": "a", "value": 0.7 }])
+        json!([{ "id": "risk", "by": "a", "value": 0.7, "head": "abc" }])
     );
     assert_eq!(c1["status"], "resolved");
     assert_eq!(c1["applied_in"], "abc2");
@@ -892,7 +945,7 @@ fn deferred_reply_releases_the_events_deferred_on_it() {
     assert_eq!(find(&view, "comments", "c2")["applied_in"], "abc1");
     assert_eq!(
         find(&view, "comments", "c4")["tags"],
-        json!([{ "id": "risk", "by": "a" }])
+        json!([{ "id": "risk", "by": "a", "head": "abc" }])
     );
 }
 
@@ -930,7 +983,7 @@ fn long_deferred_chain_is_released_without_recursion() {
         ));
     }
     events.push(root("e-root", 2, "c0"));
-    let (state, diagnostics) = fold_state(&events, FoldOptions::default());
+    let (state, diagnostics) = fold_state(&events);
     assert!(diagnostics.is_empty(), "{:?}", diagnostics.first());
     let view = state.view().unwrap();
     let ids = ids(&view, "comments");
@@ -956,7 +1009,7 @@ fn comment_is_deferred_until_its_review_appears() {
     assert_eq!(ids(&view, "comments"), ["c0", "c1", "c2"]);
     assert_eq!(
         find(&view, "reviews", "r1")["tags"],
-        json!([{ "id": "risk", "by": "a" }])
+        json!([{ "id": "risk", "by": "a", "head": "abc" }])
     );
     assert_eq!(find(&view, "comments", "c1")["review_id"], "r1");
 }
@@ -1019,16 +1072,23 @@ fn comment_missing_both_reply_to_and_review_id_waits_for_both() {
         };
         assert_eq!(ids(view(&half), "comments"), appeared);
 
+        // With both targets there, the reply is judged: `review_id` is a root-only field, so it
+        // is refused, and what waits for it never sees it appear.
         let whole = run(&[diff("e0", 0), both.clone(), child.clone(), first, second]);
-        // The view itself is invalid (review_id on a reply); the log rules are what is under test.
-        assert_eq!(log_errors(&whole), no_errors());
+        assert_eq!(
+            errors(&whole),
+            [
+                (Rule::RootOnlyFieldOnReply, "event e1".to_string()),
+                (Rule::TargetNeverAppeared, "event e2".to_string())
+            ]
+        );
         let ids = ids(view(&whole), "comments");
-        assert_eq!(ids, ["c1", "c2", "c3"]);
+        assert_eq!(ids, ["c1"]);
     }
 }
 
 #[test]
-fn comment_that_waits_a_second_time_keeps_its_place_among_those_already_waiting() {
+fn a_reply_that_names_a_review_waits_for_both_targets_and_is_then_refused() {
     let folded = run(&[
         diff("e0", 0),
         comment(
@@ -1044,13 +1104,14 @@ fn comment_that_waits_a_second_time_keeps_its_place_among_those_already_waiting(
         root("e3", 3, "c1"),
         review("e4", 4, "r1"),
     ]);
-    // The view itself is invalid (review_id on a reply); the log rules are what is under test.
-    assert_eq!(log_errors(&folded), no_errors());
+    // e1 waits for c1, then for r1, then is refused: `review_id` is a root-only field. A reply
+    // that names a review is the only comment with two targets, so its place among the waiting
+    // events no longer shows in the view.
     assert_eq!(
-        ids(view(&folded), "comments"),
-        ["c1", "c2", "c3"],
-        "e1 came before e2, also after waiting for c1 first"
+        errors(&folded),
+        [(Rule::RootOnlyFieldOnReply, "event e1".to_string())]
     );
+    assert_eq!(ids(view(&folded), "comments"), ["c1", "c3"]);
 }
 
 #[test]
@@ -1168,46 +1229,6 @@ fn event_whose_target_never_appears_is_an_error_and_is_not_applied() {
 }
 
 #[test]
-fn without_deferral_a_missing_target_is_reported_and_the_event_skipped() {
-    let base = [diff("e0", 0), review("e1", 1, "r1"), root("e2", 2, "c1")];
-    let before = valid_view(&base);
-    for (what, event) in never_appearing() {
-        let mut events = base.to_vec();
-        events.push(event);
-        let folded = run_with(&events, FoldOptions { defer: false });
-        assert_eq!(
-            errors(&folded),
-            [(Rule::TargetMissing, "event e9".to_string())],
-            "{what}"
-        );
-        assert_eq!(view(&folded), &before, "{what}");
-    }
-}
-
-#[test]
-fn without_deferral_a_skipped_event_is_not_applied_when_its_target_appears_later() {
-    let folded = run_with(
-        &[
-            diff("e0", 0),
-            status("e1", 1, "c1", "resolved", None),
-            reply("e2", 2, "c2", "c1"),
-            root("e3", 3, "c1"),
-        ],
-        FoldOptions { defer: false },
-    );
-    assert_eq!(
-        errors(&folded),
-        [
-            (Rule::TargetMissing, "event e1".to_string()),
-            (Rule::TargetMissing, "event e2".to_string())
-        ]
-    );
-    let view = view(&folded);
-    assert_eq!(ids(view, "comments"), ["c1"]);
-    assert!(find(view, "comments", "c1").get("status").is_none());
-}
-
-#[test]
 fn comment_replying_to_itself_never_appears() {
     let folded = run(&[
         diff("e0", 0),
@@ -1263,8 +1284,8 @@ fn parse_log_reports_bad_lines_by_number_and_leaves_them_out() {
         found,
         [
             (Rule::InvalidJson, "line 2"),
-            (Rule::InvalidJson, "line 4"),
-            (Rule::InvalidJson, "line 5"),
+            (Rule::EventSchema, "line 4"),
+            (Rule::EventSchema, "line 5"),
             (Rule::EventSchema, "line 6"),
             (Rule::InvalidJson, "line 8"),
         ]
@@ -1282,7 +1303,9 @@ fn parse_log_reports_bad_lines_by_number_and_leaves_them_out() {
 #[test]
 fn fold_reports_events_that_were_never_schema_checked_instead_of_panicking() {
     let actor = json!({ "name": "sjors", "type": "human" });
+    // A diff first, or every event but a diff would wait for one, unexamined.
     let events = [
+        diff("e0", 0),
         json!(null),
         json!([]),
         json!({}),
@@ -1300,11 +1323,11 @@ fn fold_reports_events_that_were_never_schema_checked_instead_of_panicking() {
         json!({ "eid": "k", "type": "launch", "at": ts(1), "actor": actor }),
         json!({ "eid": "l", "type": "diff", "at": ts(1) }),
     ];
-    let folded = fold(&events, FoldOptions::default());
-    assert!(folded.view.is_none());
+    let folded = fold(&events);
+    assert!(folded.view.is_some());
     assert_eq!(
         folded.diagnostics.len(),
-        events.len(),
+        events.len() - 1,
         "{:?}",
         folded.diagnostics
     );
@@ -1322,14 +1345,14 @@ fn fold_reports_events_that_were_never_schema_checked_instead_of_panicking() {
 fn to_pretty_is_two_space_json_with_a_trailing_newline_and_unescaped_text() {
     assert_eq!(
         to_pretty(&json!({ "b": [0.0, 0.55, 1], "a": "é × 😀", "c": {}, "d": [] })),
-        "{\n  \"b\": [\n    0.0,\n    0.55,\n    1\n  ],\n  \"a\": \"é × 😀\",\n  \"c\": {},\n  \"d\": []\n}\n"
+        "{\n  \"b\": [\n    0,\n    0.55,\n    1\n  ],\n  \"a\": \"é × 😀\",\n  \"c\": {},\n  \"d\": []\n}\n"
     );
 }
 
 // ---- the state the append step works on ----
 
 #[test]
-fn state_applies_one_event_strictly_and_answers_lookups() {
+fn state_applies_one_event_and_answers_lookups() {
     let agent = json!({ "name": "security-review", "type": "agent", "version": "1.2" });
     let define = |eid: &str, actor: &Value, definition: Value| {
         by(
@@ -1351,7 +1374,7 @@ fn state_applies_one_event_strictly_and_answers_lookups() {
         ),
         reply("e4", 4, "c2", "c1"),
     ];
-    let (mut state, diagnostics) = fold_state(&log, FoldOptions::default());
+    let (mut state, diagnostics) = fold_state(&log);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 
     let c1 = state.comment("c1").unwrap();
@@ -1363,7 +1386,7 @@ fn state_applies_one_event_strictly_and_answers_lookups() {
     assert!(state.review("c1").is_none());
     assert_eq!(
         state.definition("risk").unwrap()["defined_by"],
-        "security-review"
+        "security-review@1.2"
     );
     assert!(state.definition("noise").is_none());
 
@@ -1372,27 +1395,32 @@ fn state_applies_one_event_strictly_and_answers_lookups() {
     };
     let before = state.view();
     assert_eq!(
-        rules(state.apply(&status("n1", 10, "c9", "resolved", None), false)),
-        [(Rule::TargetMissing, "event n1".to_string())]
+        rules(state.apply(&status("n1", 10, "c9", "resolved", None))),
+        no_errors(),
+        "it waits for c9"
     );
     assert_eq!(
-        rules(state.apply(&status("n2", 10, "c2", "resolved", None), false)),
+        rules(state.apply(&status("n2", 10, "c2", "resolved", None))),
         [(Rule::StatusOnReply, "event n2".to_string())]
     );
     assert_eq!(
-        rules(state.apply(&anchor("n3", 10, "c2", json!({ "path": "a.kt" })), false)),
+        rules(state.apply(&anchor("n3", 10, "c2", json!({ "path": "a.kt" })))),
         [(Rule::AnchorOnReply, "event n3".to_string())]
     );
-    assert_eq!(state.view(), before, "refused events change nothing");
     assert_eq!(
-        rules(state.apply(&root("n4", 10, "c9"), false)),
-        no_errors(),
-        "strict mode parks nothing, so c9 appearing does not bring n1 back"
+        state.view(),
+        before,
+        "refused and waiting events change nothing"
     );
-    assert!(state.comment("c9").unwrap().get("status").is_none());
+    assert_eq!(rules(state.apply(&root("n4", 10, "c9"))), no_errors());
+    assert_eq!(
+        state.comment("c9").unwrap()["status"],
+        "resolved",
+        "c9 appearing brings n1 back"
+    );
 
     assert_eq!(
-        rules(state.apply(&status("n5", 11, "c1", "resolved", None), false)),
+        rules(state.apply(&status("n5", 11, "c1", "resolved", None))),
         no_errors()
     );
     assert_eq!(state.comment("c1").unwrap()["status"], "resolved");
@@ -1401,56 +1429,55 @@ fn state_applies_one_event_strictly_and_answers_lookups() {
         "resolved"
     );
 
-    let same_by_default = define("n6", &agent, json!({ "description": "d", "id": "risk" }));
-    let same_spelled_out = define(
-        "n7",
-        &json!({ "name": "sjors", "type": "human" }),
-        json!({ "id": "risk", "description": "d", "defined_by": "security-review" }),
-    );
+    // A definition's meaning is its description and bands: whoever repeats it, with whatever
+    // `defined_by` or `x_` fields, reuses it.
+    let human = json!({ "name": "sjors", "type": "human" });
+    let reuses = [
+        define("n6", &agent, json!({ "description": "d", "id": "risk" })),
+        define(
+            "n7",
+            &human,
+            json!({ "id": "risk", "description": "d", "defined_by": "security-review@1.2" }),
+        ),
+        define("n9", &human, json!({ "id": "risk", "description": "d" })),
+        define(
+            "n12",
+            &human,
+            json!({ "id": "risk", "description": "d", "defined_by": "sjors" }),
+        ),
+        define(
+            "n13",
+            &agent,
+            json!({ "id": "risk", "description": "d", "x_note": "more" }),
+        ),
+    ];
+    let definition = state.definition("risk").cloned();
+    for reuse in reuses {
+        assert_eq!(rules(state.apply(&reuse)), no_errors(), "{reuse}");
+        assert_eq!(state.definition("risk").cloned(), definition, "{reuse}");
+    }
     let other_text = define(
         "n8",
         &agent,
         json!({ "id": "risk", "description": "other" }),
     );
-    // `defined_by` only counts when the event states it: someone else repeating the
-    // definition without it reuses the definition.
-    let reuse_by_other = define(
-        "n9",
-        &json!({ "name": "sjors", "type": "human" }),
-        json!({ "id": "risk", "description": "d" }),
-    );
-    let other_definer = define(
-        "n12",
-        &json!({ "name": "sjors", "type": "human" }),
-        json!({ "id": "risk", "description": "d", "defined_by": "sjors" }),
-    );
-    let extra_field = define(
-        "n13",
-        &agent,
-        json!({ "id": "risk", "description": "d", "x_note": "more" }),
-    );
-    let new_id = define("n10", &agent, json!({ "id": "noise", "description": "n" }));
-    assert!(state.conflicting_definition(&same_by_default).is_none());
-    assert!(state.conflicting_definition(&same_spelled_out).is_none());
     assert_eq!(
-        state.conflicting_definition(&other_text),
-        state.definition("risk")
+        rules(state.apply(&other_text)),
+        [(Rule::TagRedefined, "event n8".to_string())]
     );
-    assert!(state.conflicting_definition(&reuse_by_other).is_none());
-    assert!(state.conflicting_definition(&other_definer).is_some());
-    assert!(state.conflicting_definition(&extra_field).is_some());
-    assert!(state.conflicting_definition(&new_id).is_none());
-    assert!(
-        state
-            .conflicting_definition(&root("n11", 12, "c10"))
-            .is_none()
+    assert_eq!(state.definition("risk").cloned(), definition);
+    let new_id = define("n10", &agent, json!({ "id": "noise", "description": "n" }));
+    assert_eq!(rules(state.apply(&new_id)), no_errors());
+    assert_eq!(
+        state.definition("noise").unwrap()["defined_by"],
+        "security-review@1.2"
     );
 }
 
 #[test]
 fn state_without_diff_has_no_view() {
-    let (state, diagnostics) = fold_state(&[root("e1", 1, "c1")], FoldOptions::default());
+    let (state, diagnostics) = fold_state(&[root("e1", 1, "c1")]);
     assert!(diagnostics.is_empty());
     assert!(state.view().is_none());
-    assert!(state.comment("c1").is_some());
+    assert!(state.comment("c1").is_none(), "it waits for the diff");
 }

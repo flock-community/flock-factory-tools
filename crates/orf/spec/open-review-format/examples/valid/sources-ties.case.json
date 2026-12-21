@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "Two sources with events at one instant. The sources are taken in the order of their eids (`e1, a2, a1` before `e1, b1, b2`), whichever is read first; inside a source the events keep their order.",
+  "expect": [],
+  "view": true
+}

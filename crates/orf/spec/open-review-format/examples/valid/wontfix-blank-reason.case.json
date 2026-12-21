@@ -1,0 +1,18 @@
+{
+  "case": "view",
+  "about": "Three `wontfix` threads whose reason is `null`, empty, or spaces and a tab: none is a reason.",
+  "expect": [
+    {
+      "code": "wontfix-without-reason",
+      "severity": "warning"
+    },
+    {
+      "code": "wontfix-without-reason",
+      "severity": "warning"
+    },
+    {
+      "code": "wontfix-without-reason",
+      "severity": "warning"
+    }
+  ]
+}

@@ -365,7 +365,10 @@ fn every_root_only_field_on_a_reply_is_an_error() {
             "start_line",
             json!({ "path": "a.kt", "side": "RIGHT", "line": 2, "start_side": "RIGHT", "start_line": 1 }),
         ),
-        ("selected_text", json!({ "selected_text": "x" })),
+        (
+            "selected_text",
+            json!({ "path": "a.kt", "side": "RIGHT", "line": 1, "selected_text": "x" }),
+        ),
         ("status", json!({ "status": "resolved" })),
         ("status_reason", json!({ "status_reason": "why" })),
     ];

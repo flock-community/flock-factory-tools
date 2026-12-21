@@ -1,0 +1,46 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "risk",
+        "description": "How risky the change is"
+      }
+    ]
+  },
+  "comments": [
+    {
+      "id": "g1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "",
+      "path": "gone.kt",
+      "side": "RIGHT",
+      "line": 99,
+      "tags": [
+        {
+          "id": "risk",
+          "by": "sjors",
+          "head": "earlier",
+          "value": 0.2
+        }
+      ]
+    },
+    {
+      "id": "g2",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "",
+      "path": "gone.kt"
+    }
+  ]
+}

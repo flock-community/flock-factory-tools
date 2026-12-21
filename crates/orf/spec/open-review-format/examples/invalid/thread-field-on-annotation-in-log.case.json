@@ -1,0 +1,23 @@
+{
+  "case": "fold",
+  "about": "A `status` and an `applied` event on the annotation `g1`, and a second annotation written with `blocking` and `to`: none is applied.",
+  "expect": [
+    {
+      "code": "thread-field-on-annotation",
+      "severity": "error"
+    },
+    {
+      "code": "thread-field-on-annotation",
+      "severity": "error"
+    },
+    {
+      "code": "thread-field-on-annotation",
+      "severity": "error"
+    },
+    {
+      "code": "thread-field-on-annotation",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

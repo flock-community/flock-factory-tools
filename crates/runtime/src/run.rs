@@ -31,6 +31,9 @@ pub struct NewRun<'a> {
     pub ticket: Option<&'a str>,
     /// The run's branch.
     pub branch: &'a str,
+    /// The branch the product repository had checked out when the run started; `None` on a
+    /// detached HEAD. The pull request goes there when the remote has it.
+    pub started_from: Option<&'a str>,
 }
 
 /// `run status`.
@@ -115,6 +118,7 @@ pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store,
             },
             ticket: new.ticket.map(str::to_string),
             branch: new.branch.to_string(),
+            started_from: new.started_from.map(str::to_string),
             input: new.input.to_string(),
             input_file: new.input_file.map(str::to_string),
         },
@@ -231,6 +235,7 @@ pub fn publish(
     let request = PublishRequest {
         run: state.id.clone(),
         branch: state.branch.clone(),
+        started_from: state.started_from.clone(),
         base,
         head,
         ticket: state.ticket.clone(),

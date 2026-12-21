@@ -28,10 +28,10 @@ A **check** is evaluated by the runtime, never by a worker. One of:
 | Check | Passes when |
 |---|---|
 | `{ run: "<command>" }` | The command exits 0 in the run's workspace. `timeout` (seconds) MAY be set |
-| `{ orf: "no-open-blocking" }` | The run's review has no thread root with `blocking: true` and status `open`. No `status` is `open`; no `blocking` is not blocking |
+| `{ orf: "no-open-blocking" }` | The run's review has no open thread with `blocking: true`. A thread is open unless its status is `resolved` or `wontfix`: no `status` is open, and so is `orphaned`. No `blocking` is not blocking. An annotation (empty body, no kind) is not a thread |
 | `{ orf: "no-own-open-blocking" }` | The same, counting only thread roots whose author is this stage's worker. For a stage that comes before another reviewer's next turn: only a thread's author closes it, so a check that counts everyone's threads there can never pass |
-| `{ orf: { tagBelow: { id: "<tag>", value: <0–1> } } }` | The tag has at least one value, and every value of that tag, on the diff and on open thread roots, is below `value`: strictly less, from every `by`, for exactly that tag id. A tag without a value doesn't count |
-| `{ orf: { hasTag: "<tag>" } }` | The tag has at least one value, on the diff or on an open thread root. For a stage whose job is to grade: without it a worker that wrote nothing passes unnoticed |
+| `{ orf: { tagBelow: { id: "<tag>", value: <0–1> } } }` | The tag has at least one value that counts, and every such value is below `value`: strictly less, from every `by`, for exactly that tag id. What counts: the tags on the diff and on annotations that were given to the diff's current head, and the tags on open thread roots. A tag of an earlier head is stale and doesn't count, nor does a tag without a value. So a grade stops deciding an edge as soon as a later stage changes the code |
+| `{ orf: { hasTag: "<tag>" } }` | The tag has at least one value that counts, as for `tagBelow`. For a stage whose job is to grade: without it a worker that wrote nothing passes unnoticed. As an edge condition it asks whether the grades are still those of the current head |
 
 The output of a failed `run` check (last 200 lines) and the failing ORF threads are passed as input to the stage that handles the failure.
 

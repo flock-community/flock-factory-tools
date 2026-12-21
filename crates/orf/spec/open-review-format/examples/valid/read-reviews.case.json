@@ -1,0 +1,5 @@
+{
+  "case": "read",
+  "about": "The diff is at `h2`. A review of `h1` is stale. Of the reviews by one author, the last in the view is the current one and the earlier ones are superseded; an author is its `name`, whatever its version.",
+  "expect": []
+}

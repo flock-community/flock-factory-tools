@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "An `untag` for a tag that is not on the diff.",
+  "expect": [
+    {
+      "code": "target-missing",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

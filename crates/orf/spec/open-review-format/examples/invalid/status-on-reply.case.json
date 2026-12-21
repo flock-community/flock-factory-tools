@@ -1,10 +1,11 @@
 {
   "case": "fold",
-  "about": "A status event whose comment `c2` is a reply.",
+  "about": "A status event whose comment `c2` is a reply; it is not applied.",
   "expect": [
     {
       "code": "status-on-reply",
       "severity": "error"
     }
-  ]
+  ],
+  "view": true
 }

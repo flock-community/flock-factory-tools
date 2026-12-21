@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "A reply to `g1`, which is an annotation: an annotation is not a thread.",
+  "expect": [
+    {
+      "code": "reply-to-annotation",
+      "severity": "error"
+    }
+  ]
+}

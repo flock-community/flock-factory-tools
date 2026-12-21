@@ -1,0 +1,11 @@
+{
+  "case": "append",
+  "about": "A second definition of `risk` with the same description and other bands.",
+  "expect": [
+    {
+      "code": "tag-redefined",
+      "severity": "error"
+    }
+  ],
+  "refused": true
+}

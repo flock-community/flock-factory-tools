@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "A definition, a tag on the diff and a comment with a tag all carry an earlier `at` than the first `diff` event; they are applied right after it, in their own order, and their tags get its head.",
+  "expect": [],
+  "view": true
+}

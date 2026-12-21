@@ -1,0 +1,6 @@
+{
+  "case": "append",
+  "about": "The log holds a line that is not JSON and a second comment `c1`, which no fold applies. It can still be appended to.",
+  "expect": [],
+  "refused": false
+}

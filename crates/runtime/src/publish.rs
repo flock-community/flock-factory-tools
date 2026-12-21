@@ -455,24 +455,16 @@ fn review_summary(text: &str) -> String {
     } else {
         let _ = writeln!(out, "- Verdicts: {}", reviews.join(", "));
     }
-    let roots: Vec<&serde_json::Value> = view["comments"]
+    let open = review::open_roots(&view).count();
+    // A grade on every hunk is not that many threads left open for the person who merges.
+    let grades = view["comments"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|comment| comment["reply_to"].is_null())
-        .filter(|comment| matches!(comment["status"].as_str(), None | Some("open")))
-        .collect();
-    // A grade on every hunk is not that many threads left open for the person who merges.
-    let grades = roots
-        .iter()
-        .filter(|comment| orf::is_grade(comment, orf::DEFAULT_TAG))
+        .filter(|comment| orf::is_grade(comment, orf::DEFAULT_TAG, head))
         .count();
     let blocking = orf::no_open_blocking(&view).len();
-    let _ = writeln!(
-        out,
-        "- Open threads: {}, blocking: {blocking}",
-        roots.len() - grades
-    );
+    let _ = writeln!(out, "- Open threads: {open}, blocking: {blocking}");
     let _ = writeln!(out, "- Grades: {grades}");
     out
 }
@@ -506,7 +498,12 @@ impl GitPublisher {
                 format!("`gh api {REPOSITORY}` named no {what}: is this repository on GitHub?")
             })
         };
-        let base = field(&repository["default_branch"], "default branch")?;
+        let default = field(&repository["default_branch"], "default branch")?;
+        // DESIGN §3 rule 11: back to the branch the run started from, when the remote has it.
+        let base = match &request.started_from {
+            Some(branch) if self.origin_has_branch(branch) => branch.clone(),
+            _ => default,
+        };
         let owner = field(&repository["owner"]["login"], "owner")?;
         // Closed and merged ones too: a branch that had its pull request gets no second one.
         let listed = format!(
@@ -594,6 +591,18 @@ impl GitPublisher {
                         .any(|line| line.split_once('\t') == Some((here.trim(), name))))
             })
             .collect()
+    }
+
+    fn origin_has_branch(&self, branch: &str) -> bool {
+        unlocated(Command::new("git").arg("-C").arg(&self.repo))
+            .args(["ls-remote", "--exit-code", "origin"])
+            .arg(format!("refs/heads/{branch}"))
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
     }
 
     fn push(&self, refs: &[&str]) -> Result<(), String> {

@@ -58,6 +58,8 @@ rules! {
     ReviewIdMissing => "review-id-missing", Error;
     ReplyToCycle => "reply-to-cycle", Error;
     RootOnlyFieldOnReply => "root-only-field-on-reply", Error;
+    ThreadFieldOnAnnotation => "thread-field-on-annotation", Error;
+    ReplyToAnnotation => "reply-to-annotation", Error;
     StartLineAfterLine => "start-line-after-line", Error;
     SuggestionWithoutLine => "suggestion-without-line", Error;
     TagDefinedTwice => "tag-defined-twice", Error;
@@ -71,10 +73,11 @@ rules! {
     TagUndefined => "tag-undefined", Warning;
     TagNotNamespacedOrCore => "tag-not-namespaced-or-core", Warning;
     PathNotInDiff => "path-not-in-diff", Error;
-    LineNotInHunk => "line-not-in-hunk", Error;
-    StartLineNotInHunk => "start-line-not-in-hunk", Error;
+    LineNotInFile => "line-not-in-file", Error;
+    SelectedTextMismatch => "selected-text-mismatch", Error;
     InvalidJson => "invalid-json", Error;
     EventSchema => "event-schema", Error;
+    ByNotActor => "by-not-actor", Error;
     EidReused => "eid-reused", Error;
     TargetNeverAppeared => "target-never-appeared", Error;
     StatusOnReply => "status-on-reply", Error;

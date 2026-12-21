@@ -1,0 +1,2 @@
+{"eid":"e1","type":"diff","at":"2026-12-18T10:00:00+01:00","actor":{"name":"sjors","type":"human"},"diff":{"base":"main","head":"abc"}}
+{"eid":"e2","type":"comment","at":"2026-12-18T10:01:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c1","body":"caf\u00e9 \/ \"quoted\" back\\slash tab\t line\nfeed return\r bell\u0007 unit\u001F del\u007f sep\u2028 clef\ud834\udd1e \u65e5\u672c","x_\u006bey":"\b\f"}}

@@ -7,7 +7,7 @@ mod common;
 
 use std::fs;
 
-use common::{World, done, exit, fixture};
+use common::{World, done, exit, fixture, graded_last};
 use runtime::{ItemKind, Progress, Status};
 
 fn section<'a>(input: &'a str, title: &str) -> Option<&'a str> {
@@ -63,13 +63,14 @@ fn an_edge_condition_that_did_not_hold_is_the_route_it_chose_in_the_input_and_th
 
 #[test]
 fn an_edge_condition_that_held_names_the_stage_it_sent_the_run_to() {
-    let w = World::new("route-held");
+    // The grading stage carries the edge: nothing changes the code between grade and edge.
+    let w = World::with("route-held", graded_last(), None);
     w.deliver(0.1);
     assert_eq!(w.drive(), Progress::Waiting);
     let merge = w.launcher.stage("merge").pop().unwrap().input;
     let routes = section(&merge, "Routes").expect("the routes");
     assert!(
-        routes.contains("- `qa-run`, round 1: `orf: tag-below risk 0.3` held → `review-light`"),
+        routes.contains("- `risk`, round 1: `orf: tag-below risk 0.3` held → `review-light`"),
         "{routes}"
     );
 }
@@ -258,6 +259,7 @@ fn headings_in_the_run_input_sit_under_run_input() {
             input_file: Some("DEMO-7.md"),
             ticket: Some("DEMO-7"),
             branch: "factory/run-2",
+            started_from: None,
         },
         w.clock.as_ref(),
     )

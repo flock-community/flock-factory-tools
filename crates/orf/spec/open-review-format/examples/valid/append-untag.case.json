@@ -1,0 +1,6 @@
+{
+  "case": "append",
+  "about": "`sjors` removes his own tag from the diff.",
+  "expect": [],
+  "refused": false
+}

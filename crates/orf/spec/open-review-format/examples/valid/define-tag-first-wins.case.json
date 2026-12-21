@@ -1,6 +1,0 @@
-{
-  "case": "fold",
-  "about": "Two definitions of `risk`; the one with the earlier `at` wins, though it comes later in the log, and the other is ignored.",
-  "expect": [],
-  "view": true
-}

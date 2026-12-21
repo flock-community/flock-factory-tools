@@ -1,10 +1,11 @@
 {
   "case": "fold",
-  "about": "Two comment events add a comment with the id `c1`; the folded view is invalid.",
+  "about": "Two comment events add a comment with the id `c1`; the second is not applied, and the reply and the status that follow go to the first.",
   "expect": [
     {
       "code": "duplicate-comment-id",
       "severity": "error"
     }
-  ]
+  ],
+  "view": true
 }

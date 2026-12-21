@@ -1,10 +1,15 @@
 {
   "case": "fold",
-  "about": "The eid `e2` is used for two different comment events.",
+  "about": "The eid `e2` is used for two different comment events with the same `at`: neither is applied, and each is reported.",
   "expect": [
     {
       "code": "eid-reused",
       "severity": "error"
+    },
+    {
+      "code": "eid-reused",
+      "severity": "error"
     }
-  ]
+  ],
+  "view": true
 }

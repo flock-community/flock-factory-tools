@@ -1,0 +1,10 @@
+{
+  "case": "anchors",
+  "about": "A comment on the old side of a new file, which has no old side.",
+  "expect": [
+    {
+      "code": "line-not-in-file",
+      "severity": "error"
+    }
+  ]
+}

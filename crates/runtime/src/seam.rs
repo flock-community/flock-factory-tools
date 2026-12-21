@@ -322,6 +322,8 @@ pub struct PublishRequest {
     pub run: String,
     /// The run's branch.
     pub branch: String,
+    /// The branch checked out when the run started, if any.
+    pub started_from: Option<String>,
     /// The commit the run started from.
     pub base: String,
     /// The branch head.

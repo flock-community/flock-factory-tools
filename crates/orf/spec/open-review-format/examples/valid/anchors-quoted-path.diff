@@ -1,0 +1,6 @@
+diff --git "a/sp\303\244t/a b.kt" "b/sp\303\244t/a b.kt"
+--- "a/sp\303\244t/a b.kt"
++++ "b/sp\303\244t/a b.kt"
+@@ -1 +1 @@
+-old
++new

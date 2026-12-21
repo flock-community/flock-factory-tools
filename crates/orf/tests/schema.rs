@@ -136,6 +136,44 @@ fn comment_with_line_but_no_path_fails() {
     assert!(!validate_event_schema(&c).is_empty());
 }
 
+/// Numbers keep their text through parsing (serde_json's `arbitrary_precision`); the schema
+/// must still judge them by value.
+#[test]
+fn numbers_kept_as_written_are_still_judged_by_value() {
+    let tag = |value: &str| -> Value {
+        let text = format!(
+            r#"{{"eid":"e1","type":"tag","at":"2026-12-18T10:00:00+01:00","actor":{{"name":"sjors","type":"human"}},"target":"diff","tag":{{"id":"risk","by":"sjors","value":{value}}}}}"#
+        );
+        serde_json::from_str(&text).unwrap()
+    };
+    for ok in ["0", "0.50", "1", "1.0", "0e0", "5e-1", "-0.0"] {
+        assert_eq!(
+            render(&validate_event_schema(&tag(ok))),
+            Vec::<String>::new(),
+            "{ok}"
+        );
+    }
+    for bad in ["1.50", "-0.1", "1.0000000001", "2e0"] {
+        assert!(!validate_event_schema(&tag(bad)).is_empty(), "{bad}");
+    }
+    let line = |line: &str| -> Value {
+        let text = format!(
+            r#"{{"eid":"e1","type":"anchor","at":"2026-12-18T10:00:00+01:00","actor":{{"name":"sjors","type":"human"}},"comment":"c1","anchor":{{"path":"a.kt","side":"RIGHT","line":{line}}}}}"#
+        );
+        serde_json::from_str(&text).unwrap()
+    };
+    for ok in ["3", "3.0", "1"] {
+        assert_eq!(
+            render(&validate_event_schema(&line(ok))),
+            Vec::<String>::new(),
+            "{ok}"
+        );
+    }
+    for bad in ["3.5", "0", "-1", "\"3\""] {
+        assert!(!validate_event_schema(&line(bad)).is_empty(), "{bad}");
+    }
+}
+
 fn files_under(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in fs::read_dir(root).unwrap() {

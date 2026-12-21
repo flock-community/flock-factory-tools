@@ -1325,7 +1325,7 @@ fn review_append_gives_a_review_the_diffs_head_and_status_shows_tags() {
     let status = env.ok(&["run", "status", &run]);
     assert!(
         status.contains(
-            "  c-tags (): \n    tag `attention` 0.9 by ticket-writer@1.0.0: Currency assumed.\n"
+            "other annotations:\n  c-tags\n    tag `attention` 0.9 by ticket-writer@1.0.0: Currency assumed.\n"
         ),
         "{status}"
     );
@@ -1750,6 +1750,65 @@ fn status_lists_grades_apart_from_open_threads() {
     assert!(!open.contains("g-price"), "{open}");
 }
 
+/// The `base` of the pull request the fake `gh` was asked to open.
+fn asked_base(env: &Env) -> Value {
+    let gh = env.gh_calls();
+    let open = gh
+        .iter()
+        .find(|call| call["args"].as_array().unwrap().iter().any(|a| a == "POST"))
+        .expect("a pull request was opened");
+    serde_json::from_str::<Value>(open["stdin"].as_str().unwrap()).unwrap()["base"].clone()
+}
+
+#[test]
+fn the_pull_request_goes_to_the_branch_the_run_started_from_when_the_remote_has_it() {
+    let env = Env::new("publish-base-start");
+    let origin = env.origin();
+    env.git(&["push", "-q", "origin", "main"]);
+    fs::write(env.root.join("gh.jsonl.default-branch"), "other\n").unwrap();
+    env.without_gh.set(true);
+    env.plays(deliver_plays());
+    let run = env.start(&[]);
+    assert_eq!(env.of(&run, "run-created")[0]["started_from"], "main");
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+    assert!(env.git_in(&origin, &["rev-parse", "main"]).len() > 1);
+    // `run publish` opens it later, by the same rule.
+    env.without_gh.set(false);
+    let later = env.run(&["run", "publish", &run]);
+    assert_eq!(later.code, 0, "{}\n{}", later.stdout, later.stderr);
+    assert_eq!(asked_base(&env), "main");
+}
+
+#[test]
+fn the_pull_request_goes_to_the_default_branch_when_the_remote_lacks_the_starting_one() {
+    let env = Env::new("publish-base-default");
+    env.origin();
+    env.git(&["switch", "-q", "-c", "feature"]);
+    fs::write(env.root.join("gh.jsonl.default-branch"), "other\n").unwrap();
+    env.plays(deliver_plays());
+    let run = env.start(&[]);
+    assert_eq!(env.of(&run, "run-created")[0]["started_from"], "feature");
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+    assert_eq!(asked_base(&env), "other");
+}
+
+#[test]
+fn a_run_started_on_a_detached_head_records_no_branch_and_goes_to_the_default() {
+    let env = Env::new("publish-base-detached");
+    env.origin();
+    env.git(&["push", "-q", "origin", "main"]);
+    env.git(&["switch", "-q", "--detach", "main"]);
+    fs::write(env.root.join("gh.jsonl.default-branch"), "other\n").unwrap();
+    env.plays(deliver_plays());
+    let run = env.start(&[]);
+    assert!(env.of(&run, "run-created")[0].get("started_from").is_none());
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+    assert_eq!(asked_base(&env), "other");
+}
+
 #[test]
 fn without_gh_the_branch_is_pushed_and_run_publish_opens_the_pull_request_later() {
     let env = Env::new("publish-no-gh");
@@ -2064,7 +2123,7 @@ fn a_person_closes_a_thread_and_a_waiting_run_keeps_waiting() {
         .unwrap();
     assert_eq!(
         status["actor"],
-        json!({ "name": "Product Owner", "type": "human" })
+        json!({ "name": "Product-Owner", "type": "human", "x_display_name": "Product Owner" })
     );
     assert_eq!(status["comment"], "c-1");
     assert_eq!(status["status"], "wontfix");
@@ -2165,8 +2224,8 @@ fn the_factorys_tags_are_in_the_folded_view_and_a_worker_cannot_redefine_one() {
     assert_eq!(
         view["definitions"]["tags"],
         json!([{ "id": "risk", "description": "How carefully to read.",
-                 "bands": [{ "min": 0.0, "max": 0.5, "meaning": "Skim" },
-                           { "min": 0.5, "max": 1.0, "meaning": "Read carefully" }],
+                 "bands": [{ "min": 0, "max": 0.5, "meaning": "Skim" },
+                           { "min": 0.5, "max": 1, "meaning": "Read carefully" }],
                  "defined_by": "flock-factory@2.0.0" }])
     );
     env.answer(gate["id"].as_str().unwrap(), "approved", None);

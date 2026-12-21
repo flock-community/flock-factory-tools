@@ -12,13 +12,13 @@
         "description": "How risky the change is",
         "bands": [
           {
-            "min": 0.0,
+            "min": 0,
             "max": 0.4,
             "meaning": "m"
           },
           {
             "min": 0.5,
-            "max": 1.0,
+            "max": 1,
             "meaning": "m"
           }
         ]

@@ -1,0 +1,34 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "main",
+    "head": "abc"
+  },
+  "definitions": {
+    "tags": [
+      {
+        "id": "risk",
+        "description": "How risky the change is"
+      }
+    ]
+  },
+  "comments": [
+    {
+      "id": "g1",
+      "author": {
+        "name": "sjors",
+        "type": "human"
+      },
+      "body": "",
+      "path": "src/b.kt",
+      "tags": [
+        {
+          "id": "risk",
+          "by": "sjors",
+          "head": "abc"
+        }
+      ]
+    }
+  ]
+}

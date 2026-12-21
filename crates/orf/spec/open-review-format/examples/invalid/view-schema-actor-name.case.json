@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "An author whose name holds a space: a name has no white space and no `@`.",
+  "expect": [
+    {
+      "code": "view-schema",
+      "severity": "error"
+    }
+  ]
+}

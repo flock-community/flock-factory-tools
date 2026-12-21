@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "The view writes every number in one form, from its exact value: no exponent, no trailing zeros, no minus on zero (`5E-1` is `0.5`, `1e2` is `100`, `-0.0` is `0`, `0.10e1` is `1`), and every digit of a long number is kept. Numbers are equal by value, so the second `e3`, which spells its numbers differently, is the same event and is dropped.",
+  "expect": [],
+  "view": true
+}

@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "An anchor event would turn `c1` into a file comment while its thread holds a suggestion; it is not applied and `c1` keeps its line.",
+  "expect": [
+    {
+      "code": "suggestion-without-line",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

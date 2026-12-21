@@ -1,0 +1,15 @@
+{
+  "case": "fold",
+  "about": "A reply to the annotation `g1` is not applied, so the reply to that reply never finds its target.",
+  "expect": [
+    {
+      "code": "reply-to-annotation",
+      "severity": "error"
+    },
+    {
+      "code": "target-never-appeared",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

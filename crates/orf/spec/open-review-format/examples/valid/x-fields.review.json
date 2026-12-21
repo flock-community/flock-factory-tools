@@ -17,8 +17,8 @@
         "x_color": "red",
         "bands": [
           {
-            "min": 0.0,
-            "max": 1.0,
+            "min": 0,
+            "max": 1,
             "meaning": "Anything",
             "x_band": 1
           }
@@ -46,7 +46,8 @@
     {
       "id": "risk",
       "by": "sjors",
-      "x_why": "w"
+      "x_why": "w",
+      "head": "abc"
     }
   ],
   "comments": [
@@ -58,14 +59,18 @@
       },
       "timestamp": "2026-12-18T10:03:00+01:00",
       "x_c": "v",
+      "x_moved": 1,
       "body": "A root.",
       "tags": [
         {
           "id": "risk",
           "by": "sjors",
-          "x_t": true
+          "x_t": true,
+          "head": "abc"
         }
-      ]
+      ],
+      "path": "b.kt",
+      "x_from": "a.kt"
     }
   ]
 }

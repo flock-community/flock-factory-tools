@@ -1,0 +1,6 @@
+{
+  "case": "append",
+  "about": "Another actor repeats the description and bands of `risk` under her own `defined_by`, with the bands written as `0` and `0.50`: the same meaning, so reuse.",
+  "expect": [],
+  "refused": false
+}

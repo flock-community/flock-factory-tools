@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "Uncommitted work is reviewed in two states, `WORKTREE` and `WORKTREE:2`. `applied_in` names the state a change was made in, on the root and on a reply.",
+  "expect": [],
+  "view": true
+}

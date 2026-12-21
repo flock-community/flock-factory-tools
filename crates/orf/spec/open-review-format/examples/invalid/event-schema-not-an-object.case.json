@@ -1,0 +1,19 @@
+{
+  "case": "fold",
+  "about": "Three lines that are JSON but not an object: an array, a string and `null`. None is an event.",
+  "expect": [
+    {
+      "code": "event-schema",
+      "severity": "error"
+    },
+    {
+      "code": "event-schema",
+      "severity": "error"
+    },
+    {
+      "code": "event-schema",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

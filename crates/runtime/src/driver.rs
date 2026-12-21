@@ -353,6 +353,7 @@ impl<'a> Driver<'a> {
         Ok(PublishRequest {
             run: self.state.id.clone(),
             branch: self.state.branch.clone(),
+            started_from: self.state.started_from.clone(),
             base: self.state.base.clone().unwrap_or_else(|| head.clone()),
             head,
             ticket: self.state.ticket.clone(),
