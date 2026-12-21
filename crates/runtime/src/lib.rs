@@ -36,17 +36,17 @@ pub use program::{
     CHECK_TIMEOUT, INTERRUPT_GRACE, ProgramLauncher, ShellCommands, WORKER_TIMEOUT, WorkerRun,
     not_started, run_worker,
 };
-pub use publish::{GitPublisher, Spent, pull_request};
+pub use publish::{GitPublisher, Spent, pull_request, result};
 pub use review::{current_annotations, fill_head, open_threads, sign};
 pub use run::{
     FailedCheck, NewRun, StatusReport, answer, close, create, pending_closes, publish, questions,
     status,
 };
 pub use seam::{
-    Answered, AnyPath, Clock, CommandRequest, CommandResult, Commands, Denial, Ids, LaunchRequest,
-    LaunchResult, Launcher, Missing, Processes, PsProcesses, Publication, PublishRequest,
-    Publisher, Purpose, RandomIds, Resume, Review, SeamError, SeamResult, SystemClock,
-    WorkerProgram, Workspace, WriteRules,
+    Answered, AnyPath, ChangedFile, Clock, CommandRequest, CommandResult, Commands, Denial, Ids,
+    LaunchRequest, LaunchResult, Launcher, Missing, Processes, PsProcesses, Publication,
+    PublishRequest, Publisher, Purpose, RandomIds, Resume, Review, SeamError, SeamResult,
+    SystemClock, WorkerProgram, Workspace, WriteRules,
 };
 pub use state::{
     Answer, AnswerSource, Cause, CheckRan, ClosedThread, DriveOptions, END, FactoryRef, Item,

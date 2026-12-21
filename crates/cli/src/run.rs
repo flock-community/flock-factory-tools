@@ -676,13 +676,13 @@ fn publish(run: Option<String>) -> Result<u8, Fail> {
     let repo = product()?;
     let store = resolve_or_last(&repo, run)?;
     let publisher = GitPublisher::new(&repo);
+    let state = store.state()?;
+    let review = RefReview::new(&repo, &state.id).map_err(|e| Fail::usage(e.to_string()))?;
     let before = store.events()?.len();
-    let publication =
-        runtime::publish(&store, &publisher, &PsProcesses, &SystemClock).map_err(|error| {
-            match error {
-                Error::Refused(message) => Fail(1, message),
-                other => other.into(),
-            }
+    let publication = runtime::publish(&store, &publisher, &review, &PsProcesses, &SystemClock)
+        .map_err(|error| match error {
+            Error::Refused(message) => Fail(1, message),
+            other => other.into(),
         })?;
     let events = store.events()?;
     match events.get(before..) {

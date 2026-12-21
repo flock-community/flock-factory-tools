@@ -186,6 +186,48 @@ fn has_tag_passes_when_the_tag_has_a_value_on_the_diff_or_an_open_thread() {
 }
 
 #[test]
+fn every_hunk_names_each_hunk_without_a_grade() {
+    let graded = example("graded.review.jsonl");
+    let diff = example("graded.diff");
+    assert_eq!(
+        orf(&["check", &graded, "every-hunk", "risk", "--diff", &diff]),
+        (
+            1,
+            String::new(),
+            "every-hunk: src/main/resources/application.yaml @@ -4,3 +4,4 @@\n".to_string()
+        )
+    );
+    // The `full` example has hunks and no `risk` at all.
+    let (code, _, stderr) = orf(&[
+        "check",
+        &example("full.review.jsonl"),
+        "every-hunk",
+        "risk",
+        "--diff",
+        &example("full.diff"),
+    ]);
+    assert_eq!(code, 1);
+    assert!(
+        stderr.ends_with("every-hunk: risk has no value of this head on the diff\n"),
+        "{stderr}"
+    );
+    // The diff is needed, and must be readable.
+    assert_eq!(orf(&["check", &graded, "every-hunk", "risk"]).0, 2);
+    assert_eq!(
+        orf(&[
+            "check",
+            &graded,
+            "every-hunk",
+            "risk",
+            "--diff",
+            "no-such.diff"
+        ])
+        .0,
+        2
+    );
+}
+
+#[test]
 fn orf_usage_errors_exit_2() {
     assert_eq!(orf(&[]).0, 2);
     assert_eq!(

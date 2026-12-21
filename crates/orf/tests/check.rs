@@ -1,9 +1,9 @@
-//! Gate checks over a view: `no_open_blocking`, `tag_below` and `has_tag` (PROFILE §2).
+//! Gate checks over a view: `no_open_blocking`, `tag_below`, `has_tag` and `every_hunk` (PROFILE §2).
 
 use std::fs;
 use std::path::Path;
 
-use orf::{Failure, has_tag, no_open_blocking, tag_below};
+use orf::{Failure, HunkFailure, every_hunk, has_tag, no_open_blocking, tag_below};
 use serde_json::{Value, json};
 
 fn example_view(name: &str) -> Value {
@@ -315,4 +315,211 @@ fn has_tag_needs_one_value_where_tag_below_reads_them() {
     );
     assert!(has_tag(&on_root, "risk"));
     assert!(has_tag(&example_view("full"), "attention"));
+}
+
+fn example_diff(name: &str) -> orf::UnifiedDiff {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("spec/open-review-format/examples")
+        .join(format!("{name}.diff"));
+    orf::parse_unified_diff(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn ungraded(path: &str, header: &str) -> HunkFailure {
+    HunkFailure::Ungraded {
+        path: path.into(),
+        header: header.into(),
+    }
+}
+
+/// An annotation: empty body, no kind, a tag of head `h1` unless the tag names another.
+fn grade(id: &str, path: &str, side: &str, line: u64, tag: Value) -> Value {
+    json!({ "id": id, "author": { "name": "a", "type": "agent" }, "body": "",
+            "path": path, "side": side, "line": line, "tags": [tag] })
+}
+
+fn current(value: f64) -> Value {
+    json!({ "id": "risk", "by": "a@1", "value": value, "head": "h1" })
+}
+
+const TWO_FILES: &str = "\
+diff --git a/a.kt b/a.kt
+--- a/a.kt
++++ b/a.kt
+@@ -1,3 +1,3 @@ fun a()
+ one
+-two
++deux
+ three
+@@ -10,2 +10,3 @@
+ ten
++ten and a half
+ eleven
+diff --git a/b.kt b/b.kt
+deleted file mode 100644
+--- a/b.kt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-gone
+-too
+diff --git a/logo.png b/logo.png
+Binary files a/logo.png and b/logo.png differ
+";
+
+#[test]
+fn every_hunk_names_the_graded_examples_ungraded_hunk() {
+    let view = example_view("graded");
+    assert_eq!(
+        every_hunk(&view, &example_diff("graded"), "risk"),
+        [ungraded(
+            "src/main/resources/application.yaml",
+            "@@ -4,3 +4,4 @@"
+        )]
+    );
+    assert_eq!(
+        ungraded("src/main/resources/application.yaml", "@@ -4,3 +4,4 @@").to_string(),
+        "src/main/resources/application.yaml @@ -4,3 +4,4 @@"
+    );
+}
+
+#[test]
+fn every_hunk_needs_a_current_grade_on_a_line_of_the_hunk_on_its_side() {
+    let diff = orf::parse_unified_diff(TWO_FILES).unwrap();
+    let all = || {
+        vec![
+            grade("g1", "a.kt", "LEFT", 2, current(0.2)),
+            grade("g2", "a.kt", "RIGHT", 11, current(0.4)),
+            grade("g3", "b.kt", "LEFT", 1, current(0.1)),
+        ]
+    };
+    let diff_tag = json!([current(0.4)]);
+    // Every hunk graded and the diff at the highest: passes; the binary file needs nothing.
+    assert_eq!(
+        every_hunk(&view(json!(all()), diff_tag.clone()), &diff, "risk"),
+        []
+    );
+    // Two grades on one hunk are still one graded hunk.
+    let mut twice = all();
+    twice.push(grade("g4", "a.kt", "RIGHT", 2, current(0.3)));
+    assert_eq!(
+        every_hunk(&view(json!(twice), diff_tag.clone()), &diff, "risk"),
+        []
+    );
+    for (why, replaced) in [
+        (
+            "stale",
+            grade(
+                "x",
+                "a.kt",
+                "RIGHT",
+                11,
+                json!({ "id": "risk", "by": "a@1", "value": 0.4, "head": "h0" }),
+            ),
+        ),
+        (
+            "no value",
+            grade(
+                "x",
+                "a.kt",
+                "RIGHT",
+                11,
+                json!({ "id": "risk", "by": "a@1" }),
+            ),
+        ),
+        (
+            "another tag",
+            grade(
+                "x",
+                "a.kt",
+                "RIGHT",
+                11,
+                json!({ "id": "attention", "by": "a@1", "value": 0.4 }),
+            ),
+        ),
+        // Line 11 on the old side is outside the second hunk (it shows old 10 and 11, but
+        // `LEFT` 12 is not there).
+        ("other side", grade("x", "a.kt", "LEFT", 12, current(0.4))),
+        (
+            "between hunks",
+            grade("x", "a.kt", "RIGHT", 6, current(0.4)),
+        ),
+        ("other file", grade("x", "c.kt", "RIGHT", 11, current(0.4))),
+        (
+            "a thread",
+            json!({ "id": "x", "author": { "name": "a", "type": "agent" }, "body": "Look.",
+                    "kind": "attention", "path": "a.kt", "side": "RIGHT", "line": 11,
+                    "tags": [current(0.4)] }),
+        ),
+    ] {
+        let mut comments = all();
+        comments[1] = replaced;
+        assert_eq!(
+            every_hunk(&view(json!(comments), diff_tag.clone()), &diff, "risk"),
+            [ungraded("a.kt", "@@ -10,2 +10,3 @@")],
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn every_hunk_needs_a_current_value_on_the_diff_not_below_the_highest_grade() {
+    let diff = orf::parse_unified_diff(TWO_FILES).unwrap();
+    let comments = json!([
+        grade("g1", "a.kt", "LEFT", 2, current(0.2)),
+        grade("g2", "a.kt", "RIGHT", 11, current(0.6)),
+        grade("g3", "b.kt", "LEFT", 1, current(0.1)),
+    ]);
+    let below = HunkFailure::DiffBelow {
+        id: "risk".into(),
+        highest: Some(0.6),
+        diff: Some(0.5),
+    };
+    assert_eq!(
+        every_hunk(
+            &view(comments.clone(), json!([current(0.5)])),
+            &diff,
+            "risk"
+        ),
+        std::slice::from_ref(&below)
+    );
+    assert_eq!(
+        below.to_string(),
+        "risk on the diff is at most 0.5, below the highest hunk grade 0.6"
+    );
+    // The highest current value on the diff counts; a stale one doesn't.
+    assert_eq!(
+        every_hunk(
+            &view(comments.clone(), json!([current(0.5), current(0.6)])),
+            &diff,
+            "risk"
+        ),
+        []
+    );
+    let stale = json!([{ "id": "risk", "by": "a@1", "value": 0.9, "head": "h0" }]);
+    let none = HunkFailure::DiffBelow {
+        id: "risk".into(),
+        highest: Some(0.6),
+        diff: None,
+    };
+    assert_eq!(
+        every_hunk(&view(comments, stale), &diff, "risk"),
+        std::slice::from_ref(&none)
+    );
+    assert_eq!(
+        none.to_string(),
+        "risk has no value of this head on the diff"
+    );
+    // Without hunks only the diff's value is needed.
+    let empty = orf::parse_unified_diff("").unwrap();
+    assert_eq!(
+        every_hunk(&view(json!([]), json!([current(0.0)])), &empty, "risk"),
+        []
+    );
+    assert_eq!(
+        every_hunk(&view(json!([]), json!([])), &empty, "risk"),
+        [HunkFailure::DiffBelow {
+            id: "risk".into(),
+            highest: None,
+            diff: None
+        }]
+    );
 }

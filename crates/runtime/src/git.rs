@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::process::unlocated;
-use crate::seam::{Review, SeamResult, Workspace};
+use crate::seam::{ChangedFile, Review, SeamResult, Workspace};
 
 /// What `.git/info/exclude` gets, so the run directory never shows up as a change.
 const EXCLUDE: &str = ".factory/";
@@ -217,6 +217,54 @@ impl Workspace for GitWorkspace {
             }
         }
         Ok(())
+    }
+
+    fn diff(&self, base: &str, head: &str) -> SeamResult<String> {
+        // The flags `factory view` uses: no colour, external diff or text conversion, and the
+        // prefixes ORF's paths are read from, whatever the user configured.
+        git(
+            &self.repo()?,
+            &[
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "-U3",
+                &format!("{base}..{head}"),
+            ],
+        )
+    }
+
+    fn changed_files(&self, from: &str, to: &str) -> SeamResult<Vec<ChangedFile>> {
+        let listed = git(
+            &self.repo()?,
+            &["diff", "--numstat", "--no-color", &format!("{from}..{to}")],
+        )?;
+        Ok(listed
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                let (added, deleted, path) = (parts.next()?, parts.next()?, parts.next()?);
+                Some(ChangedFile {
+                    path: path.to_string(),
+                    lines: added.parse().ok().zip(deleted.parse().ok()),
+                })
+            })
+            .collect())
+    }
+}
+
+impl GitWorkspace {
+    /// Where commits can be read: the worktree, or the main checkout once the worktree is gone.
+    fn repo(&self) -> SeamResult<PathBuf> {
+        if self.worktree.exists() {
+            Ok(self.worktree.clone())
+        } else {
+            let parent = self.worktree.parent().ok_or("the worktree has no parent")?;
+            product_repo(parent)
+        }
     }
 }
 

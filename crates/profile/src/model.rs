@@ -298,4 +298,10 @@ pub enum Check {
         /// The exact tag id.
         id: String,
     },
+    /// `{ orf: { everyHunk: <tag> } }`: every hunk of the run's diff has a current grade for
+    /// the tag, and the diff's value is not below the highest.
+    EveryHunk {
+        /// The exact tag id.
+        id: String,
+    },
 }

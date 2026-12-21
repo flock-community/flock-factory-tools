@@ -9,7 +9,7 @@ use serde_json::{Deserializer, Value};
 
 use crate::{FAILED, Log, OK, USAGE_OR_IO, has_errors, outcome, report};
 
-pub(crate) fn run(log: Log, pr: u64, dry_run: bool, tag: &str) -> u8 {
+pub(crate) fn run(log: Log, pr: u64, dry_run: bool, tag: &str, footer: Option<&str>) -> u8 {
     let text = match log.text() {
         Ok(text) => text,
         Err(code) => return code,
@@ -28,7 +28,7 @@ pub(crate) fn run(log: Log, pr: u64, dry_run: bool, tag: &str) -> u8 {
         }
     };
     match read(pr, &view) {
-        Ok(Pull::Read(pull)) => post(pull, pr, &view, dry_run, tag),
+        Ok(Pull::Read(pull)) => post(pull, pr, &view, dry_run, tag, footer),
         Ok(Pull::Refused(message)) => {
             eprintln!("orf: {message}");
             FAILED
@@ -93,7 +93,7 @@ fn read(pr: u64, view: &Value) -> Result<Pull, String> {
     }))
 }
 
-fn post(pull: Read, pr: u64, view: &Value, dry_run: bool, tag: &str) -> u8 {
+fn post(pull: Read, pr: u64, view: &Value, dry_run: bool, tag: &str, footer: Option<&str>) -> u8 {
     let export = github_export(
         view,
         &pull.diff,
@@ -101,6 +101,10 @@ fn post(pull: Read, pr: u64, view: &Value, dry_run: bool, tag: &str) -> u8 {
         pull.poster_is_author,
         tag,
     );
+    let export = match footer {
+        Some(footer) => export.with_footer(footer),
+        None => export,
+    };
     for note in &export.notes {
         eprintln!("orf: {note}");
     }

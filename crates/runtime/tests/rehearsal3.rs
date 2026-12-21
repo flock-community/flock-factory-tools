@@ -389,7 +389,10 @@ fn the_result_has_a_run_section_and_summary_headings_nest_under_their_stage() {
     assert!(
         result.starts_with(
             "## Summary\n\n### DEMO-2: parse euros\n\n##### What changed\n\nMoney.kt.\n\n## Run\n\nTicket: DEMO-2\nRun: run-1\nCost: "
-        ) && result.contains(" turns\n\n## Stages\n\n| Start | Cost (USD) | Turns |\n"),
+        ) && result.contains(
+            " turns\nPublished: branch factory/run-1, pull request https://example.com/pr/1, \
+             review ref refs/orf/run-1.\n\n## Stages\n\n| Start | Cost (USD) | Turns | Minutes |\n"
+        ),
         "{result}"
     );
     assert!(

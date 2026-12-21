@@ -100,6 +100,43 @@ pub struct Export {
     pub notes: Vec<String>,
 }
 
+impl Export {
+    /// Ends every body with a blank line and `footer`, above the hidden block: the mapping puts
+    /// that block at the end of the body, and a second post finds it there.
+    pub fn with_footer(mut self, footer: &str) -> Export {
+        let footer = footer.trim();
+        if footer.is_empty() {
+            return self;
+        }
+        let foot = |body: &mut Value| {
+            if let Some(text) = body.as_str() {
+                *body = json!(footed(text, footer));
+            }
+        };
+        for request in &mut self.requests {
+            match request {
+                Request::Review { body, .. } => {
+                    foot(&mut body["body"]);
+                    if let Some(comments) = body["comments"].as_array_mut() {
+                        for c in comments {
+                            foot(&mut c["body"]);
+                        }
+                    }
+                }
+                Request::Reply { body, .. } => *body = footed(body, footer),
+            }
+        }
+        self
+    }
+}
+
+fn footed(body: &str, footer: &str) -> String {
+    match body.rfind(MARK) {
+        Some(at) => format!("{}{footer}\n\n{}", &body[..at], &body[at..]),
+        None => format!("{}\n\n{footer}\n", body.trim_end()),
+    }
+}
+
 /// The last hidden block of a GitHub body, parsed. The last one is the exporter's: a body
 /// written by a person comes before it.
 pub fn hidden_block(body: &str) -> Option<Value> {

@@ -9,8 +9,8 @@ use profile::Factory;
 use crate::error::Error;
 use crate::event::{CheckPurpose, Event, Record};
 use crate::machine::check_answer;
-use crate::publish::title;
-use crate::seam::{Clock, Processes, Publication, PublishRequest, Publisher};
+use crate::publish::{pull_request, result, title};
+use crate::seam::{Clock, Processes, Publication, PublishRequest, Publisher, Review};
 use crate::state::{AnswerSource, ClosedThread, FactoryRef, Item, RunState, Status};
 use crate::store::{AnswerFile, CloseFile, Store, exclusive};
 
@@ -189,12 +189,14 @@ pub fn close(
 }
 
 /// `run publish` (DESIGN §3 rule 11): calls the publisher again for a run that is done, with
-/// the result it was given the first time. The publisher does what the remote lacks; an event
+/// its result as the pull request's body. The publisher does what the remote lacks; an event
 /// is added only when that changed something or what is missing is no longer what was
-/// recorded. Refused for a run that is not done, and while its driver still has it.
+/// recorded, and then `result.md` is written again to say so. Refused for a run that is not
+/// done, and while its driver still has it.
 pub fn publish(
     store: &Store,
     publisher: &dyn Publisher,
+    review: &dyn Review,
     processes: &dyn Processes,
     clock: &dyn Clock,
 ) -> Result<Publication, Error> {
@@ -228,10 +230,12 @@ pub fn publish(
             ..Publication::default()
         });
     }
-    let body = fs::read_to_string(&body_file).map_err(|source| Error::Io {
-        path: body_file.clone(),
+    // The pull request's body is the result without what an earlier publication recorded.
+    let review = review.read().map_err(|source| Error::Seam {
+        seam: "review",
         source,
     })?;
+    let (_, body) = pull_request(&state, &store.events()?, &review);
     let request = PublishRequest {
         run: state.id.clone(),
         branch: state.branch.clone(),
@@ -247,7 +251,7 @@ pub fn publish(
         seam: "publisher",
         source,
     })?;
-    publication.result = Some(body_file);
+    publication.result = Some(body_file.clone());
     if publication.changed || publication.missing != state.unpublished {
         let record = Record {
             at: clock.now(),
@@ -259,6 +263,7 @@ pub fn publish(
         store.append(std::slice::from_ref(&record))?;
         state.apply(&record.event);
         store.write_state(&state)?;
+        store.write(&body_file, &result(&state, &store.events()?, &review))?;
     }
     Ok(publication)
 }

@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 
 use profile::Factory;
 use runtime::{
-    AnswerSource, Clock, CommandRequest, CommandResult, Commands, Driver, Error, Ids, Item,
-    ItemKind, LaunchRequest, LaunchResult, Launcher, NewRun, Processes, Progress, Publication,
-    PublishRequest, Publisher, Purpose, Record, Review, RunState, SeamResult, Seams, Store,
-    Workspace, WriteRules,
+    AnswerSource, ChangedFile, Clock, CommandRequest, CommandResult, Commands, Driver, Error, Ids,
+    Item, ItemKind, LaunchRequest, LaunchResult, Launcher, NewRun, Processes, Progress,
+    Publication, PublishRequest, Publisher, Purpose, Record, Review, RunState, SeamResult, Seams,
+    Store, Workspace, WriteRules,
 };
 use serde_json::{Value, json};
 
@@ -212,6 +212,11 @@ pub struct FakeWorkspace {
     resets: Mutex<Vec<String>>,
     finished: Mutex<Vec<bool>>,
     frozen: AtomicBool,
+    /// What `diff` and `changed_files` answer, for any two commits.
+    diff: Mutex<String>,
+    changed: Mutex<Vec<ChangedFile>>,
+    /// Every `(from, to)` asked of `diff` and `changed_files`.
+    compared: Mutex<Vec<(String, String)>>,
 }
 
 impl FakeWorkspace {
@@ -267,6 +272,21 @@ impl FakeWorkspace {
     pub fn current(&self) -> String {
         format!("c{}", self.head.lock().unwrap())
     }
+
+    /// From now on `diff` answers this text.
+    pub fn set_diff(&self, text: &str) {
+        *self.diff.lock().unwrap() = text.to_string();
+    }
+
+    /// From now on `changed_files` answers these.
+    pub fn set_changed(&self, files: Vec<ChangedFile>) {
+        *self.changed.lock().unwrap() = files;
+    }
+
+    /// Every `(from, to)` that `diff` and `changed_files` were asked for.
+    pub fn compared(&self) -> Vec<(String, String)> {
+        self.compared.lock().unwrap().clone()
+    }
 }
 
 impl Workspace for FakeWorkspace {
@@ -308,6 +328,22 @@ impl Workspace for FakeWorkspace {
     fn finish(&self, delete_branch: bool) -> SeamResult<()> {
         self.finished.lock().unwrap().push(delete_branch);
         Ok(())
+    }
+
+    fn diff(&self, base: &str, head: &str) -> SeamResult<String> {
+        self.compared
+            .lock()
+            .unwrap()
+            .push((base.to_string(), head.to_string()));
+        Ok(self.diff.lock().unwrap().clone())
+    }
+
+    fn changed_files(&self, from: &str, to: &str) -> SeamResult<Vec<ChangedFile>> {
+        self.compared
+            .lock()
+            .unwrap()
+            .push((from.to_string(), to.to_string()));
+        Ok(self.changed.lock().unwrap().clone())
     }
 }
 
@@ -726,6 +762,9 @@ impl World {
             resets: Mutex::new(Vec::new()),
             finished: Mutex::new(Vec::new()),
             frozen: AtomicBool::new(false),
+            diff: Mutex::new(String::new()),
+            changed: Mutex::new(Vec::new()),
+            compared: Mutex::new(Vec::new()),
         });
         World {
             factory,

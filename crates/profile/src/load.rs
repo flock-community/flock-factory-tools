@@ -1349,6 +1349,11 @@ fn check(value: &Value) -> Check {
             timeout: value.get("timeout").and_then(Value::as_u64),
         };
     }
+    if let Some(id) = value.pointer("/orf/everyHunk") {
+        return Check::EveryHunk {
+            id: id.as_str().unwrap_or_default().to_string(),
+        };
+    }
     if let Some(id) = value.pointer("/orf/hasTag") {
         return Check::HasTag {
             id: id.as_str().unwrap_or_default().to_string(),

@@ -511,9 +511,14 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
     assert_eq!(request.base, "c0");
     assert_eq!(request.head, w.workspace.current());
     assert_eq!(request.body_file, w.store.dir().join("result.md"));
+    // `result.md` is the body, and says what was published once that is known.
+    let published = "Published: branch factory/run-1, pull request https://example.com/pr/1, \
+                     review ref refs/orf/run-1.\n";
     assert_eq!(
         fs::read_to_string(&request.body_file).unwrap(),
-        request.body
+        request
+            .body
+            .replacen("\n\n## Stages", &format!("\n{published}\n## Stages"), 1)
     );
     let body = &request.body;
     // The last stage's summary comes first: for this factory, the pull request's description.
@@ -526,8 +531,10 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
         "## Stages\n\n",
         "### `build`, round 2\n\nbuild done\n",
         "### `review-full`, round 1\n\napproved with a nit\n",
-        "## Checks\n\n- `verify-build`, round 1: `run: ./gradlew check` failed\n- `verify-build`, round 2: `run: ./gradlew check` passed\n",
-        "- `verify-findings`, round 1: `orf: no-open-blocking` passed\n",
+        "## Checks\n\n- `verify-build`, round 1: `run: ./gradlew check` failed in 0 s\n- `verify-build`, round 2: `run: ./gradlew check` passed in 0 s\n",
+        "- `verify-findings`, round 1: `orf: no-open-blocking` passed in 0 s\n",
+        "| `review-full`, round 1 | 0.25 | 4 | 0.1 |\n",
+        "\n## Denials\n\nNone.\n",
     ] {
         assert!(body.contains(part), "{part}\n---\n{body}");
     }
@@ -547,7 +554,10 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
         .position(|e| e["comment"]["id"] == "g-1")
         .unwrap();
     assert!(events[grade..].iter().any(|e| e["type"] == "diff"));
-    let review = "\n## Review\n\n- Verdicts: reviewer@1.0.0 APPROVE (stale)\n- Open threads: 1, blocking: 0\n- Grades: 0\n";
+    let review = "\n## Review\n\n- Verdicts: 1\n  - `r-1` by reviewer@1.0.0: APPROVE on `c4` (stale)\n\
+                  - Open threads: 1, blocking: 0\n  \
+                  - `c-nit` by reviewer@1.0.0, nit, not blocking, on the whole diff: Rename.\n\
+                  - Grades: 0\n";
     assert!(
         body.contains(&format!("{answers}{review}")),
         "the answers come after the checks, before the review\n---\n{body}"
@@ -584,10 +594,12 @@ fn the_result_has_every_summary_in_full_and_an_empty_branch_is_removed() {
     // No other stage ended, so the stages are only the table of what each start cost.
     assert!(
         result.contains(
-            "\nRun: run-1\nCost: 0.50 USD, 8 turns\n\n## Stages\n\n\
-             | Start | Cost (USD) | Turns |\n|---|---|---|\n\
-             | the foreman at the start | 0.25 | 4 |\n\
-             | `ticket`, round 1 | 0.25 | 4 |\n\n## Checks\n"
+            "\nRun: run-1\nCost: 0.50 USD, 8 turns\n\
+             Published: branch factory/run-1, pull request https://example.com/pr/1, review ref refs/orf/run-1.\n\n\
+             ## Stages\n\n\
+             | Start | Cost (USD) | Turns | Minutes |\n|---|---|---|---|\n\
+             | the foreman at the start | 0.25 | 4 | 0.0 |\n\
+             | `ticket`, round 1 | 0.25 | 4 | 0.0 |\n\n## Checks\n"
         ),
         "{result}"
     );
@@ -676,7 +688,7 @@ fn a_failed_run_has_its_result_keeps_its_worktree_and_pushes_nothing() {
         "{result}"
     );
     assert!(
-        result.contains("- `verify-build`, round 3: `run: ./gradlew check` failed\n"),
+        result.contains("- `verify-build`, round 3: `run: ./gradlew check` failed in 0 s\n"),
         "{result}"
     );
     assert!(
@@ -709,7 +721,7 @@ fn a_pull_request_without_answers_has_no_answers_section() {
     let (_, body) = runtime::pull_request(&state, &[], "");
     assert!(!body.contains("## Answers"), "{body}");
     assert!(
-        body.contains("## Checks\n\nNone ran.\n\n## Review\n"),
+        body.contains("## Checks\n\nNone ran.\n\n## Denials\n\nNone.\n\n## Review\n"),
         "{body}"
     );
 }
@@ -808,4 +820,55 @@ fn a_review_without_a_head_gets_the_diffs() {
     let mut comment = json!({ "type": "comment", "comment": { "id": "c", "body": "x" } });
     runtime::fill_head(&mut comment, &log);
     assert!(comment["comment"].get("head").is_none());
+}
+
+// ---- result.md on a real run's records (storm-review SR-1, when it is next to this checkout)
+
+#[test]
+fn the_result_of_a_real_run_lists_denials_minutes_publication_and_every_verdict_and_thread() {
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../storm-review");
+    let dir = repo.join(".factory/runs/20261221-082446");
+    if !dir.join("events.jsonl").is_file() {
+        eprintln!("note: {} not found, skipping", dir.display());
+        return;
+    }
+    let store = runtime::Store::open(&dir);
+    let (state, records) = (store.state().unwrap(), store.events().unwrap());
+    let review = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["show", "refs/orf/20261221-082446:review.jsonl"])
+        .output()
+        .unwrap();
+    let review = String::from_utf8(review.stdout).unwrap();
+    let result = runtime::result(&state, &records, &review);
+    for part in [
+        // The start's minutes: from its start to its worker's exit.
+        "| Start | Cost (USD) | Turns | Minutes |\n",
+        "| `acceptance-tests`, round 1 | 1.0742 | 32 | 6.0 |\n",
+        "| `verify-build`, round 1 | 0.0829 | 2 | 0.2 |\n",
+        // Every denied call, on one line, a path in the worktree from its root.
+        "\n## Denials\n\n- `build`, round 1:\n  - Bash: `cd spec/open-review-format/examples; for f in *.diff valid/*.diff invalid/*.diff; do echo \"=== $f\"; cat -A $f | head -30…`\n  - Bash: `python3 - <<'EOF'…`\n  - Edit: `AGENTS.md`\n",
+        "  - Write: `/tmp/sr1/cut-off.diff`\n",
+        "- `qa-run`, round 1:\n  - Write: `build/qa/cutoff.diff`\n",
+        // A path is whole even where the recorded input was cut after it.
+        "  - Write: `src/test/kotlin/community/flock/storm/harness/QaR3ProbeTest.kt`\n",
+        "- `risk`, round 2:\n  - Bash: `git diff 80302f8e4d0e15b44a3f2132cdec5f5b82913e2f7cfabc381a232856b89453f7..HEAD -U0 -- src/main`\n",
+        // What the last publication left: the branch and the pull request, not the review.
+        "Published: branch factory/20261221-082446, pull request #1 (https://github.com/flock-community/storm-review/pull/1).\nNot published: the review ref refs/orf/20261221-082446: git push to origin failed: ",
+        // Every verdict, stale and superseded marked.
+        "- Verdicts: 5\n  - `qa-r1` by qa@1.4.0: REJECT on `1c1c1bca15b7` (stale, superseded)\n",
+        "  - `reviewer-r1` by reviewer@1.3.2: REJECT on `4108c2a97845` (stale, superseded)\n",
+        "  - `reviewer-r2` by reviewer@1.3.2: APPROVE on `598e2cae4d6b`\n",
+        "- Open threads: 4, blocking: 0\n  - `coding-agent-a2` by builder@1.3.0, attention, not blocking, at core/src/commonMain/kotlin/community/flock/storm/core/UnifiedDiff.kt:90: Assumption for SR-1: ",
+    ] {
+        assert!(result.contains(part), "{part}\n---\n{result}");
+    }
+    // The pull request's body says nothing of the publication.
+    let (title, body) = runtime::pull_request(&state, &records, &review);
+    assert_eq!(
+        title,
+        "SR-1: Parse a unified diff into files, hunks and lines"
+    );
+    assert!(!body.contains("Published:"), "{body}");
 }

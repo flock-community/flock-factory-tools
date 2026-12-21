@@ -462,3 +462,57 @@ fn a_log_without_a_diff_event_is_exit_3_and_reads_nothing() {
     assert_eq!(code, 3, "{err}");
     assert!(env.calls().is_empty());
 }
+
+/// Every body the export would send: reviews, their inline comments and replies.
+fn bodies(requests: &[Value]) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in requests {
+        out.push(r["body"]["body"].as_str().unwrap().to_string());
+        for c in r["body"]["comments"].as_array().into_iter().flatten() {
+            out.push(c["body"].as_str().unwrap().to_string());
+        }
+    }
+    out
+}
+
+#[test]
+fn a_footer_ends_every_body_above_the_hidden_block_and_a_second_post_sends_nothing() {
+    let footer = "Posted by the factory.";
+    for name in EXAMPLES {
+        let env = Env::example(name);
+        let plain = env.dry_run();
+        let (code, out, err) = env.orf(&["--dry-run", "--footer", footer]);
+        assert_eq!(code, 0, "{name}: {err}");
+        let footed: Vec<Value> = out
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(footed.len(), plain.len(), "{name}");
+        for (with, without) in bodies(&footed).iter().zip(bodies(&plain)) {
+            let mark = without.rfind("<!-- open-review-format: ").unwrap();
+            let wanted = format!("{}{footer}\n\n{}", &without[..mark], &without[mark..]);
+            assert_eq!(with, &wanted, "{name}");
+            assert!(without[..mark].ends_with("\n\n"), "{name}: {without}");
+            assert_eq!(
+                orf::hidden_block(with),
+                orf::hidden_block(&without),
+                "{name}"
+            );
+        }
+
+        let (code, _, err) = env.orf(&["--footer", footer]);
+        assert_eq!(code, 0, "{name}: {err}");
+        let sent = env.posts().len();
+        assert_eq!(sent, plain.len(), "{name}");
+        for args in [&["--footer", footer][..], &[]] {
+            let (code, out, err) = env.orf(args);
+            assert_eq!(code, 0, "{name}: {err}");
+            assert_eq!(out, "", "{name}");
+            assert_eq!(
+                env.posts().len(),
+                sent,
+                "{name}: posted twice with {args:?}"
+            );
+        }
+    }
+}

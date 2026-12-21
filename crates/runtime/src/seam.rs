@@ -251,6 +251,20 @@ pub trait Workspace {
     fn reset(&self, head: &str) -> SeamResult<()>;
     /// The run is done: remove the worktree, and the branch too when `delete_branch`.
     fn finish(&self, delete_branch: bool) -> SeamResult<()>;
+    /// `git diff <base>..<head>` as a unified diff with git's default context and `a/`, `b/`
+    /// prefixes, whatever the user's settings: what `everyHunk` and the hunk list read.
+    fn diff(&self, base: &str, head: &str) -> SeamResult<String>;
+    /// The files that differ between two commits, with their added and deleted lines.
+    fn changed_files(&self, from: &str, to: &str) -> SeamResult<Vec<ChangedFile>>;
+}
+
+/// One file of `git diff --numstat`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedFile {
+    /// The path; for a rename, as git writes it (`old => new`).
+    pub path: String,
+    /// Lines added and deleted; `None` for a binary file.
+    pub lines: Option<(u64, u64)>,
 }
 
 /// The write rules of the factory's workers, for the quiet point's check (DESIGN §4).

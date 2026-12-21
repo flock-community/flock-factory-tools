@@ -151,6 +151,7 @@ fn check(passed: bool) -> CheckResult {
         check: "a check".into(),
         passed,
         detail: if passed { "" } else { "it failed" }.into(),
+        millis: None,
     }
 }
 

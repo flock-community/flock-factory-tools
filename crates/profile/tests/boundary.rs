@@ -1544,6 +1544,43 @@ fn an_empty_has_tag_is_refused() {
     assert_eq!(d.rule, Rule::FactorySchema, "{d}");
 }
 
+#[test]
+fn every_hunk_is_its_own_check() {
+    let dir = fixture("every-hunk");
+    edit(
+        &dir,
+        "factory.yaml",
+        "      outputs: A risk tag per hunk and one on the diff, in ORF.\n",
+        "      outputs: A risk tag per hunk and one on the diff, in ORF.\n      x-check:\n        checks: [{ orf: { hasTag: risk } }, { orf: { everyHunk: risk } }]\n",
+    );
+    let factory = clean(&dir);
+    let check = factory
+        .blueprint
+        .stage("risk")
+        .unwrap()
+        .check
+        .clone()
+        .unwrap();
+    assert_eq!(
+        check.checks,
+        [
+            Check::HasTag { id: "risk".into() },
+            Check::EveryHunk { id: "risk".into() }
+        ]
+    );
+    for refused in ["\"\"", "{ id: risk }"] {
+        let dir = fixture("every-hunk-refused");
+        edit(
+            &dir,
+            "factory.yaml",
+            "checks: [{ run: \"./gradlew check\", timeout: 1800 }]",
+            &format!("checks: [{{ orf: {{ everyHunk: {refused} }} }}]"),
+        );
+        let d = single(&dir);
+        assert_eq!(d.rule, Rule::FactorySchema, "{refused}: {d}");
+    }
+}
+
 const START_EDGES: &str = "      - { stage: ticket,  when: \"The run starts from an idea or a request.\" }\n      - { stage: prepare, when: \"The run starts from an approved ticket.\" }\n";
 
 #[test]

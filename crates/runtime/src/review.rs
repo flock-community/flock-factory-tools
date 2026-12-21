@@ -15,6 +15,7 @@ pub(crate) fn label(check: &Check) -> String {
         Check::NoOwnOpenBlocking => "orf: no-own-open-blocking".to_string(),
         Check::TagBelow { id, value } => format!("orf: tag-below {id} {value}"),
         Check::HasTag { id } => format!("orf: has-tag {id}"),
+        Check::EveryHunk { id } => format!("orf: every-hunk {id}"),
     }
 }
 
@@ -91,8 +92,42 @@ pub(crate) fn judge(check: &Check, view: &Value, worker: Option<&str>) -> (bool,
                 ),
             )
         }
+        Check::EveryHunk { .. } => (false, "every-hunk needs the run's diff".to_string()),
         Check::Run { .. } => (false, "not a review check".to_string()),
     }
+}
+
+/// `everyHunk` on a view and the run's diff (base to the current head): whether it passes,
+/// and for the stage that handles a failure each hunk without a grade as `path @@ -a,b +c,d @@`.
+pub(crate) fn every_hunk(id: &str, view: &Value, diff: &orf::UnifiedDiff) -> (bool, String) {
+    let failures = orf::every_hunk(view, diff, id);
+    if failures.is_empty() {
+        return (true, String::new());
+    }
+    let (hunks, rest): (Vec<_>, Vec<_>) = failures
+        .iter()
+        .partition(|failure| matches!(failure, orf::HunkFailure::Ungraded { .. }));
+    let mut text = String::new();
+    if !hunks.is_empty() {
+        text.push_str(&format!(
+            "These hunks have no `{id}` value of this head on one of their lines:\n\n"
+        ));
+        for hunk in &hunks {
+            text.push_str(&format!("- {hunk}\n"));
+        }
+        text.push('\n');
+    }
+    for failure in &rest {
+        text.push_str(&format!("- {failure}\n\n"));
+    }
+    text.push_str(&format!(
+        "Grade each hunk with an annotation on one of its lines, on that line's side (`RIGHT` \
+         for a line number on the new side, `LEFT` for the old side), for example:\n\n    \
+         factory review append '{{\"type\":\"comment\",\"comment\":{{\"id\":\"<new id>\",\"path\":\"<path>\",\"side\":\"RIGHT\",\"line\":<line>,\"body\":\"\",\"tags\":[{{\"id\":\"{id}\",\"value\":0.5,\"reason\":\"Why this value.\"}}]}}}}'\n\n\
+         and give the diff a value not below the highest grade:\n\n    {}",
+        tag_command(id)
+    ));
+    (false, text)
 }
 
 /// The command that tags the diff, in the single quotes a shell call needs.

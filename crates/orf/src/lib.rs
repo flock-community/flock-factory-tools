@@ -14,7 +14,7 @@ pub mod schema;
 pub mod view;
 
 pub use append::{AppendError, Appended, append, check_append};
-pub use check::{Failure, has_tag, no_open_blocking, tag_below};
+pub use check::{Failure, HunkFailure, every_hunk, has_tag, no_open_blocking, tag_below};
 pub use diff::{
     DiffFile, Hunk, HunkLine, LineKind, UnifiedDiff, check_anchors, parse_unified_diff,
 };

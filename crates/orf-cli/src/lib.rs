@@ -16,8 +16,8 @@ pub use serve::{DiffText, serve_ref};
 
 use clap::{ArgGroup, Args, Subcommand};
 use orf::{
-    AppendError, Diagnostic, Failure, RefLog, Severity, append, check_anchors, fold, fold_sources,
-    has_tag, no_open_blocking, parse_log, parse_unified_diff, tag_below, to_pretty,
+    AppendError, Diagnostic, Failure, RefLog, Severity, append, check_anchors, every_hunk, fold,
+    fold_sources, has_tag, no_open_blocking, parse_log, parse_unified_diff, tag_below, to_pretty,
 };
 use serde_json::Value;
 
@@ -106,6 +106,10 @@ pub enum OrfCommand {
         /// Order the hunks in the review of threads outside any review by this tag.
         #[arg(long, value_name = "ID", default_value = orf::DEFAULT_TAG)]
         tag: String,
+        /// End every review, comment and reply with a blank line and this text, above ORF's
+        /// hidden block.
+        #[arg(long, value_name = "TEXT")]
+        footer: Option<String>,
     },
     /// Gate checks over the folded view.
     #[command(group = ArgGroup::new("source").required(true))]
@@ -150,6 +154,16 @@ pub enum CheckCommand {
         /// Exact tag id.
         id: String,
     },
+    /// Fail unless every hunk of the diff has a current annotation with a value for this tag
+    /// on one of its lines, and a current value on the diff is not below the highest of them.
+    /// Each hunk without one is named.
+    EveryHunk {
+        /// Exact tag id.
+        id: String,
+        /// The run's unified diff, base to the current head.
+        #[arg(long, value_name = "FILE")]
+        diff: PathBuf,
+    },
 }
 
 /// Run one `orf` command; diagnostics and failures go to stderr, a view to stdout.
@@ -164,8 +178,9 @@ pub fn run(command: OrfCommand) -> ExitCode {
             pr,
             dry_run,
             tag,
+            footer,
         } => match Log::locate(log, at) {
-            Ok(log) => github::run(log, pr, dry_run, &tag),
+            Ok(log) => github::run(log, pr, dry_run, &tag, footer.as_deref()),
             Err(code) => code,
         },
         OrfCommand::Serve {
@@ -341,6 +356,19 @@ fn load_all(logs: Vec<PathBuf>, at: RefArgs) -> Result<(Option<Value>, Vec<Diagn
 }
 
 fn run_check(log: Option<PathBuf>, at: RefArgs, check: &CheckCommand) -> u8 {
+    // An unusable diff is a usage error, before the log is read.
+    let diff = match check {
+        CheckCommand::EveryHunk { diff, .. } => match read(diff).and_then(|text| {
+            parse_unified_diff(&text).map_err(|error| {
+                eprintln!("orf: {}: {error}", diff.display());
+                USAGE_OR_IO
+            })
+        }) {
+            Ok(parsed) => Some(parsed),
+            Err(code) => return code,
+        },
+        _ => None,
+    };
     let (view, diagnostics) = match load(log, at) {
         Ok(loaded) => loaded,
         Err(code) => return code,
@@ -367,6 +395,13 @@ fn run_check(log: Option<PathBuf>, at: RefArgs, check: &CheckCommand) -> u8 {
                 vec![format!("has-tag: {}", Failure::NoValue { id: id.clone() })]
             }
         }
+        CheckCommand::EveryHunk { id, .. } => match &diff {
+            Some(diff) => every_hunk(&view, diff, id)
+                .into_iter()
+                .map(|failure| format!("every-hunk: {failure}"))
+                .collect(),
+            None => unreachable!("the diff was read above"),
+        },
     };
     for failure in &failures {
         eprintln!("{failure}");

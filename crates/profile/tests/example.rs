@@ -62,7 +62,7 @@ fn the_real_flock_factory_tree_loads_clean() {
     let risk = factory.blueprint.stage("risk").unwrap();
     let checks = &risk.check.as_ref().expect("risk has a check").checks;
     assert!(
-        checks.contains(&Check::HasTag { id: "risk".into() }),
+        checks.contains(&Check::EveryHunk { id: "risk".into() }),
         "{checks:?}"
     );
 }

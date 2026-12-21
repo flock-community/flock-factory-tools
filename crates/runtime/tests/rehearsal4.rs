@@ -148,7 +148,10 @@ fn the_result_lists_every_round_in_order_under_a_summary_heading() {
     assert!(
         result.starts_with(
             "## Summary\n\n### DEMO-7: add up euros\n\n#### What changed\n\nTotal.kt.\n\n## Run\n\nTicket: DEMO-7\nRun: run-1\nCost: "
-        ) && result.contains(" turns\n\n## Stages\n\n| Start | Cost (USD) | Turns |\n"),
+        ) && result.contains(
+            " turns\nPublished: branch factory/run-1, pull request https://example.com/pr/1, \
+             review ref refs/orf/run-1.\n\n## Stages\n\n| Start | Cost (USD) | Turns | Minutes |\n"
+        ),
         "{result}"
     );
     let first = result

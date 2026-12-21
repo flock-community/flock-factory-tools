@@ -440,6 +440,89 @@ fn person_said(state: &RunState) -> String {
     text
 }
 
+/// For a stage with an `everyHunk` check: every hunk of the run's diff, as the check reads it,
+/// so its worker needn't find hunk boundaries itself.
+pub fn hunks_input(base: &str, diff: Result<orf::UnifiedDiff, String>) -> String {
+    let mut text = String::new();
+    let body = match diff {
+        Err(why) => format!("The hunks can't be listed: {why}"),
+        Ok(diff) if diff.files.iter().all(|file| file.hunks.is_empty()) => {
+            "The change has no hunks.".to_string()
+        }
+        Ok(diff) => {
+            let mut list = format!(
+                "Every hunk of `git diff {base}..HEAD` (3 lines of context), as the runtime's \
+                 `everyHunk` check reads them. A grade belongs to a hunk when it is on one of \
+                 the hunk's lines, on that line's side: `RIGHT` for the new line numbers, \
+                 `LEFT` for the old ones. A file without hunks (binary) needs no grade.\n\n"
+            );
+            for file in &diff.files {
+                let path = file.anchor_path().unwrap_or_default();
+                for hunk in &file.hunks {
+                    let side = |start: u64, count: u64| match count {
+                        0 => "none".to_string(),
+                        _ => format!("{start}–{}", start + count - 1),
+                    };
+                    let header = hunk
+                        .header
+                        .find(" @@")
+                        .map_or(hunk.header.as_str(), |at| &hunk.header[..at + 3]);
+                    let _ = writeln!(
+                        list,
+                        "- `{path}` `{header}`: LEFT {}, RIGHT {}",
+                        side(hunk.old_start, hunk.old_count),
+                        side(hunk.new_start, hunk.new_count)
+                    );
+                }
+            }
+            list
+        }
+    };
+    section(&mut text, "Hunks of the change", &body);
+    text
+}
+
+/// For a reviewing stage whose worker already gave a verdict in this run: what changed between
+/// the head of its last verdict and now.
+pub fn since_verdict_input(
+    old: &str,
+    new: &str,
+    changed: Result<Vec<crate::seam::ChangedFile>, String>,
+) -> String {
+    let short = |commit: &str| commit.chars().take(12).collect::<String>();
+    let mut body = format!(
+        "Changed since your last verdict ({}..{}):\n\n",
+        short(old),
+        short(new)
+    );
+    match changed {
+        Err(why) => {
+            let _ = writeln!(body, "The changed files can't be listed: {why}");
+        }
+        Ok(files) if files.is_empty() => body.push_str("No file.\n"),
+        Ok(files) => {
+            for file in &files {
+                let _ = match file.lines {
+                    Some((added, deleted)) => writeln!(
+                        body,
+                        "- `{}` | {} (+{added} -{deleted})",
+                        file.path,
+                        added + deleted
+                    ),
+                    None => writeln!(body, "- `{}` | binary", file.path),
+                };
+            }
+        }
+    }
+    body.push_str(
+        "\nThe results of the earlier checks above are the record: the runtime ran them on \
+         these commits.",
+    );
+    let mut text = String::new();
+    section(&mut text, "Since your last verdict", &body);
+    text
+}
+
 fn section(text: &mut String, title: &str, body: &str) {
     let _ = write!(text, "\n## {title}\n\n{}\n", body.trim_end());
 }

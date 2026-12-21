@@ -43,12 +43,15 @@ pub enum CheckPurpose {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct CheckResult {
     /// `run: <command>`, `orf: no-open-blocking`, `orf: no-own-open-blocking`,
-    /// `orf: tag-below <id> <value>` or `orf: has-tag <id>`.
+    /// `orf: tag-below <id> <value>`, `orf: has-tag <id>` or `orf: every-hunk <id>`.
     pub check: String,
     /// Whether it passed.
     pub passed: bool,
     /// For a failure: the last 200 lines of output, the open blocking threads, or the tags.
     pub detail: String,
+    /// How long it took, in milliseconds; absent in runs from before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub millis: Option<u64>,
 }
 
 /// An open gate, question or escalation, as a resume found it.

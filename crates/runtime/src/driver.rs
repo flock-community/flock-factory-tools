@@ -7,16 +7,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use profile::{Check, Factory};
 use serde_json::{Value, json};
 
 use crate::error::Error;
 use crate::event::{CheckResult, Record};
-use crate::input::{review_input, run_context, stage_ending};
+use crate::input::{hunks_input, review_input, run_context, since_verdict_input, stage_ending};
 use crate::machine::{self, Choice, Decision, Exit, Fact, Launch, Started};
-use crate::publish::pull_request;
+use crate::publish::{pull_request, result};
 use crate::review;
 use crate::seam::{
     Clock, CommandRequest, Commands, Ids, LaunchRequest, LaunchResult, Launcher, Processes,
@@ -262,6 +262,7 @@ impl<'a> Driver<'a> {
                 Decision::Wait => return Ok(Progress::Waiting),
                 Decision::Interrupted => return Ok(Progress::Interrupted),
                 Decision::Publish => {
+                    let review = seams.review.read().map_err(seam("review"))?;
                     let request = self.publish_request()?;
                     let mut publication = seams
                         .publisher
@@ -293,6 +294,7 @@ impl<'a> Driver<'a> {
                     }
                     publication.result = Some(request.body_file.clone());
                     self.fact(Fact::Published(publication))?;
+                    self.write_result_with(&review)?;
                 }
                 Decision::Finished(Status::Done) => return Ok(Progress::Done),
                 Decision::Finished(_) => {
@@ -364,13 +366,22 @@ impl<'a> Driver<'a> {
     }
 
     /// Writes `result.md` from the run's events and its review; returns the pull request's
-    /// title, the body and the file.
+    /// title, the body and the file. Before the run is published the two texts are the same;
+    /// after, `result.md` also says what was published.
     fn write_result(&self) -> Result<(String, String, PathBuf), Error> {
-        let records = self.store.events()?;
         let review = self.seams.review.read().map_err(seam("review"))?;
+        self.write_result_with(&review)
+    }
+
+    /// [`Driver::write_result`] with the review as it was read before: a run that changed
+    /// nothing has lost its review ref by the time its publication is recorded.
+    fn write_result_with(&self, review: &str) -> Result<(String, String, PathBuf), Error> {
+        let records = self.store.events()?;
+        let review = review.to_string();
         let (title, body) = pull_request(&self.state, &records, &review);
         let body_file = self.store.dir().join("result.md");
-        self.store.write(&body_file, &body)?;
+        self.store
+            .write(&body_file, &result(&self.state, &records, &review))?;
         Ok((title, body, body_file))
     }
 
@@ -507,6 +518,7 @@ impl<'a> Driver<'a> {
     fn launch(&mut self, batch: &[Launch]) -> Result<(), Error> {
         let log = self.seams.review.read().map_err(seam("review"))?;
         let review = review_input(&log);
+        let view = review::view(&log).ok();
         // The log only grows, so what a worker appends during this start comes after this line.
         let mark = log.lines().count();
         let launcher = self.seams.launcher;
@@ -525,12 +537,15 @@ impl<'a> Driver<'a> {
                     .map(|other| other.stage.clone())
                     .collect();
                 let context = run_context(&self.state, shell, &alongside);
+                let extras = stage.map_or(String::new(), |stage| {
+                    self.stage_extras(stage, view.as_ref())
+                });
                 LaunchRequest {
                     purpose: Purpose::Stage,
                     stage: Some(launch.stage.clone()),
                     worker: launch.worker.clone(),
                     round: launch.round,
-                    input: format!("{}{context}{review}{ending}", launch.input),
+                    input: format!("{}{context}{review}{extras}{ending}", launch.input),
                     dir: self.store.worker_dir(&launch.stage, launch.round),
                     worktree: self.store.worktree(),
                     session: match &launch.resume {
@@ -585,6 +600,63 @@ impl<'a> Driver<'a> {
             Fact::Ended(exits)
         })?;
         Ok(())
+    }
+
+    /// The run's diff, base to the head the runtime recorded, parsed. Without a commit beyond
+    /// the base it has no files.
+    fn run_diff(&self) -> Result<orf::UnifiedDiff, String> {
+        let (Some(base), Some(head)) = (&self.state.base, &self.state.head) else {
+            return Ok(orf::UnifiedDiff::default());
+        };
+        if base == head {
+            return Ok(orf::UnifiedDiff::default());
+        }
+        let text = self
+            .seams
+            .workspace
+            .diff(base, head)
+            .map_err(|error| error.to_string())?;
+        orf::parse_unified_diff(&text)
+    }
+
+    /// What a stage's input gets besides the context every worker gets: the hunks of the
+    /// change for a stage that must grade every one, and for a reviewing stage whose worker
+    /// gave a verdict before what changed since.
+    fn stage_extras(&self, stage: &profile::Stage, view: Option<&Value>) -> String {
+        let mut text = String::new();
+        let grades_hunks = stage
+            .check
+            .iter()
+            .flat_map(|check| &check.checks)
+            .any(|check| matches!(check, Check::EveryHunk { .. }));
+        if grades_hunks {
+            let base = self.state.base.as_deref().unwrap_or_default();
+            text.push_str(&hunks_input(base, self.run_diff()));
+        }
+        if stage.review
+            && let Some(view) = view
+            && let Some(head) = &self.state.head
+        {
+            let last = view["reviews"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|review| review["author"]["name"] == stage.worker.as_str())
+                .filter_map(|review| review["head"].as_str())
+                .next_back();
+            if let Some(old) = last {
+                let changed = if old == head {
+                    Ok(Vec::new())
+                } else {
+                    self.seams
+                        .workspace
+                        .changed_files(old, head)
+                        .map_err(|error| error.to_string())
+                };
+                text.push_str(&since_verdict_input(old, head, changed));
+            }
+        }
+        text
     }
 
     /// Whether the stage has `x-review`.
@@ -653,11 +725,14 @@ impl<'a> Driver<'a> {
             .as_deref()
             .and_then(|name| self.factory.blueprint.stage(name))
             .map(|stage| stage.worker.as_str());
-        // One reading of the review for all checks of a step: they judge the same commit.
+        // One reading of the review and of the diff for all checks of a step: they judge the
+        // same commit.
         let mut view: Option<Result<Value, String>> = None;
+        let mut diff: Option<Result<orf::UnifiedDiff, String>> = None;
         let mut results = Vec::new();
         for check in checks {
             let label = review::label(check);
+            let began = Instant::now();
             let (passed, detail) = match check {
                 Check::Run { command, timeout } => {
                     let request = CommandRequest {
@@ -680,10 +755,19 @@ impl<'a> Driver<'a> {
                         let text = self.seams.review.read().map_err(seam("review"))?;
                         view = Some(review::view(&text));
                     }
-                    match view.as_ref() {
-                        Some(Ok(view)) => review::judge(orf_check, view, worker),
-                        Some(Err(invalid)) => (false, invalid.clone()),
-                        None => (false, String::new()),
+                    if diff.is_none() && matches!(orf_check, Check::EveryHunk { .. }) {
+                        diff = Some(self.run_diff());
+                    }
+                    match (orf_check, view.as_ref(), diff.as_ref()) {
+                        (Check::EveryHunk { id }, Some(Ok(view)), Some(Ok(diff))) => {
+                            review::every_hunk(id, view, diff)
+                        }
+                        (Check::EveryHunk { .. }, Some(Ok(_)), Some(Err(why))) => {
+                            (false, format!("the run's diff can't be read: {why}"))
+                        }
+                        (_, Some(Ok(view)), _) => review::judge(orf_check, view, worker),
+                        (_, Some(Err(invalid)), _) => (false, invalid.clone()),
+                        _ => (false, String::new()),
                     }
                 }
             };
@@ -691,6 +775,7 @@ impl<'a> Driver<'a> {
                 check: label,
                 passed,
                 detail,
+                millis: Some(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)),
             });
         }
         Ok(results)

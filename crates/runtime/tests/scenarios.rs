@@ -1995,3 +1995,214 @@ fn every_input_says_how_to_see_the_change_how_to_end_and_how_the_shell_works() {
         json!(["done", "questions"])
     );
 }
+
+// ---- everyHunk: a grading stage grades every hunk of the run's diff
+
+const TWO_HUNKS: &str = "\
+diff --git a/src/Price.kt b/src/Price.kt
+--- a/src/Price.kt
++++ b/src/Price.kt
+@@ -1,3 +1,4 @@ class Price
+ a
++b
+ c
+ d
+@@ -20,2 +21,3 @@ fun total()
+ x
++y
+ z
+diff --git a/logo.png b/logo.png
+Binary files a/logo.png and b/logo.png differ
+";
+
+/// The fixture with `everyHunk: risk` as the `risk` stage's check, failing back to itself.
+fn grading_every_hunk(name: &str) -> World {
+    let mut factory = fixture();
+    let risk = factory
+        .blueprint
+        .stages
+        .iter_mut()
+        .find(|s| s.name == "risk")
+        .unwrap();
+    risk.check = Some(profile::StageCheck {
+        checks: vec![profile::Check::EveryHunk { id: "risk".into() }],
+        on_fail: "risk".into(),
+    });
+    let w = World::with(name, factory, None);
+    w.launcher.choose("prepare");
+    w.workspace.set_diff(TWO_HUNKS);
+    w
+}
+
+#[test]
+fn every_hunk_fails_with_the_ungraded_hunks_and_the_input_lists_every_hunk() {
+    let w = grading_every_hunk("every-hunk");
+    let review = w.review.clone();
+    w.launcher.then("risk", move |_| {
+        review.risk(0.8);
+        review.grade("g-1", 0.8);
+        done("graded one hunk")
+    });
+    let review = w.review.clone();
+    w.launcher.then("risk", move |_| {
+        review.write(
+            "risk",
+            json!({ "type": "comment", "comment": { "id": "g-2", "body": "",
+                    "path": "src/Price.kt", "side": "RIGHT", "line": 22,
+                    "tags": [{ "id": "risk", "by": "risk@1.0.0", "value": 0.2 }] } }),
+        );
+        done("graded the other")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+    let checked: Vec<Value> = w
+        .of("checks-evaluated")
+        .into_iter()
+        .filter(|e| e["stage"] == "risk")
+        .collect();
+    assert_eq!(checked.len(), 2);
+    let first = &checked[0]["results"][0];
+    assert_eq!(first["check"], "orf: every-hunk risk");
+    assert_eq!(first["passed"], false);
+    let detail = first["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with(
+            "These hunks have no `risk` value of this head on one of their lines:\n\n\
+             - src/Price.kt @@ -20,2 +21,3 @@\n\n"
+        ),
+        "{detail}"
+    );
+    assert!(!detail.contains("@@ -1,3 +1,4 @@"), "{detail}");
+    assert!(first["millis"].is_u64(), "{first}");
+    assert_eq!(checked[1]["results"][0]["passed"], true);
+    // The diff read was the run's, from its base to a head beyond it.
+    let compared = w.workspace.compared();
+    assert!(!compared.is_empty());
+    assert!(
+        compared
+            .iter()
+            .all(|(base, head)| base == "c0" && head != "c0"),
+        "{compared:?}"
+    );
+
+    let starts = w.launcher.stage("risk");
+    assert_eq!(starts.len(), 2);
+    for start in &starts {
+        assert!(
+            start.input.contains(
+                "\n## Hunks of the change\n\nEvery hunk of `git diff c0..HEAD` (3 lines of context)"
+            ),
+            "{}",
+            start.input
+        );
+        assert!(
+            start.input.contains(
+                "- `src/Price.kt` `@@ -1,3 +1,4 @@`: LEFT 1–3, RIGHT 1–4\n\
+                 - `src/Price.kt` `@@ -20,2 +21,3 @@`: LEFT 20–21, RIGHT 21–23\n"
+            ),
+            "{}",
+            start.input
+        );
+        assert!(!start.input.contains("logo.png"), "{}", start.input);
+    }
+    // The second start has the failure: the hunk it left out.
+    assert!(
+        starts[1].input.contains("- src/Price.kt @@ -20,2 +21,3 @@"),
+        "{}",
+        starts[1].input
+    );
+    // A stage without the check gets no hunk list.
+    let qa = &w.launcher.stage("qa-run")[0].input;
+    assert!(!qa.contains("## Hunks of the change"), "{qa}");
+}
+
+#[test]
+fn every_hunk_fails_when_the_diff_has_no_value_as_high_as_its_highest_hunk() {
+    let w = grading_every_hunk("every-hunk-diff");
+    let review = w.review.clone();
+    w.launcher.always("risk", move |_| {
+        review.risk(0.1);
+        review.grade(&format!("g-{}", review.text().len()), 0.8);
+        review.write(
+            "risk",
+            json!({ "type": "comment", "comment": { "id": format!("g-{}", review.text().len()),
+                    "body": "", "path": "src/Price.kt", "side": "LEFT", "line": 20,
+                    "tags": [{ "id": "risk", "by": "risk@1.0.0", "value": 0.2 }] } }),
+        );
+        done("graded")
+    });
+    assert_eq!(w.drive(), Progress::Waiting);
+    let risk: Vec<Value> = w
+        .of("checks-evaluated")
+        .into_iter()
+        .filter(|e| e["stage"] == "risk")
+        .collect();
+    let failed = &risk[0]["results"][0];
+    assert_eq!(failed["passed"], false);
+    let detail = failed["detail"].as_str().unwrap();
+    assert!(
+        detail
+            .starts_with("- risk on the diff is at most 0.1, below the highest hunk grade 0.8\n\n"),
+        "{detail}"
+    );
+}
+
+// ---- a reviewing stage's later round is told what changed
+
+#[test]
+fn a_reviewer_that_gave_a_verdict_is_told_what_changed_since() {
+    let w = reviewing("since-verdict", "review-full");
+    w.deliver(0.8);
+    w.workspace.set_changed(vec![
+        runtime::ChangedFile {
+            path: "src/Price.kt".into(),
+            lines: Some((10, 2)),
+        },
+        runtime::ChangedFile {
+            path: "logo.png".into(),
+            lines: None,
+        },
+    ]);
+    let (review, workspace) = (w.review.clone(), w.workspace.clone());
+    w.launcher.always("review-full", move |_| {
+        review.write(
+            "reviewer",
+            json!({ "type": "review", "review": { "id": format!("r-{}", review.text().len()),
+                    "head": workspace.current(), "verdict": "APPROVE" } }),
+        );
+        done("approved")
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.answer_gate("merge", "rework", Some("Round two."));
+    assert_eq!(w.drive(), Progress::Waiting);
+    // Each verdict is of the head its start saw.
+    let view = w.review.view();
+    let head = |at: usize| view["reviews"][at]["head"].as_str().unwrap().to_string();
+    let (first_head, new_head) = (head(0), head(1));
+
+    let starts = w.launcher.stage("review-full");
+    assert_eq!(starts.len(), 2);
+    assert!(
+        !starts[0].input.contains("Since your last verdict"),
+        "{}",
+        starts[0].input
+    );
+    assert_ne!(first_head, new_head);
+    let expected = format!(
+        "\n## Since your last verdict\n\nChanged since your last verdict ({first_head}..{new_head}):\n\n\
+         - `src/Price.kt` | 12 (+10 -2)\n- `logo.png` | binary\n\n\
+         The results of the earlier checks above are the record: the runtime ran them on these commits.\n"
+    );
+    assert!(starts[1].input.contains(&expected), "{}", starts[1].input);
+    // After the checks so far and the review, before how to end.
+    let at = |text: &str| starts[1].input.find(text).unwrap();
+    assert!(at("## Checks so far") < at("## Since your last verdict"));
+    assert!(at("## Since your last verdict") < at("## How you end"));
+    assert!(
+        w.workspace.compared().contains(&(first_head, new_head)),
+        "{:?}",
+        w.workspace.compared()
+    );
+}

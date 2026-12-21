@@ -15,7 +15,7 @@ use crate::input::route_text;
 use crate::markdown::demote;
 use crate::process::unlocated;
 use crate::review;
-use crate::seam::{Missing, Publication, PublishRequest, Publisher, SeamResult};
+use crate::seam::{Denial, Missing, Publication, PublishRequest, Publisher, SeamResult};
 use crate::state::{AnswerSource, ItemKind, Outcome, RunState, track_route};
 
 /// A title longer than this is cut: GitHub shows titles on one line.
@@ -32,7 +32,16 @@ const NOTES_CHARS: usize = 200;
 /// the routes edge conditions chose, every answer with its question and where it came from, the
 /// threads a person closed, and a summary of the review.
 pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (String, String) {
-    let title = title(state);
+    (title(state), body(state, records, review, false))
+}
+
+/// The run's `result.md`: the pull request's body, and in `## Run` what the last publication
+/// pushed and opened and what it could not.
+pub fn result(state: &RunState, records: &[Record], review: &str) -> String {
+    body(state, records, review, true)
+}
+
+fn body(state: &RunState, records: &[Record], review: &str, published: bool) -> String {
     let starts = starts(records);
 
     let mut body = String::new();
@@ -48,6 +57,9 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
     let _ = writeln!(body, "Cost: {}", Spent::of(records));
     if let Some(failure) = &state.failure {
         let _ = writeln!(body, "Failed: {}", failure.trim().replace('\n', " / "));
+    }
+    if published {
+        body.push_str(&publication_text(state, records));
     }
 
     // The summary on top is not repeated; every other round is, a failed one too.
@@ -66,15 +78,18 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
         body.push_str("\n## Stages\n\n");
     }
     if !starts.is_empty() {
-        body.push_str("| Start | Cost (USD) | Turns |\n|---|---|---|\n");
+        body.push_str("| Start | Cost (USD) | Turns | Minutes |\n|---|---|---|---|\n");
         let unknown = || "unknown".to_string();
         for start in &starts {
             let _ = writeln!(
                 body,
-                "| {} | {} | {} |",
+                "| {} | {} | {} | {} |",
                 start.what,
                 start.cost_usd.map_or_else(unknown, usd),
-                start.turns.map_or_else(unknown, |turns| turns.to_string())
+                start.turns.map_or_else(unknown, |turns| turns.to_string()),
+                start
+                    .seconds
+                    .map_or_else(unknown, |seconds| format!("{:.1}", seconds / 60.0))
             );
         }
         if !rounds.is_empty() {
@@ -108,9 +123,12 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
             for result in results {
                 any = true;
                 let verdict = if result.passed { "passed" } else { "failed" };
+                let took = result
+                    .millis
+                    .map_or(String::new(), |millis| format!(" in {}", duration(millis)));
                 let _ = writeln!(
                     body,
-                    "- `{stage}`, round {round}: `{}` {verdict}",
+                    "- `{stage}`, round {round}: `{}` {verdict}{took}",
                     result.check
                 );
             }
@@ -131,24 +149,188 @@ pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (Stri
         }
     }
 
+    body.push_str("\n## Denials\n\n");
+    let denied: Vec<&Start> = starts.iter().filter(|s| !s.denials.is_empty()).collect();
+    if denied.is_empty() {
+        body.push_str("None.\n");
+    }
+    for start in denied {
+        let _ = writeln!(body, "- {}:", start.what);
+        for denial in &start.denials {
+            let _ = writeln!(
+                body,
+                "  - {}: `{}`",
+                denial.tool,
+                denied_call(&denial.input)
+            );
+        }
+    }
+
     body.push_str(&answers(state, records));
 
     body.push_str("\n## Review\n\n");
     body.push_str(&review_summary(review));
-    (title, body)
+    body
+}
+
+/// What the last publication left on the remote, in words: the branch, the pull request and
+/// the review ref, each published or not and why. Nothing before the run was published.
+fn publication_text(state: &RunState, records: &[Record]) -> String {
+    let Some(publication) = records.iter().rev().find_map(|record| match &record.event {
+        Event::Published { publication } => Some(publication),
+        _ => None,
+    }) else {
+        return String::new();
+    };
+    let why = |what: &str| {
+        publication
+            .missing
+            .iter()
+            .find(|missing| missing.what == what)
+            .map(|missing| missing.why.trim_end_matches('.').to_string())
+    };
+    let review_ref = format!("refs/orf/{}", state.id);
+    let pull_request = publication.pull_request.as_ref().map(|url| {
+        match url.rsplit_once("/pull/").map(|(_, n)| n) {
+            Some(number) if number.chars().all(|c| c.is_ascii_digit()) => {
+                format!("pull request #{number} ({url})")
+            }
+            _ => format!("pull request {url}"),
+        }
+    });
+    let parts = [
+        (
+            why("branch"),
+            format!("branch {}", state.branch),
+            format!("the branch {}", state.branch),
+        ),
+        (
+            why("pull request"),
+            pull_request.unwrap_or_default(),
+            "the pull request".to_string(),
+        ),
+        (
+            why("review"),
+            format!("review ref {review_ref}"),
+            format!("the review ref {review_ref}"),
+        ),
+    ];
+    // Nothing to push, or nowhere to push it: the note says why.
+    if !publication.pushed && publication.missing.is_empty() && publication.pull_request.is_none() {
+        return format!(
+            "Published: nothing: {}.\n",
+            publication.note.trim_end_matches('.')
+        );
+    }
+    let done: Vec<&str> = parts
+        .iter()
+        .filter(|(why, _, _)| why.is_none())
+        .map(|(_, name, _)| name.as_str())
+        .collect();
+    let not: Vec<String> = parts
+        .iter()
+        .filter_map(|(why, _, name)| why.as_ref().map(|why| format!("{name}: {why}")))
+        .collect();
+    let mut text = String::new();
+    if done.is_empty() {
+        text.push_str("Published: nothing.\n");
+    } else {
+        let _ = writeln!(text, "Published: {}.", done.join(", "));
+    }
+    if !not.is_empty() {
+        let _ = writeln!(text, "Not published: {}.", not.join("; "));
+    }
+    text
+}
+
+/// A check's duration as a person reads it.
+fn duration(millis: u64) -> String {
+    let seconds = millis / 1000;
+    match seconds {
+        0..60 => format!("{seconds} s"),
+        _ => format!("{} min {} s", seconds / 60, seconds % 60),
+    }
+}
+
+/// Characters of a denied call shown in the result.
+const DENIED_CHARS: usize = 120;
+
+/// The command or path of a denied tool call, on one line: what was tried, not the whole
+/// input. The recorded input is JSON, possibly cut short.
+fn denied_call(input: &str) -> String {
+    const KEYS: [&str; 6] = [
+        "command",
+        "file_path",
+        "notebook_path",
+        "path",
+        "pattern",
+        "url",
+    ];
+    let parsed = serde_json::from_str::<Value>(input).ok();
+    let found = KEYS.iter().find_map(|key| match &parsed {
+        Some(value) => value[*key].as_str().map(|text| (text.to_string(), true)),
+        None => json_string_after(input, key),
+    });
+    let (mut text, whole) = found.unwrap_or_else(|| (input.to_string(), !input.ends_with('…')));
+    // A path in the run's worktree is read from the worktree's root.
+    if text.contains("/.factory/runs/")
+        && let Some(at) = text.find("/worktree/")
+    {
+        text = text[at + "/worktree/".len()..].to_string();
+    }
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let first = lines.next().unwrap_or_default().to_string();
+    let more = lines.next().is_some() || !whole;
+    let mut line: String = first.chars().take(DENIED_CHARS).collect();
+    if more || first.chars().count() > DENIED_CHARS {
+        line.push('…');
+    }
+    line.replace('`', "'")
+}
+
+/// The JSON string value of `"key":` in text that may be cut short, read up to its closing
+/// quote or the end; with whether the closing quote was there.
+fn json_string_after(text: &str, key: &str) -> Option<(String, bool)> {
+    let start = text.find(&format!("\"{key}\":\""))? + key.len() + 4;
+    let mut out = String::new();
+    let mut chars = text[start..].chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some((out, true)),
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some(other) => out.push(other),
+                None => break,
+            },
+            other => out.push(other),
+        }
+    }
+    Some((out.trim_end_matches('…').to_string(), false))
 }
 
 /// The pull request's title: the ticket key, when there is one, and the first line of the
 /// run's input.
 pub(crate) fn title(state: &RunState) -> String {
-    let first = state
-        .input
+    title_of(&state.input, state.ticket.as_deref())
+}
+
+/// The input's first non-empty line without its leading `#`s and spaces; with a ticket key,
+/// `KEY: rest`, the key and its separator left out of the rest when the line starts with them.
+fn title_of(input: &str, ticket: Option<&str>) -> String {
+    let first = input
         .lines()
-        .map(str::trim)
+        .map(|line| line.trim_start_matches(['#', ' ', '\t']).trim())
         .find(|line| !line.is_empty())
         .unwrap_or("factory run");
-    let title = match &state.ticket {
-        Some(ticket) => format!("{ticket}: {first}"),
+    let title = match ticket {
+        Some(ticket) => {
+            let rest = first
+                .strip_prefix(ticket)
+                .and_then(|rest| rest.strip_prefix(['.', ':', ' ', '-']))
+                .map_or(first, str::trim);
+            format!("{ticket}: {rest}")
+        }
         None => first.to_string(),
     };
     if title.chars().count() > TITLE_CHARS {
@@ -162,18 +344,35 @@ struct Start {
     what: String,
     cost_usd: Option<f64>,
     turns: Option<u64>,
+    /// From its start to its worker's exit, as the events have them.
+    seconds: Option<f64>,
+    denials: Vec<Denial>,
 }
 
 fn starts(records: &[Record]) -> Vec<Start> {
     let mut starts = Vec::new();
+    // When each session started.
+    let mut began: std::collections::BTreeMap<&str, &str> = Default::default();
+    let since = |began: &std::collections::BTreeMap<&str, &str>, session: &str, at: &str| {
+        let parse = |text: &str| {
+            time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).ok()
+        };
+        let (from, to) = (parse(began.get(session)?)?, parse(at)?);
+        Some((to - from).as_seconds_f64())
+    };
     for record in records {
         match &record.event {
+            Event::StageStarted { session, .. } | Event::ChoiceStarted { session, .. } => {
+                began.insert(session, &record.at);
+            }
             Event::WorkerExited {
                 stage,
                 round,
                 launch,
                 cost_usd,
                 turns,
+                session,
+                denials,
                 ..
             } => {
                 let mut what = format!("`{stage}`, round {round}");
@@ -184,6 +383,8 @@ fn starts(records: &[Record]) -> Vec<Start> {
                     what,
                     cost_usd: *cost_usd,
                     turns: *turns,
+                    seconds: since(&began, session, &record.at),
+                    denials: denials.clone(),
                 });
             }
             Event::ChoiceExited {
@@ -191,6 +392,8 @@ fn starts(records: &[Record]) -> Vec<Start> {
                 attempt,
                 cost_usd,
                 turns,
+                session,
+                denials,
                 ..
             } => {
                 let mut what = match stage {
@@ -204,6 +407,8 @@ fn starts(records: &[Record]) -> Vec<Start> {
                     what,
                     cost_usd: *cost_usd,
                     turns: *turns,
+                    seconds: since(&began, session, &record.at),
+                    denials: denials.clone(),
                 });
             }
             _ => {}
@@ -422,6 +627,8 @@ fn answers(state: &RunState, records: &[Record]) -> String {
     format!("\n## Answers\n\n{out}")
 }
 
+/// Every verdict with its id, author and head, and every open thread, so the person who merges
+/// sees them in the result, not only how many there are.
 fn review_summary(text: &str) -> String {
     let view = match review::view(text) {
         Ok(view) => view,
@@ -429,33 +636,47 @@ fn review_summary(text: &str) -> String {
     };
     let mut out = String::new();
     let head = view["diff"]["head"].as_str().unwrap_or_default();
-    let reviews: Vec<String> = view["reviews"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|review| {
-            let author = &review["author"];
-            let mut who = author["name"].as_str().unwrap_or("?").to_string();
-            if let Some(version) = author["version"].as_str() {
-                who.push_str(&format!("@{version}"));
-            }
-            let stale = if review["head"].as_str() == Some(head) {
-                ""
-            } else {
-                " (stale)"
-            };
-            format!(
-                "{who} {}{stale}",
-                review["verdict"].as_str().unwrap_or_default()
-            )
-        })
-        .collect();
+    let derived = orf::derive(&view);
+    let who = |item: &Value| {
+        let author = &item["author"];
+        let mut who = author["name"].as_str().unwrap_or("?").to_string();
+        if let Some(version) = author["version"].as_str() {
+            who.push_str(&format!("@{version}"));
+        }
+        who
+    };
+    let reviews: Vec<&Value> = view["reviews"].as_array().into_iter().flatten().collect();
     if reviews.is_empty() {
         out.push_str("- Verdicts: none\n");
     } else {
-        let _ = writeln!(out, "- Verdicts: {}", reviews.join(", "));
+        let _ = writeln!(out, "- Verdicts: {}", reviews.len());
     }
-    let open = review::open_roots(&view).count();
+    for (review, state) in reviews.iter().zip(&derived.reviews) {
+        let marks: Vec<&str> = [(state.stale, "stale"), (state.superseded, "superseded")]
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, mark)| *mark)
+            .collect();
+        let marks = if marks.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", marks.join(", "))
+        };
+        let _ = writeln!(
+            out,
+            "  - `{}` by {}: {} on `{}`{marks}",
+            review["id"].as_str().unwrap_or("?"),
+            who(review),
+            review["verdict"].as_str().unwrap_or_default(),
+            review["head"]
+                .as_str()
+                .unwrap_or("?")
+                .chars()
+                .take(12)
+                .collect::<String>()
+        );
+    }
+    let open: Vec<&Value> = review::open_roots(&view).collect();
     // A grade on every hunk is not that many threads left open for the person who merges.
     let grades = view["comments"]
         .as_array()
@@ -464,7 +685,33 @@ fn review_summary(text: &str) -> String {
         .filter(|comment| orf::is_grade(comment, orf::DEFAULT_TAG, head))
         .count();
     let blocking = orf::no_open_blocking(&view).len();
-    let _ = writeln!(out, "- Open threads: {open}, blocking: {blocking}");
+    let _ = writeln!(out, "- Open threads: {}, blocking: {blocking}", open.len());
+    for thread in &open {
+        let blocks = if thread["blocking"] == true {
+            "blocking"
+        } else {
+            "not blocking"
+        };
+        let place = match (thread["path"].as_str(), thread["line"].as_u64()) {
+            (Some(path), Some(line)) => format!("at {path}:{line}"),
+            (Some(path), None) => format!("at {path}"),
+            _ => "on the whole diff".to_string(),
+        };
+        let first = thread["body"]
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("(no text)");
+        let _ = writeln!(
+            out,
+            "  - `{}` by {}, {}, {blocks}, {place}: {first}",
+            thread["id"].as_str().unwrap_or("?"),
+            who(thread),
+            thread["kind"].as_str().unwrap_or("no kind")
+        );
+    }
     let _ = writeln!(out, "- Grades: {grades}");
     out
 }
@@ -605,11 +852,11 @@ impl GitPublisher {
             .is_ok_and(|status| status.success())
     }
 
-    fn push(&self, refs: &[&str]) -> Result<(), String> {
+    fn push(&self, name: &str) -> Result<(), String> {
         // No `+` and no `--force`: a remote that moved on refuses, and the ref stays missing.
         let output = unlocated(Command::new("git").arg("-C").arg(&self.repo))
             .args(["push", "--quiet", "origin"])
-            .args(refs.iter().map(|name| format!("{name}:{name}")))
+            .arg(format!("{name}:{name}"))
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null())
             .output()
@@ -619,9 +866,37 @@ impl GitPublisher {
         }
         Err(format!(
             "git push to origin failed: {}",
-            one_line(&String::from_utf8_lossy(&output.stderr))
+            last_meaningful(&String::from_utf8_lossy(&output.stderr))
         ))
     }
+}
+
+/// The line of git's error output that says why: the last one that is not a hint, a warning,
+/// a remote's address or one of the lines git adds after any failed push.
+fn last_meaningful(stderr: &str) -> String {
+    const FOLLOW_UPS: [&str; 5] = [
+        "error: failed to push some refs",
+        "fatal: the remote end hung up unexpectedly",
+        "send-pack: unexpected disconnect",
+        "fatal: Could not read from remote repository",
+        "Everything up-to-date",
+    ];
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines
+        .iter()
+        .rev()
+        .find(|line| {
+            !line.starts_with("hint:")
+                && !line.starts_with("warning:")
+                && !line.starts_with("To ")
+                && !FOLLOW_UPS.iter().any(|follow| line.starts_with(follow))
+        })
+        .or(lines.last())
+        .map_or_else(|| "git said nothing".to_string(), |line| line.to_string())
 }
 
 fn one_line(text: &str) -> String {
@@ -660,20 +935,25 @@ impl Publisher for GitPublisher {
         ];
         let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
         let before = self.on_origin(&refs)?;
-        let lacking: Vec<&str> = refs
-            .iter()
-            .zip(&before)
-            .filter(|(_, there)| !**there)
-            .map(|(name, _)| *name)
-            .collect();
-        let (after, refused) = match lacking.is_empty() {
-            true => (before.clone(), None),
-            false => match self.push(&lacking) {
-                Ok(()) => (vec![true; refs.len()], None),
-                // A push of two refs can land one of them.
-                Err(error) => (self.on_origin(&refs)?, Some(error)),
-            },
+        // DESIGN §3 rule 11: the branch, the pull request, the review ref, each on its own, so
+        // a remote that refuses one (a git proxy that takes only branches) gets the others.
+        let mut refused: [Option<String>; 2] = [None, None];
+        let mut after = before.clone();
+        let push = |at: usize, after: &mut Vec<bool>, refused: &mut [Option<String>; 2]| {
+            if !after[at] {
+                match self.push(refs[at]) {
+                    Ok(()) => after[at] = true,
+                    Err(error) => refused[at] = Some(error),
+                }
+            }
         };
+        push(0, &mut after, &mut refused);
+        // A pull request needs its branch on GitHub, not the review.
+        let pull_request = match after[0] {
+            true => self.pull_request(request),
+            false => Err("its branch is not on origin".to_string()),
+        };
+        push(1, &mut after, &mut refused);
 
         let mut missing = Vec::new();
         let mut note = Vec::new();
@@ -698,17 +978,11 @@ impl Publisher for GitPublisher {
             if !after[at] {
                 missing.push(Missing {
                     what: what.to_string(),
-                    why: refused.clone().unwrap_or_default(),
+                    why: refused[at].clone().unwrap_or_default(),
                 });
             }
         }
-        note.extend(refused);
         let mut changed = before != after;
-        // A pull request needs its branch on GitHub, not the review.
-        let pull_request = match after[0] {
-            true => self.pull_request(request),
-            false => Err("its branch is not on origin".to_string()),
-        };
         let pull_request = match pull_request {
             Ok((url, opened)) => {
                 changed |= opened;
@@ -718,8 +992,9 @@ impl Publisher for GitPublisher {
                 });
                 Some(url)
             }
+            // Why is said once, with what is missing.
             Err(why) => {
-                note.push(format!("no pull request: {why}"));
+                note.push("no pull request".to_string());
                 missing.push(Missing {
                     what: "pull request".to_string(),
                     why,
@@ -735,5 +1010,65 @@ impl Publisher for GitPublisher {
             changed,
             result: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{last_meaningful, title_of};
+
+    #[test]
+    fn a_git_error_is_its_last_meaningful_line() {
+        // What a git proxy said to the push of a review ref, in a real run.
+        let proxy = "fatal: expected 'acknowledgments', received 'packfile'\n\
+                     warning: push negotiation failed; proceeding anyway with push\n\
+                     error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\n\
+                     send-pack: unexpected disconnect while reading sideband packet\n\
+                     fatal: the remote end hung up unexpectedly\n";
+        assert_eq!(
+            last_meaningful(proxy),
+            "error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403"
+        );
+        let hook = "remote: no pushes today\nTo /tmp/origin.git\n ! [remote rejected] factory/r1 -> factory/r1 (pre-receive hook declined)\nerror: failed to push some refs to '/tmp/origin.git'\n";
+        assert_eq!(
+            last_meaningful(hook),
+            "! [remote rejected] factory/r1 -> factory/r1 (pre-receive hook declined)"
+        );
+        let behind = " ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'x'\nhint: Updates were rejected because the remote contains work\nhint: that you do not have locally.\n";
+        assert_eq!(
+            last_meaningful(behind),
+            "! [rejected]        main -> main (fetch first)"
+        );
+        assert_eq!(
+            last_meaningful("fatal: the remote end hung up unexpectedly\n"),
+            "fatal: the remote end hung up unexpectedly"
+        );
+        assert_eq!(last_meaningful(""), "git said nothing");
+    }
+
+    #[test]
+    fn a_title_holds_the_ticket_key_once_and_no_heading_marks() {
+        let ticket =
+            "# SR-1. Parse a unified diff into files, hunks and lines\n\nTicket of step 1.\n";
+        assert_eq!(
+            title_of(ticket, Some("SR-1")),
+            "SR-1: Parse a unified diff into files, hunks and lines"
+        );
+        for (input, title) in [
+            ("SR-1: Parse it", "SR-1: Parse it"),
+            ("## SR-1-Parse it", "SR-1: Parse it"),
+            ("SR-1 Parse it", "SR-1: Parse it"),
+            ("\n  #Parse it  \n", "SR-1: Parse it"),
+            // Only the key itself, followed by a separator, is left out.
+            ("SR-12. Parse it", "SR-1: SR-12. Parse it"),
+            ("SR-1", "SR-1: SR-1"),
+        ] {
+            assert_eq!(title_of(input, Some("SR-1")), title, "{input:?}");
+        }
+        assert_eq!(
+            title_of("# Add a price endpoint.", None),
+            "Add a price endpoint."
+        );
+        assert_eq!(title_of("\n\n", None), "factory run");
     }
 }

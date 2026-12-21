@@ -175,6 +175,57 @@ fn commit_takes_everything_and_never_makes_an_empty_commit() {
 }
 
 #[test]
+fn the_runs_diff_ignores_the_users_diff_settings_and_lists_changed_files() {
+    let repo = Repo::new("diff");
+    let (worktree, workspace) = repo.worktree();
+    let base = workspace.head().unwrap();
+    // Settings that would change what `everyHunk` reads.
+    for (key, value) in [
+        ("diff.noprefix", "true"),
+        ("diff.context", "0"),
+        ("color.diff", "always"),
+    ] {
+        repo.git(&["config", key, value]);
+    }
+    let lines: String = (1..=10).map(|n| format!("line {n}\n")).collect();
+    fs::write(worktree.join("README.md"), &lines).unwrap();
+    let middle = workspace.commit("ten lines").unwrap();
+    fs::write(
+        worktree.join("README.md"),
+        lines.replace("line 5\n", "five\n"),
+    )
+    .unwrap();
+    fs::write(worktree.join("logo.png"), [0u8, 159, 146, 150]).unwrap();
+    let head = workspace.commit("one changed").unwrap();
+
+    let diff = orf::parse_unified_diff(&workspace.diff(&middle, &head).unwrap()).unwrap();
+    let readme = &diff.files[0];
+    assert_eq!(readme.anchor_path(), Some("README.md"));
+    assert_eq!(readme.hunks.len(), 1);
+    assert_eq!(readme.hunks[0].header, "@@ -2,7 +2,7 @@ line 1");
+    assert_eq!(diff.files[1].anchor_path(), Some("logo.png"));
+    assert!(diff.files[1].hunks.is_empty());
+
+    assert_eq!(
+        workspace.changed_files(&base, &head).unwrap(),
+        [
+            runtime::ChangedFile {
+                path: "README.md".into(),
+                lines: Some((10, 1)),
+            },
+            runtime::ChangedFile {
+                path: "logo.png".into(),
+                lines: None,
+            },
+        ]
+    );
+    // Once the worktree is gone the commits are still read, from the main checkout.
+    workspace.finish(false).unwrap();
+    assert!(!worktree.exists());
+    assert_eq!(workspace.changed_files(&middle, &head).unwrap().len(), 2);
+}
+
+#[test]
 fn restore_goes_back_to_the_last_commit_and_removes_untracked_files() {
     let repo = Repo::new("restore");
     let (worktree, workspace) = repo.worktree();

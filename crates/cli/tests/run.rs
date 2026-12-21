@@ -1626,8 +1626,8 @@ fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() 
         &format!("Run: {run}\n"),
         "### `build`, round 1\n\nbuild done\n",
         "- `verify-build`, round 1: `run: grep -qx ok status.txt",
-        "` passed\n",
-        "- `verify-findings`, round 1: `orf: no-open-blocking` passed\n",
+        "` passed in ",
+        "- `verify-findings`, round 1: `orf: no-open-blocking` passed in ",
         "- Verdicts: none\n- Open threads: 1, blocking: 0\n",
     ] {
         assert!(body.contains(part), "{part}\n---\n{body}");
@@ -1652,7 +1652,16 @@ fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() 
         drove.stdout
     );
     assert!(!drove.stderr.contains("not published"), "{}", drove.stderr);
-    assert_eq!(fs::read_to_string(&body_file).unwrap(), body);
+    // `result.md` is the body and, once it is known, what was published.
+    let published = format!(
+        "Published: branch {branch}, pull request #7 (https://github.example/flock/price-service/pull/7), review ref {review}.\n"
+    );
+    let result = fs::read_to_string(&body_file).unwrap();
+    assert!(
+        result.contains(&format!(" turns\n{published}\n## Stages")),
+        "{result}"
+    );
+    assert_eq!(result.replace(&published, ""), body);
     let status = env.ok(&["run", "status", &run]);
     assert!(
         status.starts_with(&format!("run {run}: done\n")),
@@ -1687,22 +1696,26 @@ fn the_result_and_the_status_say_what_the_run_cost() {
     let body = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
     let total = format!("Run: {run}\nCost: at least 0.{known:02} USD, at least {known} turns\n");
     assert!(body.contains(&total), "{total}\n---\n{body}");
-    let table = "\n## Stages\n\n| Start | Cost (USD) | Turns |\n|---|---|---|\n\
-                 | the foreman at the start | unknown | unknown |\n";
+    let table = "\n## Stages\n\n| Start | Cost (USD) | Turns | Minutes |\n|---|---|---|---|\n\
+                 | the foreman at the start | unknown | unknown | ";
     assert!(body.contains(table), "{body}");
-    // Every start has its row, the one whose summary is on top too.
+    // Every start has its row, the one whose summary is on top too; its minutes are the
+    // clock's.
+    let row_of = |stage: &str, round: &Value| {
+        let start = format!("| `{stage}`, round {round} | 0.01 | 1 | ");
+        let at = body
+            .find(&start)
+            .unwrap_or_else(|| panic!("{start}\n---\n{body}"));
+        let line = body[at..].lines().next().unwrap().to_string();
+        let minutes = line[start.len()..].trim_end_matches(" |");
+        assert!(minutes.parse::<f64>().is_ok(), "{line}");
+        at + line.len()
+    };
     for exit in &exits {
-        let row = format!(
-            "| `{}`, round {} | 0.01 | 1 |\n",
-            exit["stage"].as_str().unwrap(),
-            exit["round"]
-        );
-        assert!(body.contains(&row), "{row}\n---\n{body}");
+        row_of(exit["stage"].as_str().unwrap(), &exit["round"]);
     }
-    assert!(
-        body.contains("| `merge`, round 1 | 0.01 | 1 |\n\n### `"),
-        "{body}"
-    );
+    let after_merge = row_of("merge", &json!(1));
+    assert!(body[after_merge..].starts_with("\n\n### `"), "{body}");
     let status = env.ok(&["run", "status", &run]);
     assert!(
         status.contains(&format!(
@@ -1973,10 +1986,104 @@ fn a_refused_push_leaves_the_run_done_and_run_publish_does_it_again() {
     assert!(missing(&published[1]).is_empty());
     let asked: Value = serde_json::from_str(env.gh_calls()[2]["stdin"].as_str().unwrap()).unwrap();
     assert_eq!(asked["title"], "PRICE-7: Add a price endpoint.");
+    // The body is the result without what the publications recorded.
+    let result = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
+    let published = format!(
+        "Published: branch {branch}, pull request #7 (https://github.example/flock/price-service/pull/7), review ref {review}.\n"
+    );
+    assert!(result.contains(&published), "{result}");
     assert_eq!(
         asked["body"].as_str().unwrap(),
-        fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap()
+        result.replace(&published, "")
     );
+}
+
+#[test]
+fn a_remote_that_takes_only_branches_still_gets_the_branch_and_the_pull_request() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new("publish-branches-only");
+    let origin = env.origin();
+    // As a git proxy that refuses every ref that is not a branch.
+    let hook = origin.join("hooks/pre-receive");
+    fs::write(
+        &hook,
+        "#!/bin/sh\nwhile read old new name; do\n  case \"$name\" in refs/heads/*) ;; *) echo \"only branches\" >&2; exit 1;; esac\ndone\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    env.plays(deliver_plays());
+    let run = env.start(&["--ticket", "PRICE-7"]);
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    let branch = format!("factory/{run}");
+    assert_eq!(
+        env.git_in(&origin, &["rev-parse", &branch]),
+        env.git(&["rev-parse", &branch])
+    );
+    let published = &env.of(&run, "published")[0];
+    let url = "https://github.example/flock/price-service/pull/7";
+    assert_eq!(published["pull_request"], url);
+    assert_eq!(published["pushed"], false);
+    assert_eq!(missing(published), ["review"]);
+    // The reason is git's last meaningful line, not all it said.
+    let why = published["missing"][0]["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("git push to origin failed: ")
+            && why.ends_with("(pre-receive hook declined)"),
+        "{why}"
+    );
+    assert!(!why.contains(" / "), "{why}");
+    // Branch, pull request, review: in that order, each on its own.
+    assert_eq!(
+        published["note"],
+        format!(
+            "pushed {branch}; its review is not on origin; pull request {url}; the worktree was removed"
+        )
+    );
+    let status = env.ok(&["run", "status", &run]);
+    assert!(
+        status.starts_with(&format!(
+            "run {run}: done, but not published (review): go on with `factory run publish {run}`\n  not published: review: {why}\n"
+        )),
+        "{status}"
+    );
+    assert_eq!(
+        status.matches("pre-receive hook declined").count(),
+        1,
+        "{status}"
+    );
+    // `result.md` says what was published; the pull request's body was written before.
+    let result = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
+    assert!(
+        result.contains(&format!(
+            "\nPublished: branch {branch}, pull request #7 ({url}).\nNot published: the review ref refs/orf/{run}: {why}.\n"
+        )),
+        "{result}"
+    );
+    let asked: Value = serde_json::from_str(env.gh_calls()[2]["stdin"].as_str().unwrap()).unwrap();
+    assert!(!asked["body"].as_str().unwrap().contains("Published:"));
+
+    fs::remove_file(&hook).unwrap();
+    let later = env.run(&["run", "publish", &run]);
+    assert_eq!(later.code, 0, "{}\n{}", later.stdout, later.stderr);
+    let review = format!("refs/orf/{run}");
+    assert_eq!(
+        env.git_in(&origin, &["rev-parse", &review]),
+        env.git(&["rev-parse", &review])
+    );
+    let published = env.of(&run, "published");
+    assert_eq!(published.len(), 2);
+    assert_eq!(published[1]["pushed"], true);
+    assert!(missing(&published[1]).is_empty());
+    let result = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
+    assert!(
+        result.contains(&format!(
+            "\nPublished: branch {branch}, pull request #7 ({url}), review ref refs/orf/{run}.\n"
+        )),
+        "{result}"
+    );
+    assert!(!result.contains("Not published"), "{result}");
 }
 
 #[test]
