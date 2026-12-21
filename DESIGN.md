@@ -379,6 +379,22 @@ The runtime refuses a worker's event that carries a tag id an analyser declares,
 - *Analysers named in the profile.* The profile would have to define each one; a command and a protocol keep it small.
 - *`risk` by a formula over the facts.* There are no numbers yet to weigh them with. The log will hold facts and grades side by side, and ORF leaves combining to the consumer.
 
+## 10. Models from another provider (planned)
+
+Design only, recorded 2026-12-21, after a question about running workers on DeepSeek. To build after the first real eval.
+
+**What OFS has.** `harness: { type, model, reasoningLevel, auth }`, as the factory's default and per worker. `type` is the agent program (`claude-code`, `codex`, `pi`, …), `model` a string that program understands, `auth` where the key comes from: a named secret or the environment. There is no field for a provider or an endpoint, and none is needed: which model does which job is the factory's, and where a model is served is the machine's, like isolation. A benchmark suite's `configurations` are named variants of worker, model and harness to compare on the same tasks.
+
+**A model is not a harness.** DeepSeek serves the Anthropic Messages API at an endpoint of its own, and Claude Code can be pointed at an endpoint. So a worker on such a model keeps `type: claude-code`, and everything the runtime relies on (permissions, hooks, the outbox, the result) stays as it is:
+
+- In the factory: `harness: { type: claude-code, model: <id>, auth: { source: secret, secretName: <NAME> } }`. Pinned ids, no aliases such as `latest`: the eval compares versions, and an alias changes under it.
+- Where a run is started: `--provider <model pattern>=<base URL>`, kept in the run like `--isolation`. For a worker whose model matches, the launcher sets the endpoint and passes the worker's named secret as the key, to that worker only. `run start` refuses a worker whose `auth` names a secret and whose model has no provider there, and a provider for a model no worker has.
+- In the eval: `configurations` are run, each as its own version of the factory with the configuration's harness in place of the worker's. The report then compares configurations as it compares base and head.
+
+**Before any of it is built**, one real worker on that endpoint must show what the documentation leaves open: that `--json-schema` gives a `structured_output`, that tool calls, deny rules and hooks behave, and what a stage costs. Anthropic states that it does not support Claude Code on other models, so each accepted Claude Code version is tried again. If the structured result does not come through, the worker's result is read another way for such a model, or the model is refused; that is decided on what the trial shows.
+
+**Another agent program** (`codex`, `pi`) is a second launcher behind the same start function, and every worker's permissions and hooks in that program's format (OFS hook sources already carry a `format`). Only when a model that matters cannot be reached through Claude Code.
+
 ## Technology
 
 Rust, stable toolchain pinned in `rust-toolchain.toml`, one Cargo workspace. One crate per component, plus `cli`; the ORF crates depend on no other crate in the workspace. JSON with `serde_json`, keeping key order and unknown `x_`/`x-` fields; YAML via a parser that keeps line numbers for error messages; JSON Schema 2020-12 validation with bundled schemas, no network. The CLI ships as one native binary, `factory`. The factories it runs build Kotlin products; nothing Kotlin-specific lives in the tools.
