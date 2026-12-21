@@ -330,13 +330,56 @@ Rejected, each for what the experiments showed:
 
 **`strict` on a hook source** (decided 2026-12-21; not built yet): `factory sync` writes `"onFailure": "block"` on every hook command of a source with `strict: true`. Seen on Claude Code 2.1.353: a hook that exits 1, whose command is missing or that runs past its timeout then denies the action; without the key each of the three let it through. A hook that exits 0 and prints something Claude Code cannot read is not a failure to it, so a strict hook must decide by its exit code. A source that cannot load already fails `sync`. `onAsk: deny` is what `dontAsk` does; `onAsk: fail_run` is refused by `factory validate`.
 
+## 9. Diff analysis before review (planned)
+
+Design only, recorded 2026-12-21. Order: isolation and hook `strict` (section 8), the eval (section 7), then this. It changes flock-factory's blueprint, so it goes in only when the eval shows that the new version passes `sr-2-paths` more often than the old one (that task holds a bug the full review approved) and that no task got worse. Its keys are a proposal in the profile repository (`proposals/hunk-delegation.md`), not profile text, until this is built. ORF does not change.
+
+**What it is.** One stage after the build and the QA run, `analysis`, leaves tags on every hunk of the run's diff in the review log. Code then gives each review stage the hunks that are its, with the tags that made them its. It replaces the `risk` stage. What that stage gave: a list of grades in every reviewer's input, one prompt line asking to start with the highest, and one decision in code, light or full review for the whole diff. In the two runs looked at, the reviewer read the diff folder by folder.
+
+**Three kinds of tag, told apart by their id.**
+
+| Kind | Written by | Tags |
+|---|---|---|
+| Facts | analysers: programs without a model | `change/area/*` (what the hunk touches, by path rules: test, docs, build, dependency, config, migration, source), `change/mechanical/*` (what code proved: format-only, moved, generated, repeated), `change/size`, `change/churn`, the core tag `untested` |
+| Concerns | the stage's worker, from a closed list the factory defines | `change/concern/outside-input`, `change/concern/api`, `change/concern/stored-data`, `change/concern/concurrency`, `change/concern/security`; none is a valid answer |
+| Risk | the stage's worker, which is given the facts | the core tag `risk`, with its reason, on every hunk and on the diff |
+
+The runtime refuses a worker's event that carries a tag id an analyser declares, so nobody reading a tag id takes a model's guess for what code established. A value is 0 to 1 as ORF wants; a count (lines, commits) goes in an `x_` field of the tag and in its reason. Areas and mechanical proofs are the taxonomy researched for storm-review (`docs/research/categorisation.md` there); concerns are new, and are what a specialised reviewer is chosen by. The categorisation agent asked for earlier is this stage's worker, on the model the `risk` worker has now.
+
+**Delegation is code.** A review stage names its hunks in the blueprint (`x-hunks`): those with a tag, those with a tag at or above a value, or the rest. For flock-factory: the hunks with `change/concern/outside-input` go to a reviewer that tries to break them with real tool output and variations of it (the parked draft; it needs QA's rights to write scratch files and run the product, which a reviewer lacks today); the hunks with `risk` at or above 0.3 go to the full review; the rest to the light review. A hunk can be two stages'. No model chooses a reviewer or a hunk.
+
+**What the runtime needs.**
+
+1. *Hunks as data.* One function gives the hunks of a diff, base to head with default context: path, line ranges per side, text. `everyHunk` computes them today; analysers, carrying, delegation and coverage use the same function. A hunk of one head **is the same** as a hunk of another when its path and its lines are equal; the numbers in its header do not count.
+2. *Analysers.* A command the factory declares (`x-analysers`): it gets the hunks as JSON on standard input and answers tags per hunk. The runtime checks that it used only the tag ids it declared and writes them, one annotation per hunk, as an actor without a model named after the analyser. The generic ones are commands of this binary (`factory analyse area|mechanical|size|churn|coverage`; coverage reads a JaCoCo or LCOV report); a stack can add its own. At every start of a stage with `x-analyse`, its analysers run on every hunk before the worker starts. They cost no model, so facts are always those of the current head.
+3. *Carrying.* A tag counts for one head (ORF), so after a fix nothing of the earlier analysis counts. Before the worker starts, for each hunk that is the same as a hunk of an earlier head, the runtime writes that worker's concerns and `risk` again for the current head, as itself, with whose they were and from which head in `x_carried_from`. The worker is given only the hunks left, each with its facts. So a round asks the model about what changed and nothing else; in the SR-2b run the grader regraded 26 hunks in 31 turns after a fix to three files.
+4. *A stage's hunks.* At each start of a stage with `x-hunks`: the hunks its selector holds for, from the tags that count now. Those that are the same as when this stage's worker last reviewed them are listed as seen; the others are its work, each with path, lines, tags and reasons, and the diff of those hunks only. Its own open threads come with it. A stage with nothing to work on and no open thread of its own is not started, and counts as finished.
+5. *What a reviewer was not given is in the log.* When the review of a stage with `x-hunks` is recorded, the runtime adds the core tag `unexamined`, by that worker and with the reason (`given to review-full`), on every hunk of the diff that was not the stage's. Any ORF reader then shows that review as covering its hunks and not the diff.
+6. *Coverage*, a check: `{ orf: every-hunk-reviewed }`. Every hunk of the current diff was examined in the text it has now: there is a review, of this head or an earlier one, whose author had no `unexamined` on that hunk, at a head where the hunk was the same. The failure names the hunks. It proves that no hunk was skipped, without a second review of what did not change.
+7. *Order.* Review stages run one after another, each to the next, and the last one branches on open blocking findings as `review-full` does now. A reviewer that runs the product shares the worktree and the build folder with the others.
+8. *The handover line*, written by code when the run is published, under the worker's description: how many findings the run raised, how many were fixed, in which files, and how many are open (`Findings during the run: 5 raised, 5 fixed (UnifiedDiff.kt 3, Launcher.kt 2), 0 open`). In the SR-2b run the worker's own count left out the bug QA had found and the builder had fixed.
+9. *Numbers for the eval and the retro*, from the log, in a run's numbers and a trial's result: per worker the findings raised, blocking, fixed and closed without a fix; per file the rounds in which it changed after its first review. Earlier rounds stay in the log; the pull request shows the last one, as the export does today (closed threads as a count, a stale review not at all).
+10. *`factory analyse <factory> --base <ref> [--head <ref>] --log <file>`*: the analysis of a diff outside a run, by the same functions: the analysers, and with `--worker` the stage's worker. storm-review shows a run's log as it is; its standalone mode calls this command and shows the result. No analyser is written a second time in Kotlin.
+
+**Rejected.**
+
+- *A worker assigns hunks to reviewers.* A model would decide what gets checked, and differently each time.
+- *All tags in one reviewer's input.* That is today plus more text; the grades in the input did not change how the reviewer read.
+- *Staleness per hunk in ORF*, a tag staying valid while its lines are unchanged. Every reader would need both versions of the files. ORF already has the writer who holds both versions move threads; carrying is the same for tags.
+- *Analysing every hunk again each round.* The cost above, for the same answers.
+- *A `reviewed` mark per hunk by each reviewer.* ORF says the opposite with a tag it has (`unexamined`), and a record of what code handed out proves more than a model's mark on its own work.
+- *The analysers inside storm-review*, as the research recommended while the factory had no use for them. The factory now delegates by them, so they are the factory's, and storm-review calls them.
+- *Review stages side by side.* See 7.
+- *Analysers named in the profile.* The profile would have to define each one; a command and a protocol keep it small.
+- *`risk` by a formula over the facts.* There are no numbers yet to weigh them with. The log will hold facts and grades side by side, and ORF leaves combining to the consumer.
+
 ## Technology
 
 Rust, stable toolchain pinned in `rust-toolchain.toml`, one Cargo workspace. One crate per component, plus `cli`; the ORF crates depend on no other crate in the workspace. JSON with `serde_json`, keeping key order and unknown `x_`/`x-` fields; YAML via a parser that keeps line numbers for error messages; JSON Schema 2020-12 validation with bundled schemas, no network. The CLI ships as one native binary, `factory`. The factories it runs build Kotlin products; nothing Kotlin-specific lives in the tools.
 
 ## Build order
 
-M1 ORF → M2 thin profile → M3 runtime → M4 headless workers and control room → first real ticket → M5 validate/doctor/init → M6 ORF viewer and GitHub export → M7 eval. M7 was planned for after about 20 tickets and is built after 6: five versions of the factory had shipped with "Eval: not run", and three of three pull requests that got an independent review had a real bug the factory had approved. Without numbers nothing shows whether a change to the factory helps.
+M1 ORF → M2 thin profile → M3 runtime → M4 headless workers and control room → first real ticket → M5 validate/doctor/init → M6 ORF viewer and GitHub export → M7 eval, with worker isolation and hook `strict` (section 8) before the first real eval → diff analysis and delegation (section 9). M7 was planned for after about 20 tickets and is built after 6: five versions of the factory had shipped with "Eval: not run", and three of three pull requests that got an independent review had a real bug the factory had approved. Without numbers nothing shows whether a change to the factory helps.
 
 ## Open decisions
 
