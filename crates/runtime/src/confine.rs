@@ -253,6 +253,8 @@ pub fn plan(
         OsStr::new("--tmpfs"),
         OsStr::new("/tmp"),
     ]);
+    // The kernel's settings are the machine's, and root may write them without any capability.
+    push(&bind("--ro-bind", Path::new("/proc/sys")));
     if let Some(home) = &home {
         let hidden = HIDDEN.iter().chain(
             process
@@ -309,6 +311,10 @@ pub fn plan(
         // Ends the process tree with its start: a build daemon does not outlive a stage.
         OsStr::new("--die-with-parent"),
         OsStr::new("--unshare-pid"),
+        // Started by root, bubblewrap leaves root's capabilities, and with those a process can
+        // unmount or remount everything above.
+        OsStr::new("--cap-drop"),
+        OsStr::new("ALL"),
         OsStr::new("--"),
     ]);
 
@@ -618,9 +624,13 @@ mod tests {
                 WORKTREE,
                 "--die-with-parent",
                 "--unshare-pid",
+                "--cap-drop",
+                "ALL",
                 "--"
             ]
         ));
+        let proc = position(&plan, &["--proc", "/proc"]);
+        assert!(position(&plan, &["--ro-bind", "/proc/sys", "/proc/sys"]) > proc);
         assert_eq!(words(&plan).last().map(String::as_str), Some("--"));
     }
 
@@ -711,6 +721,62 @@ mod tests {
                 assert!(position(&plan, &["--tmpfs", path]) > last, "{path}");
             }
         }
+    }
+
+    /// With real bubblewrap, and only telling when the tests run as root: what root could undo
+    /// or change from inside is refused.
+    #[test]
+    fn a_confined_process_has_no_capabilities_and_cannot_undo_its_confinement() {
+        if find_bwrap().is_none() {
+            eprintln!(
+                "skipped a_confined_process_has_no_capabilities_and_cannot_undo_its_confinement: `bwrap` is not on the PATH"
+            );
+            return;
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/confine-tests")
+            .join(format!("caps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["worktree", "run"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let confinement = Confinement {
+            isolation: Isolation {
+                kind: IsolationKind::Bwrap,
+                ..Isolation::default()
+            },
+            repo: None,
+            run_dir: Some(root.join("run")),
+        };
+        let vars = vars(&[("HOME", root.to_str().unwrap()), ("PATH", "/usr/bin:/bin")]);
+        let worktree = root.join("worktree");
+        // `test -w` asks the kernel and changes nothing, so a failure leaves the machine as it was.
+        let script = r#"grep CapEff /proc/self/status | tr -d '\t'
+mount -o remount,rw,bind / 2>/dev/null; touch ../escaped 2>/dev/null
+umount /tmp 2>/dev/null && echo unmounted
+test -w /proc/sys/kernel/core_pattern && echo "kernel settings are writable"
+echo done
+"#;
+        let mut command = Command::new("sh");
+        command.arg("-c").arg(script);
+        let process = Process {
+            worktree: &worktree,
+            worker: None,
+        };
+        let output = confined_with(&command, &confinement, &process, &vars)
+            .unwrap()
+            .output()
+            .unwrap();
+        let seen = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            seen.lines().collect::<Vec<_>>(),
+            ["CapEff:0000000000000000", "done"],
+            "{seen}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!root.join("escaped").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// With real bubblewrap: neither side sees what the other puts in a private folder, and
