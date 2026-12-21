@@ -176,6 +176,14 @@ pub fn doctor(
         emit(program);
         emit(passes);
     }
+    // Only that they can start: what one says depends on a run's diff and its build.
+    let mut seen = Vec::new();
+    for analyser in &factory.analysers {
+        if !seen.contains(&&analyser.run) {
+            seen.push(&analyser.run);
+            emit(program_item(repo, "analyser", &analyser.run));
+        }
+    }
     gate::gate(factory, repo, options, &mut emit);
     emit(write_folders(factory, repo));
     emit(addons(factory, repo));
@@ -426,6 +434,9 @@ fn run_checks(factory: &Factory) -> Vec<(String, u64)> {
         if let Some(check) = &stage.check {
             all.extend(&check.checks);
         }
+        if let Some(analyse) = &stage.analyse {
+            all.extend(&analyse.require);
+        }
         on_edges(&stage.to, &mut all);
     }
     // A use without a timeout gets the runtime's default, so that counts as its length.
@@ -451,32 +462,37 @@ fn program_of(command: &str) -> Option<&str> {
     })
 }
 
+/// Whether the program that `command` starts is there, for a run's worktree as for `repo`.
+fn program_item(repo: &Path, what: &str, command: &str) -> Item {
+    let name = format!("{what} program `{command}`");
+    let program = program_of(command).unwrap_or(command);
+    let own = program.contains('/');
+    let found = if own {
+        executable(&repo.join(program))
+    } else {
+        on_path(program).is_some()
+    };
+    if found {
+        return Item::ok(name);
+    }
+    let fix = if own {
+        format!("add `{program}` to the repository and make it executable (`chmod +x`)")
+    } else {
+        format!("install `{program}` and put it on the PATH")
+    };
+    Item::fail(name, format!("`{program}` was not found"), fix)
+}
+
 /// A check's program must be there, and under `options.isolation` the check must pass: run
 /// through the runtime's own check runner, as a run's check would be.
 fn run_check(repo: &Path, command: &str, timeout: u64, options: &Options) -> (Item, Item) {
-    let program_item = format!("check program `{command}`");
+    let program = program_item(repo, "check", command);
     let passes_item = format!("check passes `{command}`");
-    let found = program_of(command).is_some_and(|program| {
-        if program.contains('/') {
-            executable(&repo.join(program))
-        } else {
-            on_path(program).is_some()
-        }
-    });
-    if !found {
-        let program = program_of(command).unwrap_or(command);
-        let fix = if program.contains('/') {
-            format!("add `{program}` to the repository and make it executable (`chmod +x`)")
-        } else {
-            format!("install `{program}` and put it on the PATH")
-        };
-        return (
-            Item::fail(program_item, format!("`{program}` was not found"), fix),
-            Item::skip(passes_item, "no program"),
-        );
+    if program.failed() {
+        return (program, Item::skip(passes_item, "no program"));
     }
     if options.no_run {
-        return (Item::ok(program_item), Item::skip(passes_item, "--no-run"));
+        return (program, Item::skip(passes_item, "--no-run"));
     }
     let request = CommandRequest {
         command: command.to_string(),
@@ -516,7 +532,7 @@ fn run_check(repo: &Path, command: &str, timeout: u64, options: &Options) -> (It
             "check that `sh` is installed",
         ),
     };
-    (Item::ok(program_item), passes)
+    (program, passes)
 }
 
 fn write_folders(factory: &Factory, repo: &Path) -> Item {

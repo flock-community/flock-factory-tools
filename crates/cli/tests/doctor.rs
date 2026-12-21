@@ -1867,3 +1867,57 @@ fn a_confined_gate_command_cannot_write_outside_its_worktree() {
     assert!(env.root.join("escaped.txt").exists());
     assert!(env.repo.join("escaped.txt").exists());
 }
+
+// ---- analysers (profile §13)
+
+/// An analyser's program must be there; the analyser itself is never run.
+#[test]
+fn an_analysers_program_must_exist_and_is_not_run() {
+    let env = Env::gated(
+        "analysers",
+        "x-analysers:
+  - { id: area, run: \"touch ran\", tags: [attention] }
+  - { id: coverage, run: \"A=1 no-such-analyser --all\", tags: [untested] }
+  - { id: size, run: \"touch ran\", tags: [attention] }
+",
+    );
+    let (code, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(code, 1, "{stdout}");
+    let failed: Vec<&str> = stdout.lines().filter(|l| l.starts_with("FAIL")).collect();
+    assert_eq!(
+        failed,
+        ["FAIL analyser program `A=1 no-such-analyser --all`: `no-such-analyser` was not found"],
+        "{stdout}"
+    );
+    assert!(stdout.contains("     fix: install `no-such-analyser` and put it on the PATH\n"));
+    assert_eq!(status(&stdout, "analyser program `touch ran`"), "ok");
+    assert_eq!(stdout.matches("analyser program `touch ran`").count(), 1);
+    assert!(!env.repo.join("ran").exists());
+}
+
+/// A `run` check a stage requires before its worker starts is a check like any other.
+#[test]
+fn a_required_check_must_exist_and_pass() {
+    let env = Env::empty("required");
+    env.write("README.md", "A price service.\n");
+    env.commit("first");
+    let factory = stack_factory(
+        &env,
+        "x-analysers: [{ id: area, run: \"true\", tags: [attention] }]\n",
+    );
+    let yaml = factory.join("factory.yaml");
+    let text = fs::read_to_string(&yaml).unwrap();
+    let to = "      to: verify\n";
+    let analyse = "      x-analyse: { analysers: [area], require: { checks: [{ run: \"echo not yet; exit 1\" }] } }\n";
+    fs::write(&yaml, text.replacen(to, &format!("{analyse}{to}"), 1)).unwrap();
+    env.ok(&["sync", factory.to_str().unwrap()]);
+    let (_, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(
+        status(&stdout, "check program `echo not yet; exit 1`"),
+        "ok"
+    );
+    assert_eq!(
+        status(&stdout, "check passes `echo not yet; exit 1`"),
+        "FAIL"
+    );
+}
