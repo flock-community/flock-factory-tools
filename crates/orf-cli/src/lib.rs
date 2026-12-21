@@ -108,7 +108,7 @@ pub enum OrfCommand {
         tag: String,
         /// End every review, comment and reply with a blank line and this text, above ORF's
         /// hidden block.
-        #[arg(long, value_name = "TEXT")]
+        #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
         footer: Option<String>,
     },
     /// Gate checks over the folded view.

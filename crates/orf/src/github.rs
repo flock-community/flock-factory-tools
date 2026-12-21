@@ -117,7 +117,9 @@ impl Export {
             match request {
                 Request::Review { body, .. } => {
                     foot(&mut body["body"]);
-                    if let Some(comments) = body["comments"].as_array_mut() {
+                    // Not `body["comments"]`: indexing for writing would add the key as null,
+                    // and GitHub refuses a review whose `comments` is not a list.
+                    if let Some(comments) = body.get_mut("comments").and_then(Value::as_array_mut) {
                         for c in comments {
                             foot(&mut c["body"]);
                         }

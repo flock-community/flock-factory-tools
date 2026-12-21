@@ -488,6 +488,15 @@ fn a_footer_ends_every_body_above_the_hidden_block_and_a_second_post_sends_nothi
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
         assert_eq!(footed.len(), plain.len(), "{name}");
+        // GitHub refuses a review whose `comments` is null: a footer adds no key.
+        for (with, without) in footed.iter().zip(&plain) {
+            let keys = |r: &Value| {
+                r["body"]
+                    .as_object()
+                    .map(|o| o.keys().cloned().collect::<Vec<_>>())
+            };
+            assert_eq!(keys(with), keys(without), "{name}");
+        }
         for (with, without) in bodies(&footed).iter().zip(bodies(&plain)) {
             let mark = without.rfind("<!-- open-review-format: ").unwrap();
             let wanted = format!("{}{footer}\n\n{}", &without[..mark], &without[mark..]);
