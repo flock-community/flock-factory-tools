@@ -42,18 +42,7 @@ fn sync(factory_dir: &Path, product_repo: Option<PathBuf>) -> Result<(), Fail> {
             ));
         }
     };
-    let installed = claude_code::check_version(Path::new("claude")).map_err(Fail::usage)?;
-    if let Some(warning) = installed.warning() {
-        eprintln!("factory sync: warning: {warning}");
-    }
-    // The workers' files land in `.factory/`; `git add .` after a sync must not take them.
-    runtime::exclude_run_directory(&repo).map_err(|e| Fail::usage(e.to_string()))?;
-    let mut options = Options::from_env().map_err(|e| Fail::usage(e.to_string()))?;
-    options.claude_code = Some(installed.version);
-    let report = claude_code::sync(&factory, &repo, &options).map_err(|error| match error {
-        Error::Invalid(_) => Fail(1, error.to_string()),
-        _ => Fail::usage(error.to_string()),
-    })?;
+    let report = sync_into(&factory, &repo, "factory sync")?;
     if report.changed.is_empty() && report.removed.is_empty() {
         println!(
             "{} {} is already synced into {}: nothing changed",
@@ -89,4 +78,25 @@ fn sync(factory_dir: &Path, product_repo: Option<PathBuf>) -> Result<(), Fail> {
         );
     }
     Ok(())
+}
+
+/// `factory sync` of a loaded factory into `repo`, saying nothing but a warning on stderr
+/// under `command`'s name; what it wrote.
+pub(crate) fn sync_into(
+    factory: &profile::Factory,
+    repo: &Path,
+    command: &str,
+) -> Result<claude_code::Report, Fail> {
+    let installed = claude_code::check_version(Path::new("claude")).map_err(Fail::usage)?;
+    if let Some(warning) = installed.warning() {
+        eprintln!("{command}: warning: {warning}");
+    }
+    // The workers' files land in `.factory/`; `git add .` after a sync must not take them.
+    runtime::exclude_run_directory(repo).map_err(|e| Fail::usage(e.to_string()))?;
+    let mut options = Options::from_env().map_err(|e| Fail::usage(e.to_string()))?;
+    options.claude_code = Some(installed.version);
+    claude_code::sync(factory, repo, &options).map_err(|error| match error {
+        Error::Invalid(_) => Fail(1, error.to_string()),
+        _ => Fail::usage(error.to_string()),
+    })
 }

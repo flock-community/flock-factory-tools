@@ -1,0 +1,11 @@
+title: Build it
+prompt: Build the thing.
+successCriteria: It is built.
+x-starting-repo-refs:
+  - "github:example/product@0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+x-hidden-tests:
+  from: benchmarks/core/hidden/one
+  to: hidden
+x-check:
+  checks:
+    - { run: "sh hidden/check.sh" }

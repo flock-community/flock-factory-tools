@@ -1640,6 +1640,7 @@ impl Cx<'_> {
                     name: str_at(value, "/name"),
                     target,
                     tasks: listed.iter().filter_map(|t| tasks.remove(t)).collect(),
+                    raw: value.clone(),
                 });
             }
         }

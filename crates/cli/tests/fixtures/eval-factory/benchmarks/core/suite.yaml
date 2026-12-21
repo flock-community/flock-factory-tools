@@ -1,0 +1,4 @@
+name: core
+description: Replayed tickets.
+stage: build
+tasks: [one]

@@ -381,6 +381,8 @@ pub struct Suite {
     pub target: SuiteTarget,
     /// The tasks in the order the suite's `tasks` lists them.
     pub tasks: Vec<Task>,
+    /// The file as written.
+    pub raw: Value,
 }
 
 /// What a suite benchmarks: exactly one of `stage`, `worker` and `scopeMode`.

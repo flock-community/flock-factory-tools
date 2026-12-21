@@ -121,30 +121,30 @@ pub enum Closing {
     Wontfix,
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Default)]
 pub struct DriveArgs {
     /// The run [default: the only unfinished run].
-    run: Option<String>,
+    pub(crate) run: Option<String>,
     /// The program that runs each worker: the request as JSON on stdin, the result as JSON on
     /// stdout.
     #[arg(long, value_name = "PROGRAM")]
-    launcher: Option<PathBuf>,
+    pub(crate) launcher: Option<PathBuf>,
     /// Seconds a worker may run before its process tree is ended [default: what the last drive
     /// of this run was given, else 3600].
     #[arg(long, value_name = "SECONDS")]
-    worker_timeout: Option<f64>,
+    pub(crate) worker_timeout: Option<f64>,
     /// Claude Code's `--max-turns` for each stage start [default: what the last drive of this
     /// run was given, else 100].
     #[arg(long, value_name = "N", conflicts_with = "launcher")]
-    max_turns: Option<u32>,
+    pub(crate) max_turns: Option<u32>,
     /// Claude Code's `--max-budget-usd` for each stage start [default: what the last drive of
     /// this run was given, else 5].
     #[arg(long, value_name = "USD", conflicts_with = "launcher")]
-    max_budget_usd: Option<f64>,
+    pub(crate) max_budget_usd: Option<f64>,
     /// When the run waits for an answer and nothing else can go on, end the drive and exit 4
     /// instead of waiting, for an operator that is itself a program.
     #[arg(long)]
-    no_wait: bool,
+    pub(crate) no_wait: bool,
 }
 
 /// The limits a drive runs with: given, else the last drive's, else the defaults.
@@ -400,27 +400,65 @@ fn start(
         ),
         (None, None) => return Err(Fail::usage("give --idea or --input")),
     };
-    let synced = synced_for_start(&repo, &factory)?;
+    let (id, synced) = create_run(
+        &repo,
+        &Starting {
+            factory_dir: &factory_dir,
+            factory: &factory,
+            input: &text,
+            input_file: input_file.as_deref(),
+            ticket,
+            entry: None,
+        },
+    )?;
+    println!("{id}");
+    // stdout is the id alone, for scripts; what to do next is for the person.
+    if synced {
+        eprintln!("next: factory run drive {id}");
+    } else {
+        eprintln!(
+            "next: run `factory sync <factory>`, commit `.claude/`, and start a new run; this run can only be driven with --launcher"
+        );
+    }
+    Ok(0)
+}
+
+/// A run to create in the product repository: `run start`'s, or a trial's of the eval.
+pub(crate) struct Starting<'a> {
+    /// The factory directory, canonical: the run keeps a copy of it.
+    pub factory_dir: &'a Path,
+    pub factory: &'a Factory,
+    pub input: &'a str,
+    pub input_file: Option<&'a str>,
+    pub ticket: Option<&'a str>,
+    /// The stage the run enters at; `None` for `blueprint.start`.
+    pub entry: Option<&'a str>,
+}
+
+/// Creates the run at `repo`'s HEAD, as `run start` does; its id, and whether the repository
+/// was synced.
+pub(crate) fn create_run(repo: &Path, s: &Starting<'_>) -> Result<(String, bool), Fail> {
+    let synced = synced_for_start(repo, s.factory)?;
     let seam = |e: runtime::SeamError| Fail::usage(e.to_string());
-    let commit = runtime::start_commit(&repo, None).map_err(start_failed)?;
+    let commit = runtime::start_commit(repo, None).map_err(start_failed)?;
     // Refused before anything is written; `runtime::start` reads them again at the same commit.
-    runtime::addons_at(&repo, &commit, &factory).map_err(start_failed)?;
+    runtime::addons_at(repo, &commit, s.factory).map_err(start_failed)?;
     // DESIGN §3: after `run start` a run reads nothing that can change under it.
     let keep = runtime::Keep {
         addons: Vec::new(),
-        factory: factory_dir.clone(),
+        factory: s.factory_dir.to_path_buf(),
         synced: if synced {
             let files =
-                claude_code::run_files(&repo).map_err(|e| Fail::usage(e.to_string().trim_end()))?;
-            Some((repo.clone(), files))
+                claude_code::run_files(repo).map_err(|e| Fail::usage(e.to_string().trim_end()))?;
+            Some((repo.to_path_buf(), files))
         } else {
             None
         },
     };
-    runtime::check_identity(&repo).map_err(seam)?;
-    runtime::exclude_run_directory(&repo).map_err(seam)?;
+    runtime::check_identity(repo).map_err(seam)?;
+    runtime::exclude_run_directory(repo).map_err(seam)?;
 
-    let runs = runs_dir(&repo);
+    let runs = runs_dir(repo);
     let now = OffsetDateTime::now_utc();
     let base = format!(
         "{:04}{:02}{:02}-{:02}{:02}{:02}",
@@ -432,7 +470,7 @@ fn start(
         now.second()
     );
     // The pull request goes back to this branch (DESIGN §3 rule 11); a detached HEAD has none.
-    let started_from = started_from(&repo);
+    let started_from = started_from(repo);
     let mut number = 1;
     let id = loop {
         let id = match number {
@@ -446,32 +484,23 @@ fn start(
         let branch = format!("factory/{id}");
         let new = NewRun {
             id: &id,
-            factory: &factory,
-            factory_ref: &factory_dir.to_string_lossy(),
-            input: &text,
-            input_file: input_file.as_deref(),
-            ticket,
+            factory: s.factory,
+            factory_ref: &s.factory_dir.to_string_lossy(),
+            input: s.input,
+            input_file: s.input_file,
+            ticket: s.ticket,
             branch: &branch,
             started_from: started_from.as_deref(),
             keep: Some(&keep),
-            entry: None,
+            entry: s.entry,
         };
-        match runtime::start(&runs, &new, &repo, &commit, &SystemClock) {
+        match runtime::start(&runs, &new, repo, &commit, &SystemClock) {
             Ok(_) => break id,
             Err(Error::RunExists { .. }) => continue,
             Err(error) => return Err(start_failed(error)),
         }
     };
-    println!("{id}");
-    // stdout is the id alone, for scripts; what to do next is for the person.
-    if synced {
-        eprintln!("next: factory run drive {id}");
-    } else {
-        eprintln!(
-            "next: run `factory sync <factory>`, commit `.claude/`, and start a new run; this run can only be driven with --launcher"
-        );
-    }
-    Ok(0)
+    Ok((id, synced))
 }
 
 /// A refused start is the person's to fix (1); a seam that failed is not (2).
@@ -646,60 +675,30 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
         }
         _ => {}
     }
-    let factory = load(&store.factory_dir(&state), 2)?;
-    let (launcher, write_rules) =
-        workers(command, &args, &limits, &repo, &factory, &store, &state)?;
-    let review = RefReview::new(&repo, &state.id).map_err(|e| Fail::usage(e.to_string()))?;
-    let workspace = GitWorkspace::open(store.worktree(), &state.branch);
     let publisher = GitPublisher::new(&repo);
-    let seams = Seams {
-        launcher: launcher.as_ref(),
-        workspace: &workspace,
-        review: &review,
-        commands: &ShellCommands,
-        publisher: &publisher,
-        clock: &SystemClock,
-        ids: &RandomIds,
-        processes: &PsProcesses,
-        write_rules: write_rules.as_ref(),
-    };
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
         .map_err(|e| Fail::usage(format!("cannot handle Ctrl-C: {e}")))?;
     let result_file = store.dir().join("result.md");
     let run_dir = store.dir().to_path_buf();
-    let mut driver = Driver::open(&factory, store, seams)?;
-    driver.record_options(DriveOptions {
-        launcher: args
-            .launcher
-            .as_ref()
-            .map(|program| program.to_string_lossy().into_owned()),
-        worker_timeout: Some(limits.worker_timeout),
-        max_turns: Some(limits.max_turns),
-        max_budget_usd: Some(limits.max_budget_usd),
-    });
-    driver.observe(|record| println!("{}", describe(record)));
-    driver.stop_when(&stop);
     let no_wait = args.no_wait;
-    let mut wait = |_: &runtime::RunState| {
-        if no_wait {
-            return false;
-        }
-        let since = Instant::now();
-        while since.elapsed() < POLL && !stop.load(Ordering::SeqCst) {
-            sleep(STOP_POLL);
-        }
-        true
-    };
-    let progress = if resume {
-        driver.resume_while(&mut wait)?
-    } else {
-        driver.drive_while(&mut wait)?
-    };
+    let (progress, state) = drive_store(
+        command,
+        &args,
+        &repo,
+        store,
+        &state,
+        &Driving {
+            publisher: &publisher,
+            stop: &stop,
+            resume,
+            observe: |record| println!("{}", describe(record)),
+        },
+    )?;
     Ok(match progress {
         Progress::Done => {
-            say_unpublished(driver.state());
+            say_unpublished(&state);
             0
         }
         Progress::Failed => {
@@ -717,7 +716,7 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
             };
             eprintln!(
                 "factory run: {how}; go on with `factory run resume {}`",
-                driver.state().id
+                state.id
             );
             3
         }
@@ -728,13 +727,80 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
             }
             eprintln!(
                 "factory run: waiting for an answer; give it with `factory run answer <id> <answer>`, then go on with `factory run resume {}`",
-                driver.state().id
+                state.id
             );
             4
         }
         // `drive_while` waits for as long as it is asked to.
         Progress::Waiting => 2,
     })
+}
+
+/// How a drive goes: what publishes a done run, what asks it to stop, whether it resumes, and
+/// where each event is shown.
+pub(crate) struct Driving<'a> {
+    pub publisher: &'a dyn runtime::Publisher,
+    pub stop: &'a AtomicBool,
+    pub resume: bool,
+    pub observe: fn(&Record),
+}
+
+/// Drives the run in `store` as `run drive` and `run resume` do; how it stands when the driver
+/// returns. With `args.no_wait` it returns at the first wait for an answer.
+pub(crate) fn drive_store(
+    command: &str,
+    args: &DriveArgs,
+    repo: &Path,
+    store: Store,
+    state: &runtime::RunState,
+    how: &Driving<'_>,
+) -> Result<(Progress, runtime::RunState), Fail> {
+    let limits = args.limits(state.options.as_ref());
+    let factory = load(&store.factory_dir(state), 2)?;
+    let (launcher, write_rules) = workers(command, args, &limits, repo, &factory, &store, state)?;
+    let review = RefReview::new(repo, &state.id).map_err(|e| Fail::usage(e.to_string()))?;
+    let workspace = GitWorkspace::open(store.worktree(), &state.branch);
+    let seams = Seams {
+        launcher: launcher.as_ref(),
+        workspace: &workspace,
+        review: &review,
+        commands: &ShellCommands,
+        publisher: how.publisher,
+        clock: &SystemClock,
+        ids: &RandomIds,
+        processes: &PsProcesses,
+        write_rules: write_rules.as_ref(),
+    };
+    let mut driver = Driver::open(&factory, store, seams)?;
+    driver.record_options(DriveOptions {
+        launcher: args
+            .launcher
+            .as_ref()
+            .map(|program| program.to_string_lossy().into_owned()),
+        worker_timeout: Some(limits.worker_timeout),
+        max_turns: Some(limits.max_turns),
+        max_budget_usd: Some(limits.max_budget_usd),
+    });
+    driver.observe(how.observe);
+    driver.stop_when(how.stop);
+    let no_wait = args.no_wait;
+    let stop = how.stop;
+    let mut wait = |_: &runtime::RunState| {
+        if no_wait {
+            return false;
+        }
+        let since = Instant::now();
+        while since.elapsed() < POLL && !stop.load(Ordering::SeqCst) {
+            sleep(STOP_POLL);
+        }
+        true
+    };
+    let progress = if how.resume {
+        driver.resume_while(&mut wait)?
+    } else {
+        driver.drive_while(&mut wait)?
+    };
+    Ok((progress, driver.state().clone()))
 }
 
 /// DESIGN §3 rule 11: a done run whose branch, review or pull request is not on the remote

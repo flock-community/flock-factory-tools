@@ -1,0 +1,681 @@
+//! `factory eval` (DESIGN §7) end to end, with `factory-test-worker` playing `claude`: two
+//! versions of a fixture factory in a git repository, trials in clones of a product repository,
+//! hidden tests, kept results and the verdict.
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+
+/// A temp directory with a product repository, the fixture factory in a git repository of its
+/// own, and the fake `claude` first on a `PATH` without `factory`.
+struct Env {
+    root: PathBuf,
+    product: PathBuf,
+    factory: PathBuf,
+    bin: PathBuf,
+    script: PathBuf,
+    calls: PathBuf,
+    out: PathBuf,
+    /// The product's commit the task starts from.
+    start: String,
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        common::clean_up(&self.root);
+    }
+}
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval-factory")
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+impl Env {
+    fn new(name: &str) -> Env {
+        Env::with_format(name, None)
+    }
+
+    fn with_format(name: &str, format: Option<&str>) -> Env {
+        let root = common::temp_root("factory-eval", name);
+        let mut env = Env {
+            product: root.join("product"),
+            factory: root.join("factory"),
+            bin: root.join("bin"),
+            script: root.join("bin/script.json"),
+            calls: root.join("calls.jsonl"),
+            out: root.join("out"),
+            start: String::new(),
+            root,
+        };
+        fs::create_dir_all(&env.bin).unwrap();
+        for name in ["claude", "gh"] {
+            std::os::unix::fs::symlink(
+                env!("CARGO_BIN_EXE_factory-test-worker"),
+                env.bin.join(name),
+            )
+            .unwrap();
+        }
+        fs::create_dir_all(env.product.join("src")).unwrap();
+        let mut init = vec!["init", "-q", "-b", "main"];
+        let flag;
+        if let Some(format) = format {
+            flag = format!("--object-format={format}");
+            init.push(&flag);
+        }
+        env.git(&env.product, &init);
+        env.git(&env.product, &["config", "user.name", "Product Owner"]);
+        env.git(&env.product, &["config", "user.email", "owner@example.com"]);
+        fs::write(env.product.join("README.md"), "A product.\n").unwrap();
+        fs::write(env.product.join("src/main.txt"), "main\n").unwrap();
+        fs::write(env.product.join(".gitignore"), "build/\n").unwrap();
+        env.git(&env.product, &["add", "."]);
+        env.git(&env.product, &["commit", "-q", "-m", "first"]);
+        env.start = env
+            .git(&env.product, &["rev-parse", "HEAD"])
+            .trim()
+            .to_string();
+        // A later commit, so the task's commit is not the product's HEAD.
+        fs::write(env.product.join("src/later.txt"), "later\n").unwrap();
+        env.git(&env.product, &["add", "."]);
+        env.git(&env.product, &["commit", "-q", "-m", "later"]);
+
+        copy_tree(&fixture(), &env.factory);
+        env.edit(
+            "benchmarks/core/tasks/one.yaml",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            &env.start.clone(),
+        );
+        // Profile §11: the short form with a SHA-1 commit is OFS's own list.
+        if env.start.len() == 40 {
+            env.edit(
+                "benchmarks/core/tasks/one.yaml",
+                "x-starting-repo-refs:",
+                "startingRepoRefs:",
+            );
+        }
+        env.git(&env.factory, &["init", "-q", "-b", "main"]);
+        env.git(&env.factory, &["config", "user.name", "Factory Owner"]);
+        env.git(
+            &env.factory,
+            &["config", "user.email", "factory@example.com"],
+        );
+        env.plays(json!({}));
+        env
+    }
+
+    fn command(&self, program: &str, dir: &Path) -> Command {
+        let mut dirs = vec![self.bin.clone()];
+        dirs.extend(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .filter(|dir| !dir.join("factory").exists()),
+        );
+        let mut command = Command::new(program);
+        command
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", &self.root)
+            .env("FACTORY_TEST_WORKER_SCRIPT", &self.script)
+            .env("FACTORY_TEST_GH_LOG", self.root.join("gh.jsonl"))
+            .env("XDG_CACHE_HOME", self.root.join("cache"))
+            .env("PATH", std::env::join_paths(dirs).unwrap())
+            .env_remove("CLAUDECODE")
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn git(&self, dir: &Path, args: &[&str]) -> String {
+        let output = self.command("git", dir).args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn edit(&self, file: &str, from: &str, to: &str) {
+        let path = self.factory.join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from), "{file} has no {from:?}");
+        fs::write(&path, text.replace(from, to)).unwrap();
+    }
+
+    /// Commits the factory as it is; the commit.
+    fn commit(&self, message: &str) -> String {
+        self.git(&self.factory, &["add", "-A"]);
+        self.git(&self.factory, &["commit", "-q", "-m", message]);
+        self.git(&self.factory, &["rev-parse", "HEAD"])
+            .trim()
+            .to_string()
+    }
+
+    fn plays(&self, plays: Value) {
+        let script = json!({ "plays": plays, "factory": "factory", "calls": self.calls });
+        fs::write(&self.script, script.to_string()).unwrap();
+    }
+
+    /// How often a worker was started.
+    fn starts(&self, worker: &str) -> usize {
+        fs::read_to_string(&self.calls)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|call| call["key"] == worker)
+            .count()
+    }
+
+    /// `factory eval` of the factory with `--repo` and `--out`, and `args`.
+    fn eval(&self, args: &[&str]) -> (i32, String, String) {
+        let repo = format!("example/product={}", self.product.display());
+        let output = self
+            .command(env!("CARGO_BIN_EXE_factory"), &self.root)
+            .arg("eval")
+            .arg(&self.factory)
+            .args(["--repo", &repo, "--out"])
+            .arg(&self.out)
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            output.status.code().expect("exited"),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
+
+    fn report(&self) -> Value {
+        serde_json::from_str(&fs::read_to_string(self.out.join("report.json")).unwrap()).unwrap()
+    }
+
+    fn results(&self) -> Vec<Value> {
+        let Ok(entries) = fs::read_dir(self.out.join("trials")) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+            .map(|e| serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap())
+            .collect()
+    }
+
+    /// The builder writes the file the hidden test looks for.
+    fn builds(&self) {
+        self.plays(json!({ "builder": [ { "write": { "src/built.txt": "built\n" } } ] }));
+    }
+
+    /// Two versions: `1.0.0`, and `1.1.0` with another builder prompt.
+    fn two_versions(&self) -> (String, String) {
+        let base = self.commit("1.0.0");
+        self.edit(
+            "workers/builder/worker.md",
+            "Do your stage's work and nothing else.",
+            "Do your stage's work, test it, and nothing else.",
+        );
+        self.edit(
+            "factory.yaml",
+            "x-version: \"1.0.0\"",
+            "x-version: \"1.1.0\"",
+        );
+        let head = self.commit("1.1.0");
+        (base, head)
+    }
+}
+
+fn ok(result: &(i32, String, String)) {
+    assert_eq!(result.0, 0, "stdout:\n{}\nstderr:\n{}", result.1, result.2);
+}
+
+#[test]
+fn a_passing_eval_holds_and_its_results_are_kept_and_reused() {
+    let env = Env::new("reuse");
+    let (base, head) = env.two_versions();
+    env.builds();
+
+    let first = env.eval(&["--base", &base, "--head", &head]);
+    ok(&first);
+    // `x-learning.accept` says 2 runs: two trials per version.
+    assert_eq!(env.starts("builder"), 4);
+    assert!(
+        first.1.contains("**Verdict: `no-regression` holds**"),
+        "{}",
+        first.1
+    );
+    assert!(
+        first.1.contains("| one | base | 2/2 (1.00) |"),
+        "{}",
+        first.1
+    );
+    assert!(
+        first.1.contains("| one | head | 2/2 (1.00) |"),
+        "{}",
+        first.1
+    );
+    assert!(
+        first.1.contains("4 of 4 trials ran now; 0 were reused"),
+        "{}",
+        first.1
+    );
+    assert_eq!(
+        fs::read_to_string(env.out.join("report.md")).unwrap(),
+        first.1
+    );
+    let report = env.report();
+    assert_eq!(report["verdict"]["holds"], true);
+    assert_eq!(report["suite"], "core");
+    assert_eq!(report["stage"], "build");
+    assert_eq!(report["base"]["commit"], base.as_str());
+    assert_eq!(report["head"]["factory"], "eval-factory 1.1.0");
+    assert_eq!(env.results().len(), 4);
+    let result = &env.results()[0];
+    assert_eq!(result["passed"], true);
+    assert_eq!(result["ending"], "done");
+    assert_eq!(result["checks"][0]["check"], "sh hidden/check.sh");
+    // The fake reports 0.02 USD, 2 turns and 1.5 s per start: build and review.
+    assert_eq!(result["turns"], 4);
+    assert_eq!(result["addons"][0]["stage"], "build");
+
+    // Kept: nothing runs again.
+    let second = env.eval(&["--base", &base, "--head", &head]);
+    ok(&second);
+    assert_eq!(env.starts("builder"), 4);
+    assert!(
+        second.1.contains("0 of 4 trials ran now; 4 were reused from an earlier eval: base `one` #1, head `one` #1, base `one` #2, head `one` #2."),
+        "{}",
+        second.1
+    );
+    assert!(
+        second.2.contains("base one #1: kept, not run again"),
+        "{}",
+        second.2
+    );
+
+    // --fresh runs everything again.
+    ok(&env.eval(&["--base", &base, "--head", &head, "--fresh", "--runs", "1"]));
+    assert_eq!(env.starts("builder"), 6);
+}
+
+#[test]
+fn the_identity_follows_what_a_run_reads_and_the_task_for_both_versions() {
+    let env = Env::new("identity");
+    let (base, head) = env.two_versions();
+    env.builds();
+
+    // One version against itself: the second trial is the first one's result.
+    ok(&env.eval(&["--base", &base, "--head", &base, "--runs", "1"]));
+    assert_eq!(env.starts("builder"), 1);
+    assert_eq!(env.results().len(), 1);
+    assert_eq!(env.report()["trials"][1]["reused"], false);
+
+    // Another worker prompt is another identity.
+    ok(&env.eval(&["--base", &base, "--head", &head, "--runs", "1"]));
+    assert_eq!(env.starts("builder"), 2);
+
+    // A changelog, a root readme and a file under benchmarks/ change no run.
+    fs::write(
+        env.factory.join("CHANGELOG.md"),
+        "# Changelog\n\n## 1.1.1\n",
+    )
+    .unwrap();
+    fs::write(env.factory.join("README.md"), "The factory.\n").unwrap();
+    fs::write(env.factory.join("benchmarks/notes.txt"), "notes\n").unwrap();
+    let wording = env.commit("1.1.0, wording");
+    ok(&env.eval(&["--base", &head, "--head", &wording, "--runs", "1"]));
+    assert_eq!(env.starts("builder"), 2);
+
+    // The working tree as it is: the same files, the same identity.
+    ok(&env.eval(&["--base", &head, "--head", "WORKTREE", "--runs", "1"]));
+    assert_eq!(env.starts("builder"), 2);
+    assert_eq!(env.report()["head"]["ref"], "WORKTREE");
+    assert!(env.report()["head"].get("commit").is_none());
+
+    // The task is read from head for both versions: a change to it is new for both.
+    env.edit(
+        "benchmarks/core/tasks/one.yaml",
+        "title: Build it",
+        "title: Build it well",
+    );
+    let task = env.commit("task changed");
+    ok(&env.eval(&["--base", &base, "--head", &task, "--runs", "1"]));
+    assert_eq!(env.starts("builder"), 4);
+
+    // So is a change to its hidden tests.
+    fs::write(
+        env.factory.join("benchmarks/core/hidden/one/more.txt"),
+        "more\n",
+    )
+    .unwrap();
+    let hidden = env.commit("hidden tests changed");
+    ok(&env.eval(&["--base", &base, "--head", &hidden, "--runs", "1"]));
+    assert_eq!(env.starts("builder"), 6);
+}
+
+#[test]
+fn an_eval_cut_off_goes_on_where_it_stopped() {
+    let env = Env::new("cut-off");
+    let (base, head) = env.two_versions();
+    env.builds();
+    ok(&env.eval(&["--base", &base, "--head", &head]));
+    assert_eq!(env.starts("builder"), 4);
+
+    // As if it had stopped before the second round of trials.
+    let report = env.report();
+    for trial in report["trials"].as_array().unwrap() {
+        if trial["result"]["trial"] == 2 {
+            let id = trial["result"]["identity"].as_str().unwrap();
+            fs::remove_file(env.out.join(format!("trials/{id}.json"))).unwrap();
+        }
+    }
+    let again = env.eval(&["--base", &base, "--head", &head]);
+    ok(&again);
+    assert_eq!(env.starts("builder"), 6);
+    assert!(
+        again.1.contains("2 of 4 trials ran now; 2 were reused"),
+        "{}",
+        again.1
+    );
+}
+
+#[test]
+fn a_trial_that_could_not_run_stops_the_eval_and_leaves_no_result() {
+    let env = Env::new("could-not-run");
+    let (base, head) = env.two_versions();
+    env.builds();
+    // The product has no git identity, so neither has its clone: the sync can't be committed.
+    env.git(&env.product, &["config", "--unset", "user.name"]);
+    env.git(&env.product, &["config", "--unset", "user.email"]);
+
+    let (code, stdout, stderr) = env.eval(&["--base", &base, "--head", &head]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("factory eval: trial base one #1 could not run, so it has no result and runs again next time:"),
+        "{stderr}"
+    );
+    assert!(env.results().is_empty());
+    assert!(stdout.is_empty(), "{stdout}");
+
+    env.git(&env.product, &["config", "user.name", "Product Owner"]);
+    env.git(&env.product, &["config", "user.email", "owner@example.com"]);
+    ok(&env.eval(&["--base", &base, "--head", &head]));
+    assert_eq!(env.results().len(), 4);
+}
+
+#[test]
+fn a_worse_head_does_not_hold_and_names_the_task_with_the_failing_check() {
+    let env = Env::new("worse");
+    let (base, head) = env.two_versions();
+    // Trials run base, then head: base builds, head doesn't.
+    env.plays(json!({ "builder": [
+        { "write": { "src/built.txt": "built\n" } },
+        {},
+    ] }));
+
+    let (code, stdout, stderr) = env.eval(&["--base", &base, "--head", &head, "--runs", "1"]);
+    assert_eq!(code, 1, "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("**Verdict: `no-regression` does not hold**: worse on `one` (1.00 → 0.00)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("- head `one` #1: check `sh hidden/check.sh` failed."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  checking for src/built.txt\n"),
+        "{stdout}"
+    );
+    let report = env.report();
+    assert_eq!(report["verdict"]["worse"], json!(["one"]));
+    let head_trial = &report["trials"][1]["result"];
+    assert_eq!(head_trial["ending"], "done");
+    assert_eq!(head_trial["passed"], false);
+    assert_eq!(head_trial["checks"][0]["passed"], false);
+    assert!(
+        head_trial["checks"][0]["output"]
+            .as_str()
+            .unwrap()
+            .contains("checking for src/built.txt"),
+        "{head_trial}"
+    );
+
+    // The worker never saw the hidden tests: they come in after the run.
+    let calls = fs::read_to_string(&env.calls).unwrap();
+    assert!(!calls.contains("check.sh"), "{calls}");
+}
+
+#[test]
+fn improves_needs_a_higher_mean_and_a_tie_does_not_hold() {
+    let env = Env::new("improves");
+    env.edit("factory.yaml", "rule: no-regression", "rule: improves");
+    let (base, head) = env.two_versions();
+    env.builds();
+    let (code, stdout, _) = env.eval(&["--base", &base, "--head", &head, "--runs", "1"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(
+        stdout.contains("**Verdict: `improves` does not hold**: no task got worse, but the mean pass rate did not rise (mean pass rate 1.00 → 1.00)."),
+        "{stdout}"
+    );
+
+    // Head builds where base did not: the mean rises.
+    env.plays(json!({ "builder": [ {}, { "write": { "src/built.txt": "built\n" } } ] }));
+    let _ = fs::remove_file(&env.calls);
+    let (code, stdout, _) = env.eval(&["--base", &base, "--head", &head, "--runs", "1", "--fresh"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(
+        stdout.contains("**Verdict: `improves` holds** (mean pass rate 0.00 → 1.00)."),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_run_that_waits_for_a_person_is_an_escalated_trial() {
+    let env = Env::new("escalated");
+    let (base, _) = env.two_versions();
+    env.plays(json!({ "builder": [ { "exit": 1 } ] }));
+
+    let (code, stdout, stderr) = env.eval(&["--base", &base, "--head", &base, "--runs", "1"]);
+    // Both versions are the same trial and it did not pass: no task got worse.
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    // `x-max-rounds: 3`, then the escalation gate, which nobody answers.
+    assert_eq!(env.starts("builder"), 3);
+    assert_eq!(env.starts("reviewer"), 0);
+    let result = &env.results()[0];
+    assert_eq!(result["ending"], "escalated");
+    assert_eq!(result["passed"], false);
+    assert_eq!(result["escalations"], 1);
+    assert_eq!(result["restarts"], 2);
+    assert_eq!(result["checks"], json!([]));
+    assert!(
+        stdout.contains("- base `one` #1: run escalated: waits for the escalation gate."),
+        "{stdout}"
+    );
+    // The run waits as it was left; nothing answered it.
+    let run: Value = serde_json::from_str(
+        &fs::read_to_string(Path::new(result["run"].as_str().unwrap()).join("run.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(run["status"], "escalated");
+}
+
+#[test]
+fn the_clone_has_no_remote_and_keeps_the_run_but_no_build_output() {
+    let env = Env::new("clone");
+    let (base, _) = env.two_versions();
+    env.builds();
+    ok(&env.eval(&["--base", &base, "--head", &base, "--runs", "1"]));
+
+    let result = &env.results()[0];
+    let clone = PathBuf::from(result["clone"].as_str().unwrap());
+    assert_eq!(env.git(&clone, &["remote"]), "");
+    // The check wrote build/out.bin and the hidden tests were copied in: both are gone.
+    assert!(!clone.join("build").exists());
+    assert!(!clone.join("hidden").exists());
+    assert!(
+        clone.join("src/built.txt").is_file(),
+        "the run's branch is checked out"
+    );
+    let run = PathBuf::from(result["run"].as_str().unwrap());
+    assert!(run.starts_with(clone.join(".factory/runs")));
+    assert!(run.join("events.jsonl").is_file());
+    assert!(run.join("result.md").is_file());
+    // The history: the task's commit, the sync, the run's work.
+    let log = env.git(&clone, &["log", "--format=%s"]);
+    assert!(
+        log.contains("factory sync eval-factory 1.0.0\nfirst\n"),
+        "{log}"
+    );
+    assert!(!log.contains("later"), "{log}");
+    // Nothing was published.
+    let events = fs::read_to_string(run.join("events.jsonl")).unwrap();
+    assert!(
+        events.contains("the run was told not to publish"),
+        "{events}"
+    );
+    assert!(!env.root.join("gh.jsonl").exists());
+}
+
+#[test]
+fn a_sha256_product_repository_clones_and_runs() {
+    let env = Env::with_format("sha256", Some("sha256"));
+    assert_eq!(env.start.len(), 64);
+    let (base, _) = env.two_versions();
+    env.builds();
+    ok(&env.eval(&["--base", &base, "--head", &base, "--runs", "1"]));
+    let result = &env.results()[0];
+    assert_eq!(result["passed"], true);
+    let clone = PathBuf::from(result["clone"].as_str().unwrap());
+    assert_eq!(
+        env.git(&clone, &["rev-parse", "--show-object-format"])
+            .trim(),
+        "sha256"
+    );
+}
+
+#[test]
+fn a_task_whose_repository_has_no_repo_fails_before_any_trial() {
+    let env = Env::new("no-repo");
+    let (base, head) = env.two_versions();
+    let output = env
+        .command(env!("CARGO_BIN_EXE_factory"), &env.root)
+        .arg("eval")
+        .arg(&env.factory)
+        .args(["--base", &base, "--head", &head, "--out"])
+        .arg(&env.out)
+        .args([
+            "--repo",
+            &format!("example/other={}", env.product.display()),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "task `one` starts from example/product, which has no --repo example/product=<path>"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(env.starts("builder"), 0);
+    assert!(!env.out.join("clones").exists());
+}
+
+#[test]
+fn what_the_eval_cannot_run_is_exit_2_before_any_trial() {
+    let env = Env::new("refused");
+    let base = env.commit("1.0.0");
+    let cases: Vec<(&str, &str, &str, &str)> = vec![
+        (
+            "benchmarks/core/suite.yaml",
+            "stage: build",
+            "worker: builder",
+            "suite `core` runs the worker `builder` alone; these tools run only suites that enter at a stage",
+        ),
+        (
+            "benchmarks/core/suite.yaml",
+            "stage: build",
+            "scopeMode: task",
+            "suite `core` runs scope mode `task`; these tools run only suites that enter at a stage",
+        ),
+        (
+            "benchmarks/core/suite.yaml",
+            "tasks: [one]",
+            "tasks: [one]\nconfigurations:\n  - name: cheap\n    workers:\n      - { worker: builder, harness: { type: claude-code, model: haiku } }",
+            "suite `core` has configurations; these tools do not run them",
+        ),
+        (
+            "factory.yaml",
+            "x-learning:\n  sources: [retro]\n  proposer: foreman\n  routes: { broken-convention: agents-md }\n  humanOnly: [factory.yaml]\n  accept: { suite: core, runs: 2, rule: no-regression }\n",
+            "",
+            "give --suite: the factory at head has no x-learning.accept to name one",
+        ),
+    ];
+    for (file, from, to, message) in cases {
+        let before = fs::read_to_string(env.factory.join(file)).unwrap();
+        env.edit(file, from, to);
+        let head = env.commit("changed");
+        let (code, stdout, stderr) = env.eval(&["--base", &base, "--head", &head]);
+        assert_eq!(code, 2, "{message}: {stdout}\n{stderr}");
+        assert!(stderr.contains(message), "{message}: {stderr}");
+        fs::write(env.factory.join(file), before).unwrap();
+        env.commit("back");
+    }
+    // An unknown task and a commit the product lacks.
+    let (code, _, stderr) = env.eval(&["--base", &base, "--head", &base, "--task", "nope"]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("suite `core` has no task `nope`"),
+        "{stderr}"
+    );
+    env.edit(
+        "benchmarks/core/tasks/one.yaml",
+        &env.start,
+        &"ab".repeat(20),
+    );
+    let head = env.commit("unknown commit");
+    let (code, _, stderr) = env.eval(&["--base", &base, "--head", &head]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("which "), "{stderr}");
+    assert!(stderr.contains("does not have"), "{stderr}");
+    assert_eq!(env.starts("builder"), 0);
+    assert!(!env.out.join("clones").exists());
+}
+
+#[test]
+fn a_version_that_does_not_validate_fails_before_any_trial() {
+    let env = Env::new("invalid");
+    let head = env.commit("1.0.0");
+    env.edit("factory.yaml", "worker: builder", "worker: nobody");
+    let base = env.commit("broken");
+    let (code, stdout, stderr) = env.eval(&["--base", &base, "--head", &head]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains(&format!("the factory at base ({base}) does not validate:")),
+        "{stderr}"
+    );
+    assert_eq!(env.starts("builder"), 0);
+    assert!(!env.out.join("clones").exists());
+
+    let (code, _, stderr) = env.eval(&["--base", "no-such-ref", "--head", &head]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("`no-such-ref` is not a commit of"),
+        "{stderr}"
+    );
+}

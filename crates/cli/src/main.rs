@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 use orf_cli::OrfCommand;
 
 mod doctor;
+mod eval;
 mod hook;
 mod review;
 mod run;
@@ -36,6 +37,16 @@ enum Command {
         /// The directory holding `factory.yaml`.
         dir: PathBuf,
     },
+    /// Run a factory's benchmark suite on two versions of the factory and say whether the newer
+    /// is worse, by the rule of its `x-learning.accept`.
+    ///
+    /// Each trial clones its product repository from `--repo` at the task's commit, syncs the
+    /// version into the clone, runs it from the suite's stage with nothing published and nobody
+    /// answering, and for a run that is done runs the task's checks with its hidden tests. Results
+    /// are kept under `--out` and reused. The report is printed and written there.
+    ///
+    /// Exit codes: 0 the rule holds; 1 it does not; 2 the eval could not run.
+    Eval(eval::EvalArgs),
     /// Run a factory in the product repository you are in.
     Run {
         #[command(subcommand)]
@@ -109,6 +120,7 @@ fn main() -> ExitCode {
         Command::Orf { command } => orf_cli::run(command),
         Command::Validate { dir } => validate(&dir),
         Command::Run { command } => run::run(command),
+        Command::Eval(args) => eval::eval(args),
         Command::Hook { command } => hook::run(command),
         Command::View { run, port, out } => view::view(run, port, out),
         Command::Review { command } => review::run(command),
