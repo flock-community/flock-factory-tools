@@ -390,7 +390,7 @@ fn check(worktree: &Path, command: &str, timeout: Option<u64>) -> runtime::Comma
             command: command.to_string(),
             timeout,
             worktree: worktree.to_path_buf(),
-            env: Vec::new(),
+            ..CommandRequest::default()
         })
         .unwrap()
 }
@@ -420,10 +420,43 @@ fn a_check_gets_the_variables_its_request_sets() {
             timeout: None,
             worktree: dir.0.clone(),
             env: vec![("FACTORY_DIR".into(), "/the/factory".into())],
+            ..CommandRequest::default()
         })
         .unwrap();
     assert!(result.passed);
     assert_eq!(result.output, "/the/factory");
+}
+
+/// An analyser's result is its stdout alone, and one that reads nothing of a long input still
+/// ends on its own or at its timeout.
+#[test]
+fn a_command_with_an_input_reads_it_and_has_its_stdout_apart() {
+    let dir = Repo::new("analyser");
+    let run = |command: &str, timeout: Option<u64>| {
+        ShellCommands
+            .run(&CommandRequest {
+                command: command.to_string(),
+                timeout,
+                worktree: dir.0.clone(),
+                input: Some("x".repeat(1 << 20)),
+                ..CommandRequest::default()
+            })
+            .unwrap()
+    };
+    let counted = run("echo counting >&2; wc -c | tr -d ' '", None);
+    assert!(counted.passed);
+    assert_eq!(counted.stdout, "1048576\n");
+    assert_eq!(counted.output, "counting\n");
+    let deaf = run("echo done", None);
+    assert!(deaf.passed);
+    assert_eq!(deaf.stdout, "done\n");
+    let late = run("echo half; sleep 30", Some(1));
+    assert!(!late.passed);
+    assert_eq!(late.stdout, "half\n");
+    assert_eq!(
+        late.output,
+        "timed out after 1 s; its process group was ended\n"
+    );
 }
 
 #[test]

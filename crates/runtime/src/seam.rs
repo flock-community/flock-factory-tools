@@ -306,20 +306,22 @@ pub trait Review {
     fn append_checked(&self, event: &Value) -> SeamResult<Result<(), Vec<String>>> {
         self.append(event).map(Ok)
     }
+    /// [`Review::append_checked`] for events that belong together: all of them or none.
+    fn append_all(&self, events: &[Value]) -> SeamResult<Result<(), Vec<String>>>;
     /// Remove the log: the run ended with nothing beyond its base, so its branch goes too.
     fn discard(&self) -> SeamResult<()> {
         Ok(())
     }
 }
 
-/// Runs `run` checks.
+/// Runs `run` checks and analysers.
 pub trait Commands {
     /// Run the command in the worktree to its end or its timeout.
     fn run(&self, request: &CommandRequest) -> SeamResult<CommandResult>;
 }
 
-/// One `run` check.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One `run` check or analyser.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommandRequest {
     /// The shell command.
     pub command: String,
@@ -330,15 +332,20 @@ pub struct CommandRequest {
     /// Set for this command alone. Under confinement too: a variable the caller sets wins
     /// over the lists passed from the driver's environment.
     pub env: Vec<(String, OsString)>,
+    /// What it reads on stdin. With it the command prints a result on stdout, so stdout is
+    /// kept apart; without it stdin is empty.
+    pub input: Option<String>,
 }
 
-/// How a `run` check ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How a `run` check or analyser ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommandResult {
     /// Exit code 0, within the timeout.
     pub passed: bool,
-    /// Everything it printed.
+    /// Everything it printed; for a request with an input, on stderr only.
     pub output: String,
+    /// What a request with an input printed on stdout.
+    pub stdout: String,
 }
 
 /// Called once when the run is done, and again by every `run publish`.

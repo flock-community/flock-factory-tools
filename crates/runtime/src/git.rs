@@ -380,7 +380,11 @@ impl Review for RefReview {
     }
 
     fn append_checked(&self, event: &serde_json::Value) -> SeamResult<Result<(), Vec<String>>> {
-        match self.log.append(event) {
+        self.append_all(std::slice::from_ref(event))
+    }
+
+    fn append_all(&self, events: &[serde_json::Value]) -> SeamResult<Result<(), Vec<String>>> {
+        match self.log.append_all(events) {
             Ok(_) => Ok(Ok(())),
             Err(orf::AppendError::Refused(diagnostics)) => {
                 Ok(Err(diagnostics.iter().map(ToString::to_string).collect()))

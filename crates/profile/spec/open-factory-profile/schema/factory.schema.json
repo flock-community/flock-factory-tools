@@ -14,7 +14,7 @@
       ],
       "propertyNames": {
         "not": {
-          "pattern": "^x-(?!(profile|version|skill-sources|learning|addons|stacks|tags|warp)$)"
+          "pattern": "^x-(?!(profile|version|skill-sources|learning|addons|stacks|analysers|tags|warp)$)"
         }
       },
       "properties": {
@@ -35,6 +35,9 @@
         },
         "x-stacks": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-stacks"
+        },
+        "x-analysers": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-analysers"
         },
         "x-tags": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-tags"
@@ -109,7 +112,7 @@
       "type": "object",
       "propertyNames": {
         "not": {
-          "pattern": "^x-(?!(check|max-rounds|parallel|join|questions|review|warp)$)"
+          "pattern": "^x-(?!(check|max-rounds|parallel|join|questions|review|analyse|warp)$)"
         }
       },
       "properties": {
@@ -130,6 +133,9 @@
         },
         "x-review": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-review"
+        },
+        "x-analyse": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-analyse"
         },
         "prompt": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys"

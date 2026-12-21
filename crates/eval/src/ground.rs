@@ -113,7 +113,7 @@ fn run(
                 command: command.clone(),
                 timeout: *timeout,
                 worktree: clone.to_path_buf(),
-                env: Vec::new(),
+                ..CommandRequest::default()
             })
             .map_err(|e| format!("check `{command}` could not run: {e}"))?;
         if !result.passed {

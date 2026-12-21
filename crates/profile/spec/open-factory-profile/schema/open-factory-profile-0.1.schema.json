@@ -279,6 +279,50 @@
       "description": "The stage's worker must append an ORF review (a verdict) to the run's log before it ends; a REJECT needs an open blocking thread by that worker. Otherwise the worker has failed the stage.",
       "type": "boolean"
     },
+    "x-analyse": {
+      "appliesTo": [
+        "blueprint stage"
+      ],
+      "description": "Before the stage's worker starts: the analysers to run on every hunk of the run's diff, and the checks that must pass on what they wrote (section 13).",
+      "type": "object",
+      "required": [
+        "analysers"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "analysers": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Ids of x-analysers entries"
+        },
+        "require": {
+          "type": "object",
+          "required": [
+            "checks"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "checks": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/check"
+              }
+            },
+            "onFail": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The sibling stage that handles a failure; default: the stage itself"
+            }
+          }
+        }
+      }
+    },
     "x-answers": {
       "appliesTo": [
         "blueprint gate"
@@ -551,6 +595,50 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "x-analysers": {
+      "appliesTo": [
+        "factory.yaml"
+      ],
+      "description": "Commands without a model that state facts about the hunks of a run's diff, as ORF tags (section 13).",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "run",
+          "tags"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "description": "Unique among the analysers; the name of the actor that writes the result"
+          },
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Shell command, run in the run's workspace like a run check: the hunks on stdin, the tags on stdout"
+          },
+          "tags": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]*(/[a-z0-9][a-z0-9-]*)*(/\\*)?$"
+            },
+            "description": "The tag ids it may write; ns/* covers the ids under ns/ that x-tags defines"
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Seconds"
           }
         }
       }

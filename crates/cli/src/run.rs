@@ -1530,6 +1530,45 @@ fn describe_with(record: &Record, went: Option<String>) -> String {
                 results.join("; ")
             )
         }
+        Event::AnalysersRan {
+            stage,
+            round,
+            head,
+            analysers,
+        } => {
+            let analysers: Vec<String> = analysers
+                .iter()
+                .map(|ran| {
+                    let how = match (ran.passed, ran.already) {
+                        (_, true) => "wrote its result before".to_string(),
+                        (true, false) => format!("tagged {} hunks", ran.hunks),
+                        (false, false) => "failed".to_string(),
+                    };
+                    format!("{} {how}", ran.analyser)
+                })
+                .collect();
+            format!(
+                "analysers-ran {stage} round {round} at {}: {}",
+                short(head),
+                analysers.join("; ")
+            )
+        }
+        Event::ChecksEvaluated {
+            stage,
+            round,
+            purpose: CheckPurpose::Require,
+            results,
+        } => {
+            let results: Vec<String> = results
+                .iter()
+                .map(|r| format!("{} {}", r.check, if r.passed { "passed" } else { "failed" }))
+                .collect();
+            format!(
+                "require-evaluated {} round {round}: {}",
+                node(stage),
+                results.join("; ")
+            )
+        }
         // DESIGN §3 rule 11: an edge condition only chose a route, so it is told in the
         // words of a worker's input, never as a check that failed.
         Event::ChecksEvaluated {

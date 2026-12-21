@@ -11,6 +11,7 @@ A profile of the [Open Factory Spec](https://github.com/warpdotdev/open-factory-
 - a learning loop: lessons become pull requests on the factory, accepted only when the eval holds;
 - product add-ons: text a product adds to the factory's prompts, loaded by the runtime;
 - stacks: the checks a product on a stack must have, verified by the runtime;
+- analysers: commands without a model that state facts about each hunk before a stage's worker starts, and checks on those facts;
 - a `claude-code` hook format.
 
 Everything is an OFS `x-` extension, so a factory using this profile is still a valid OFS tree. The key words MUST, SHOULD and MAY are used as in RFC 2119. Schemas: `schema/factory.schema.json`, `worker.schema.json`, `benchmark-task.schema.json` and `skill.schema.json` combine the OFS schema of each file with the profile keys and reject unknown `x-` keys (except `x-warp`). In `factory.yaml` and worker frontmatter that holds for every object in which OFS allows extension keys: a profile key is valid only where its section places it. A name in a free-form map (an MCP server, its `env` and `headers`, a stage, a gate, a param) is not an extension key. `open-factory-profile-0.1.schema.json` defines the keys themselves.
@@ -21,7 +22,7 @@ Everything is an OFS `x-` extension, so a factory using this profile is still a 
 
 `factory.yaml` declares `x-profile: "open-factory-profile@0.1"`.
 
-A runtime that implements this profile MUST enforce every profile key that governs a run (checks, stage, gate and edge keys, skill sources, add-ons, hooks), or reject the run before any worker starts. `x-learning` and the benchmark keys govern how the factory changes, not a run; `x-stacks` governs a product repository, not a run. A runtime that doesn't implement it will ignore the `x-` keys (OFS lets it), so authors SHOULD back their most important checks with [hooks](#10-hook-format-claude-code) as well, which OFS runtimes must enforce or reject.
+A runtime that implements this profile MUST enforce every profile key that governs a run (checks, stage, gate and edge keys, analysers, skill sources, add-ons, hooks), or reject the run before any worker starts. `x-learning` and the benchmark keys govern how the factory changes, not a run; `x-stacks` governs a product repository, not a run. A runtime that doesn't implement it will ignore the `x-` keys (OFS lets it), so authors SHOULD back their most important checks with [hooks](#10-hook-format-claude-code) as well, which OFS runtimes must enforce or reject.
 
 ## 2. Checks
 
@@ -48,6 +49,7 @@ The output of a failed `run` check (last 200 lines) and the failing ORF threads 
 | `x-join` | List of sibling stages this stage waits for. It starts when each listed stage has finished at least once and none is running |
 | `x-questions` | `true`: the stage's worker may end with [questions](#questions) for a human instead of its outputs |
 | `x-review` | `true`: the stage's worker MUST leave a [review](#review-stages) in the run's ORF log before it ends |
+| `x-analyse` | `{ analysers: [<id>, …], require?: { checks: [<check>, …], onFail?: <stage> } }`. Before the worker starts, the runtime runs these [analysers](#13-analysers) on every hunk and evaluates `require`; a failure fails the stage as a failed `x-check` does, and the worker is not started. See [section 13](#stage-key-x-analyse) |
 
 Every stage is one run of its worker, started by the runtime. That also holds for a stage whose worker is the blueprint's `worker`: OFS would run it inside that worker's session, but under this profile a session never spans stages, so the flow between stages stays with the runtime.
 
@@ -343,7 +345,54 @@ The runtime's check of a product repository (a doctor, run before a product's fi
 
 A gate is a check: `x-stacks` is in `factory.yaml`, which no worker changes.
 
-## 13. Out of scope
+## 13. Analysers
+
+An **analyser** is a command without a model that states facts about the hunks of a run's diff, as ORF tags. The factory declares its analysers; a stage names those that run at its start, and may require checks on what they wrote before its worker starts. So what code can establish is never a model's guess, and what code can refuse costs no model.
+
+### Factory key `x-analysers`
+
+```yaml
+x-analysers:
+  - id: coverage
+    run: "<command>"
+    tags: [untested]
+    timeout: 1800
+```
+
+A list of `{ id, run, tags, timeout? }`:
+
+- `id`: unique in the list; lowercase letters, digits and hyphens. It names the actor that writes the analyser's result.
+- `run`: a shell command, run in the run's workspace as a `run` check is ([section 2](#2-checks)). On standard input it reads `{ base, head, hunks: [{ id, path, old: { start, lines }, new: { start, lines }, text }] }`: every hunk of the diff, its `id` unique within this input, `path` the file as ORF anchors on it (the new path; the old one for a deleted file), `old` and `new` the line ranges its header gives, and `text` its lines as the diff shows them, each with its mark (` `, `-`, `+` or `\`), joined by line feeds. On standard output it prints `{ hunks: [{ id, tags: [<tag>, …] }], diff?: [<tag>, …] }`, each tag an ORF tag without `by` and `head`. A hunk it has nothing to say about may be left out.
+- `tags`: the tag ids it may write; `ns/*` covers every id under `ns/` that `x-tags` defines. Each entry MUST be a core ORF tag or defined in `x-tags`; an `ns/*` entry MUST cover at least one id.
+- `timeout`: its limit in seconds; without it the runtime's limit for a `run` check applies.
+
+The runtime writes the result to the run's ORF log: for every hunk that got tags one annotation, anchored on the hunk's first new-side line (`RIGHT`), or on its first old-side line (`LEFT`) for a hunk with no new lines, and the tags of `diff` on the diff. It writes them as an actor of type `agent` without a `model`, whose `name` is the analyser's `id` and whose `version` is the factory's `x-version`, each tag given to the head the analyser read.
+
+An analyser **fails** when `run` exits non-zero or runs past its limit, when what it prints is not of the shape above, names a hunk id that was not in its input or carries a tag id outside its `tags`, and when the log refuses what it wrote. A failed analyser fails the stage that asked for it, as a failed check does: see `require` below for where the run goes.
+
+A worker MUST NOT write a tag id that an analyser of the factory declares; the runtime refuses such an event. So a tag id says whether code or a model stands behind it.
+
+### Stage key `x-analyse`
+
+```yaml
+risk:
+  worker: risk
+  prompt: { file: stages/risk.md }
+  x-analyse:
+    analysers: [coverage]
+    require:
+      checks: [{ orf: { tagBelow: { id: untested, value: 0.5 } } }]
+      onFail: build
+```
+
+`{ analysers: [<id>, …], require?: { checks: [<check>, …], onFail?: <stage> } }`. `analysers` names one or more entries of `x-analysers`. `require.checks` holds one or more [checks](#2-checks); `onFail` names a sibling stage.
+
+- At every start of the stage, before its worker starts, the runtime runs the listed analysers on every hunk of the run's diff (base to the current head, as `git diff` shows it with its default context). Facts are then those of the current head in every round. An analyser that already wrote its result for the current head in this log is not run again, so a second start at the same head, as after an interruption, writes nothing twice. A session that goes on with the answers to its questions is not a start.
+- `require` is evaluated after the analysers and before the worker. When an analyser or a check fails, the worker is not started and the stage has failed as with a failed `x-check`: the start counts as a round, and `onFail` names the stage that handles it (default: the stage itself). That stage is given, for a failed ORF tag check, the annotations and the tags on the diff that failed it, each with its place, value and reason; for a failed `run` check its output, as for any `run` check; for a failed analyser why it failed.
+
+Example: with a coverage analyser that writes `untested` on every hunk and on the diff, valued as the share of the hunk's added lines its report counts that no test ran, the stage above starts its worker only when no hunk has half or more of those lines untested. Tags of an earlier head are stale and don't count, so after a fix only the new head's facts decide.
+
+## 14. Out of scope
 
 Run state, evidence storage, the controller's API, and the GitHub or Jira wiring are runtime concerns. This profile defines files, not tooling.
 

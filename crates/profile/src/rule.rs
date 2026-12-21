@@ -183,6 +183,15 @@ rules! {
     /// `requirement-named-twice`: two requirements of one stack's gate in `x-stacks` have the
     /// same `name`, so a report could not tell them apart (profile §12).
     RequirementNamedTwice => "requirement-named-twice", Error;
+    /// `analyser-named-twice`: two entries of `x-analysers` have the same `id`, so their
+    /// results would be written as one actor (profile §13).
+    AnalyserNamedTwice => "analyser-named-twice", Error;
+    /// `unknown-analyser`: a stage's `x-analyse.analysers` names an id that `x-analysers` does
+    /// not declare (profile §13).
+    UnknownAnalyser => "unknown-analyser", Error;
+    /// `analyser-tag-undefined`: an entry of an analyser's `tags` is neither a core ORF tag nor
+    /// defined in `x-tags`, or an `ns/*` entry covers no id `x-tags` defines (profile §13).
+    AnalyserTagUndefined => "analyser-tag-undefined", Error;
 }
 
 /// One finding: which rule, where, and a one-sentence explanation.

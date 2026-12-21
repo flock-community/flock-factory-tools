@@ -8,6 +8,7 @@
 //! needs.
 
 mod addons;
+mod analyse;
 mod confine;
 mod driver;
 mod error;
@@ -34,7 +35,7 @@ pub use confine::{
 };
 pub use driver::{Driver, Progress, REPLY, REQUEST, Seams};
 pub use error::Error;
-pub use event::{CheckPurpose, CheckResult, Event, Record, StartMode, WaitingAt};
+pub use event::{AnalyserRan, CheckPurpose, CheckResult, Event, Record, StartMode, WaitingAt};
 pub use git::{
     GitWorkspace, RefReview, check_identity, exclude_run_directory, files_at, head_commit,
     product_repo,

@@ -132,6 +132,7 @@ fn run(
         ),
         worktree: worktree.path.clone(),
         env: vec![(FACTORY_DIR.into(), OsString::from(factory_dir))],
+        ..CommandRequest::default()
     };
     let commands = ConfinedCommands(Confinement {
         isolation: options.isolation.clone(),

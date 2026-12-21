@@ -38,6 +38,41 @@ pub enum CheckPurpose {
     Checks,
     /// The `x-when` checks of a stage's edges, in edge order.
     Edges,
+    /// A stage's `x-analyse.require`, before its worker starts.
+    Require,
+}
+
+/// One analyser at a stage's start (Open Factory Profile §13).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct AnalyserRan {
+    /// Its `id`, which is also its actor in the review log.
+    pub analyser: String,
+    /// Whether its result is in the log.
+    pub passed: bool,
+    /// Its result for this head was in the log already, so it was not run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub already: bool,
+    /// How many hunks it tagged in this run of it.
+    #[serde(default)]
+    pub hunks: usize,
+    /// For a failure: why.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// How long it took, in milliseconds; absent when it was not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub millis: Option<u64>,
+}
+
+impl AnalyserRan {
+    /// The analyser as a check of its stage: `require` fails on one as it does on a check.
+    pub fn as_check(&self) -> CheckResult {
+        CheckResult {
+            check: format!("analyser: {}", self.analyser),
+            passed: self.passed,
+            detail: self.detail.clone(),
+            millis: self.millis,
+        }
+    }
 }
 
 /// One evaluated check.
@@ -215,13 +250,24 @@ pub enum Event {
         /// Whether the head moved, and so the review got a new `diff` event.
         moved: bool,
     },
+    /// The analysers of a stage's `x-analyse` ran, before its worker starts.
+    AnalysersRan {
+        /// The stage.
+        stage: String,
+        /// The round that is about to start.
+        round: u64,
+        /// The head whose hunks they read.
+        head: String,
+        /// One result per analyser, in order.
+        analysers: Vec<AnalyserRan>,
+    },
     /// Checks were evaluated.
     ChecksEvaluated {
         /// The stage whose checks or edges they belong to.
         stage: Option<String>,
         /// Its round.
         round: u64,
-        /// A stage's checks, or its edges' conditions.
+        /// A stage's checks, its edges' conditions, or what must hold before its worker starts.
         purpose: CheckPurpose,
         /// One result per check, in order.
         results: Vec<CheckResult>,
@@ -235,7 +281,7 @@ pub enum Event {
         /// The stage that starts next: the stage itself when its worker failed, its `onFail`
         /// when a check failed.
         to: String,
-        /// The worker's failure, or every failed check.
+        /// The worker's failure, or every failed check or analyser.
         causes: Vec<Cause>,
     },
     /// A gate, question or escalation opened.

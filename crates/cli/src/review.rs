@@ -91,7 +91,7 @@ fn append(source: &str) -> Result<(), (u8, String)> {
         round: worker.round,
         salt: &salt,
     };
-    match runtime::append_as(&review, event, &who, &SystemClock.now()) {
+    match runtime::append_as(&review, &factory, event, &who, &SystemClock.now()) {
         Ok(eid) => {
             println!("{eid}");
             Ok(())

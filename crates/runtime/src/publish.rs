@@ -11,14 +11,14 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::event::{CheckPurpose, Event, Record};
+use crate::event::{AnalyserRan, CheckPurpose, CheckResult, Event, Record};
 use crate::git::git;
 use crate::input::route_text;
 use crate::markdown::demote;
 use crate::process::unlocated;
 use crate::review;
 use crate::seam::{Denial, Missing, Publication, PublishRequest, Publisher, SeamResult};
-use crate::state::{AnswerSource, ItemKind, Outcome, RunState, Status, track_route};
+use crate::state::{AnswerSource, Cause, ItemKind, Outcome, RunState, Status, track_route};
 
 /// A title longer than this is cut: GitHub shows titles on one line.
 const TITLE_CHARS: usize = 100;
@@ -117,26 +117,23 @@ fn body(state: &RunState, records: &[Record], review: &str, published: bool) -> 
 
     body.push_str("\n## Checks\n\n");
     let mut any = false;
-    for record in records {
-        if let Event::ChecksEvaluated {
-            stage: Some(stage),
-            round,
-            purpose: CheckPurpose::Checks,
-            results,
-        } = &record.event
-        {
-            for result in results {
-                any = true;
-                let verdict = if result.passed { "passed" } else { "failed" };
-                let took = result
-                    .millis
-                    .map_or(String::new(), |millis| format!(" in {}", duration(millis)));
-                let _ = writeln!(
-                    body,
-                    "- `{stage}`, round {round}: `{}` {verdict}{took}",
-                    result.check
-                );
-            }
+    for ran in stage_checks(records) {
+        for result in &ran.results {
+            any = true;
+            let verdict = if result.passed { "passed" } else { "failed" };
+            let took = result
+                .millis
+                .map_or(String::new(), |millis| format!(" in {}", duration(millis)));
+            let when = if ran.before {
+                ", before its worker"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                body,
+                "- `{}`, round {}{when}: `{}` {verdict}{took}",
+                ran.stage, ran.round, result.check
+            );
         }
     }
     if !any {
@@ -177,6 +174,49 @@ fn body(state: &RunState, records: &[Record], review: &str, published: bool) -> 
     body.push_str(&review_summary(review));
     body.push_str(&addons_given(&numbers.addons));
     body
+}
+
+/// The checks of one event that a stage can fail on.
+pub(crate) struct StageChecks<'a> {
+    pub(crate) stage: &'a str,
+    pub(crate) round: u64,
+    /// Before the stage's worker started: its analysers and its `require`.
+    pub(crate) before: bool,
+    pub(crate) results: Vec<CheckResult>,
+}
+
+/// Every check a stage can fail on, in the order they ran. Edge conditions are not among them.
+/// An analyser that was not run again is no news.
+pub(crate) fn stage_checks(records: &[Record]) -> impl Iterator<Item = StageChecks<'_>> {
+    records.iter().filter_map(|record| match &record.event {
+        Event::AnalysersRan {
+            stage,
+            round,
+            analysers,
+            ..
+        } => Some(StageChecks {
+            stage,
+            round: *round,
+            before: true,
+            results: analysers
+                .iter()
+                .filter(|ran| !ran.already)
+                .map(AnalyserRan::as_check)
+                .collect(),
+        }),
+        Event::ChecksEvaluated {
+            stage: Some(stage),
+            round,
+            purpose: purpose @ (CheckPurpose::Checks | CheckPurpose::Require),
+            results,
+        } => Some(StageChecks {
+            stage,
+            round: *round,
+            before: *purpose == CheckPurpose::Require,
+            results: results.clone(),
+        }),
+        _ => None,
+    })
 }
 
 /// Profile §9: what each start was given, so the eval can tell which add-ons help.
@@ -644,6 +684,35 @@ fn rounds(records: &[Record]) -> Vec<Round> {
                         text: "The worker has not ended.".into(),
                         done: false,
                     });
+                }
+            }
+            Event::StageFailed {
+                stage,
+                round,
+                causes,
+                ..
+            } if causes
+                .iter()
+                .any(|cause| matches!(cause, Cause::RequireFailed { .. })) =>
+            {
+                let failed: Vec<String> = causes
+                    .iter()
+                    .filter_map(|cause| match cause {
+                        Cause::RequireFailed { check, .. } => Some(format!("`{check}`")),
+                        _ => None,
+                    })
+                    .collect();
+                let text = format!("The worker did not start: {} failed.", failed.join(", "));
+                current.insert(stage.clone(), *round);
+                match find(&rounds, stage, *round) {
+                    // A round that started, was interrupted and could not start again.
+                    Some(at) => rounds[at].text = text,
+                    None => rounds.push(Round {
+                        stage: stage.clone(),
+                        round: *round,
+                        text,
+                        done: false,
+                    }),
                 }
             }
             Event::WorkerExited {

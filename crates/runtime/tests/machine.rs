@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use profile::{Blueprint, Check, Edge, Edges, Factory, Gate, Stage, StageCheck, Target, When};
+use profile::{
+    Analyse, Blueprint, Check, Edge, Edges, Factory, Gate, Stage, StageCheck, Target, When,
+};
 use runtime::machine::{Decision, Exit, Fact, Refusal, Started, decide, handle};
 use runtime::{
-    AnswerSource, CheckPurpose, CheckResult, Event, FactoryRef, ItemKind, LaunchResult, Phase,
-    Publication, RunState, StartMode, Status, rebuild,
+    AnalyserRan, AnswerSource, CheckPurpose, CheckResult, Event, FactoryRef, ItemKind,
+    LaunchResult, Phase, Publication, RunState, StartMode, Status, rebuild,
 };
 use serde_json::{Value, json};
 
@@ -52,6 +54,7 @@ fn stage(name: &str, to: Edges) -> Stage {
         join: Vec::new(),
         questions: false,
         review: false,
+        analyse: None,
         raw: Value::Null,
     }
 }
@@ -110,6 +113,7 @@ fn factory(start: Edges, stages: Vec<Stage>) -> Factory {
         tags: Vec::new(),
         addons: None,
         stacks: None,
+        analysers: Vec::new(),
         not_run: Default::default(),
     }
 }
@@ -314,6 +318,127 @@ impl Sim {
             })
             .collect()
     }
+}
+
+// ---- before a worker starts
+
+/// `stage` that runs the analyser `coverage` and requires one check before its worker starts.
+fn guarded(stage: Stage, on_fail: &str) -> Stage {
+    Stage {
+        analyse: Some(Analyse {
+            analysers: vec!["coverage".into()],
+            require: vec![Check::NoOpenBlocking],
+            on_fail: on_fail.into(),
+        }),
+        ..stage
+    }
+}
+
+fn ran(passed: bool) -> Fact {
+    Fact::Analysed(vec![AnalyserRan {
+        analyser: "coverage".into(),
+        passed,
+        already: false,
+        hunks: 0,
+        detail: if passed { "" } else { "no report" }.into(),
+        millis: None,
+    }])
+}
+
+/// The stage and round the machine wants analysed next.
+fn analysing(sim: &mut Sim) -> (String, u64) {
+    match sim.step() {
+        Decision::Analyse {
+            stage,
+            round,
+            analysers,
+        } => {
+            assert_eq!(analysers, ["coverage"]);
+            (stage, round)
+        }
+        other => panic!("expected analysers, got {other:?}"),
+    }
+}
+
+/// The stage and round whose `require` the machine wants evaluated next.
+fn requiring(sim: &mut Sim) -> (String, u64) {
+    match sim.step() {
+        Decision::Evaluate {
+            stage,
+            round,
+            purpose,
+            checks,
+        } => {
+            assert_eq!((purpose, checks.len()), (CheckPurpose::Require, 1));
+            (stage.unwrap(), round)
+        }
+        other => panic!("expected checks, got {other:?}"),
+    }
+}
+
+/// Two stages of one batch: the one that may not start leaves it, and the other one starts.
+#[test]
+fn a_stage_that_may_not_start_leaves_the_batch_to_the_others() {
+    let mut sim = Sim::new(factory(
+        to("p"),
+        vec![
+            parallel("p", all(&["a", "b"])),
+            guarded(stage("a", to("end")), "fix"),
+            guarded(stage("b", to("end")), "fix"),
+            stage("fix", to("a")),
+        ],
+    ));
+    sim.run(&[("p", 1)]);
+    assert_eq!(analysing(&mut sim), ("a".into(), 1));
+    sim.feed(ran(true));
+    assert_eq!(requiring(&mut sim), ("a".into(), 1));
+    sim.feed(Fact::Evaluated(vec![check(false)]));
+    // The start counts, without a launch.
+    let a = sim.state.stage("a");
+    assert_eq!((a.round, a.launches, &a.phase), (1, 0, &Phase::Idle));
+    assert_eq!(a.pending, None);
+
+    assert_eq!(analysing(&mut sim), ("b".into(), 1));
+    sim.feed(ran(true));
+    assert_eq!(requiring(&mut sim), ("b".into(), 1));
+    sim.feed(Fact::Evaluated(vec![check(true)]));
+    // What a failed is no longer waited for, so its fix starts with b.
+    sim.run(&[("b", 1), ("fix", 1)]);
+
+    // At the new head a is judged again, in its second round.
+    assert_eq!(analysing(&mut sim), ("a".into(), 2));
+    sim.feed(ran(true));
+    assert_eq!(requiring(&mut sim), ("a".into(), 2));
+    sim.feed(Fact::Evaluated(vec![check(true)]));
+    sim.run(&[("a", 2)]);
+    sim.finish();
+}
+
+/// A failed analyser is failure enough: its facts are missing, so nothing is judged on them.
+#[test]
+fn a_failed_analyser_leaves_require_unasked() {
+    let mut sim = Sim::new(factory(to("a"), vec![guarded(stage("a", to("end")), "a")]));
+    for round in 1..=3 {
+        assert_eq!(analysing(&mut sim), ("a".into(), round));
+        sim.feed(ran(false));
+    }
+    assert_eq!(sim.step(), Decision::Wait);
+    let item = sim.state.open_items().next().unwrap();
+    assert_eq!(item.kind, ItemKind::Escalation);
+    assert!(item.evidence.contains("no report"), "{}", item.evidence);
+    assert_eq!(sim.state.failing.len(), 1);
+    assert!(!sim.types().contains(&"stage-started".to_string()));
+}
+
+/// Results for other analysers than asked are refused.
+#[test]
+fn results_must_be_of_the_analysers_asked() {
+    let mut sim = Sim::new(factory(to("a"), vec![guarded(stage("a", to("end")), "a")]));
+    analysing(&mut sim);
+    assert!(matches!(
+        sim.try_feed(Fact::Analysed(Vec::new())),
+        Err(Refusal::Unexpected(_))
+    ));
 }
 
 // ---- join

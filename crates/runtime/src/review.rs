@@ -1,9 +1,11 @@
 //! The run's ORF log as the checks see it: folded with `orf`, judged with `orf`'s checks.
 
-use profile::Check;
+use profile::{Check, Factory};
 use serde_json::{Value, json};
 
+use crate::analyse::tags_of;
 use crate::error::Error;
+use crate::input::tag_text;
 use crate::machine::ReviewLeft;
 use crate::seam::Review;
 
@@ -46,8 +48,14 @@ pub(crate) fn view(text: &str) -> Result<Value, String> {
 
 /// An ORF check on a view: whether it passes, and what fails it. `worker` is the worker of
 /// the stage the check belongs to; `no-own-open-blocking` counts only its threads, and none
-/// where there is no such worker (the run's start).
-pub(crate) fn judge(check: &Check, view: &Value, worker: Option<&str>) -> (bool, String) {
+/// where there is no such worker (the run's start). `analyser` is the analyser that alone
+/// writes the check's tag, if one does.
+pub(crate) fn judge(
+    check: &Check,
+    view: &Value,
+    worker: Option<&str>,
+    analyser: Option<&str>,
+) -> (bool, String) {
     match check {
         Check::NoOpenBlocking | Check::NoOwnOpenBlocking => {
             let own = matches!(check, Check::NoOwnOpenBlocking);
@@ -72,7 +80,7 @@ pub(crate) fn judge(check: &Check, view: &Value, worker: Option<&str>) -> (bool,
             let lines: Vec<String> = failures
                 .iter()
                 .map(|failure| match failure {
-                    orf::Failure::NotBelow { .. } => format!("- {failure}, not below {value}"),
+                    orf::Failure::NotBelow { on, by, .. } => not_below(view, on, id, by, *value),
                     orf::Failure::NoValue { .. } => format!("- {failure}"),
                 })
                 .collect();
@@ -82,24 +90,62 @@ pub(crate) fn judge(check: &Check, view: &Value, worker: Option<&str>) -> (bool,
             if orf::has_tag(view, id) {
                 return (true, String::new());
             }
-            (
-                false,
-                format!(
-                    "The tag `{id}` has no value of this head on the diff or an annotation, \
-                     nor on an open thread root. Write it with a value from 0 to 1 and why, for \
-                     example on the diff:\n\n    {}",
+            let missing = format!(
+                "The tag `{id}` has no value of this head on the diff or an annotation, nor on \
+                 an open thread root."
+            );
+            let how = match analyser {
+                Some(analyser) => only_analyser(id, analyser),
+                None => format!(
+                    "Write it with a value from 0 to 1 and why, for example on the diff:\n\n    {}",
                     tag_command(id)
                 ),
-            )
+            };
+            (false, format!("{missing} {how}"))
         }
         Check::EveryHunk { .. } => (false, "every-hunk needs the run's diff".to_string()),
         Check::Run { .. } => (false, "not a review check".to_string()),
     }
 }
 
+/// One tag that fails a `tagBelow`: its place, value and reason (profile §13).
+fn not_below(view: &Value, on: &str, id: &str, by: &str, limit: f64) -> String {
+    let comment = on
+        .strip_prefix("comment:")
+        .and_then(|id| comments(view).find(|comment| comment["id"] == id));
+    let tags = comment.unwrap_or(view)["tags"].as_array();
+    let tag = tags
+        .into_iter()
+        .flatten()
+        .find(|tag| tag["id"] == id && tag["by"] == by)
+        .unwrap_or(&Value::Null);
+    let place = match comment {
+        None => "the whole diff".to_string(),
+        Some(comment) => {
+            let path = comment["path"].as_str().unwrap_or("the whole diff");
+            let line = comment["line"]
+                .as_u64()
+                .map_or(String::new(), |line| format!(":{line}"));
+            let old = match comment["side"].as_str() {
+                Some("LEFT") => " (LEFT, the old side)",
+                _ => "",
+            };
+            let id = comment["id"].as_str().unwrap_or_default();
+            format!("{path}{line}{old}, in `{id}`")
+        }
+    };
+    format!("- {place}: not below {limit}: {}", tag_text(tag))
+}
+
 /// `everyHunk` on a view and the run's diff (base to the current head): whether it passes,
 /// and for the stage that handles a failure each hunk without a grade as `path @@ -a,b +c,d @@`.
-pub(crate) fn every_hunk(id: &str, view: &Value, diff: &orf::UnifiedDiff) -> (bool, String) {
+/// `analyser` as in [`judge`].
+pub(crate) fn every_hunk(
+    id: &str,
+    view: &Value,
+    diff: &orf::UnifiedDiff,
+    analyser: Option<&str>,
+) -> (bool, String) {
     let failures = orf::every_hunk(view, diff, id);
     if failures.is_empty() {
         return (true, String::new());
@@ -120,6 +166,10 @@ pub(crate) fn every_hunk(id: &str, view: &Value, diff: &orf::UnifiedDiff) -> (bo
     for failure in &rest {
         text.push_str(&format!("- {failure}\n\n"));
     }
+    if let Some(analyser) = analyser {
+        text.push_str(&only_analyser(id, analyser));
+        return (false, text);
+    }
     text.push_str(&format!(
         "Grade each hunk with an annotation on one of its lines, on that line's side (`RIGHT` \
          for a line number on the new side, `LEFT` for the old side), for example:\n\n    \
@@ -128,6 +178,14 @@ pub(crate) fn every_hunk(id: &str, view: &Value, diff: &orf::UnifiedDiff) -> (bo
         tag_command(id)
     ));
     (false, text)
+}
+
+/// What a stage can do about a missing value that only code writes.
+fn only_analyser(id: &str, analyser: &str) -> String {
+    format!(
+        "Only the analyser `{analyser}` writes `{id}`, so no worker can add it: it is written \
+         when a stage that runs the analyser starts."
+    )
 }
 
 /// The command that tags the diff, in the single quotes a shell call needs.
@@ -327,11 +385,11 @@ pub struct Appender<'a> {
     pub salt: &'a str,
 }
 
-/// Why [`append_as`] appended nothing: ORF's writer rules refused the event (one line per
-/// diagnostic), or something else went wrong.
+/// Why [`append_as`] appended nothing: the event was refused (one line per diagnostic), or
+/// something else went wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotAppended {
-    /// ORF's writer rules refused it.
+    /// ORF's writer rules refused it, or it carries a tag id only an analyser writes.
     Refused(String),
     /// Anything else.
     Other(String),
@@ -339,14 +397,27 @@ pub enum NotAppended {
 
 /// `factory review append`'s one way into the log (DESIGN §4): signs `event` as the worker,
 /// gives a review the diff's head and the event an `eid` when it has none, and appends it.
-/// Returns the `eid`.
+/// Returns the `eid`. An event with a tag id that an analyser of `factory` declares is refused
+/// (profile §13): that id says code stands behind it.
 pub fn append_as(
     review: &dyn Review,
+    factory: &Factory,
     mut event: Value,
     who: &Appender<'_>,
     at: &str,
 ) -> Result<String, NotAppended> {
     let other = |message: String| NotAppended::Other(message);
+    for tag in tags_of(&event) {
+        let id = tag["id"].as_str().unwrap_or_default();
+        if let Some(analyser) = factory.declared_by(id) {
+            return Err(NotAppended::Refused(format!(
+                "the tag `{id}` is the analyser `{0}`'s alone: code writes it, so it says what was \
+                 measured. Leave it out of your event; to say something about what `{0}` found, \
+                 write a comment.",
+                analyser.id
+            )));
+        }
+    }
     sign(&mut event, who.worker, who.version, at).map_err(other)?;
     let text = review.read().map_err(|e| other(e.to_string()))?;
     fill_head(&mut event, &text);

@@ -482,7 +482,7 @@ fn run_check(repo: &Path, command: &str, timeout: u64, options: &Options) -> (It
         command: command.to_string(),
         timeout: Some(timeout),
         worktree: repo.to_path_buf(),
-        env: Vec::new(),
+        ..CommandRequest::default()
     };
     let commands = ConfinedCommands(Confinement {
         isolation: options.isolation.clone(),

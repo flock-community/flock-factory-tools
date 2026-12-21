@@ -63,6 +63,8 @@ pub struct Factory {
     pub addons: Option<String>,
     /// `x-stacks`, in the order written; `None` without `x-stacks`.
     pub stacks: Option<Vec<Stack>>,
+    /// `x-analysers`, in the order written; empty when omitted.
+    pub analysers: Vec<Analyser>,
     /// What the tree declares that these tools check and never start.
     pub not_run: NotRun,
 }
@@ -78,6 +80,46 @@ impl Factory {
     pub fn hooks_for<'a>(&'a self, worker: &'a Worker) -> impl Iterator<Item = &'a HookDir> {
         worker.hooks.iter().chain(&self.hooks)
     }
+
+    /// The analyser with this id.
+    pub fn analyser(&self, id: &str) -> Option<&Analyser> {
+        self.analysers.iter().find(|a| a.id == id)
+    }
+
+    /// Whether `analyser` declares the tag id `tag`, and so may write it (profile §13).
+    pub fn declares(&self, analyser: &Analyser, tag: &str) -> bool {
+        analyser
+            .tags
+            .iter()
+            .any(|entry| match entry.strip_suffix("/*") {
+                Some(namespace) => {
+                    tag.strip_prefix(namespace)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                        && self.tags.iter().any(|t| t.id == tag)
+                }
+                None => entry == tag,
+            })
+    }
+
+    /// The analyser that declares the tag id `tag`, if one does: no worker may write it
+    /// (profile §13).
+    pub fn declared_by(&self, tag: &str) -> Option<&Analyser> {
+        self.analysers.iter().find(|a| self.declares(a, tag))
+    }
+}
+
+/// One `x-analysers` entry (profile §13): a command without a model that tags the hunks of a
+/// run's diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Analyser {
+    /// `id`: the name of the actor that writes its result.
+    pub id: String,
+    /// `run`, a shell command: the hunks on stdin, the tags on stdout.
+    pub run: String,
+    /// `tags`: exact ids, and `ns/*` for the ids under `ns/` that `x-tags` defines.
+    pub tags: Vec<String>,
+    /// `timeout` in seconds, when set.
+    pub timeout: Option<u64>,
 }
 
 /// The automations, runners, webhooks and scorers of a tree, by name: validated, never started
@@ -309,8 +351,22 @@ pub struct Stage {
     pub questions: bool,
     /// `x-review`: the worker must leave an ORF review before it ends (default false).
     pub review: bool,
+    /// `x-analyse`: what runs before the worker starts.
+    pub analyse: Option<Analyse>,
     /// The stage as written.
     pub raw: Value,
+}
+
+/// `x-analyse` (profile §13).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Analyse {
+    /// `analysers`: ids of `x-analysers` entries, in the order written; never empty.
+    pub analysers: Vec<String>,
+    /// `require.checks`; empty without `require`.
+    pub require: Vec<Check>,
+    /// `require.onFail`, defaulted to the stage itself: where a failed analyser or check of
+    /// `require` sends the run.
+    pub on_fail: String,
 }
 
 /// A human gate.

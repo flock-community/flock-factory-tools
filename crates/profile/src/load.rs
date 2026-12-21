@@ -8,9 +8,9 @@ use std::path::{Component, Path};
 use serde_json::{Map, Value};
 
 use crate::model::{
-    Accept, AcceptRule, Band, Blueprint, Check, Checker, Edge, Edges, Factory, Gate, Harness,
-    HiddenTests, HookDir, Loaded, NotRun, RepoRef, Requirement, Stack, Stage, StageCheck, Suite,
-    SuiteTarget, TagDefinition, Target, Task, When, Worker,
+    Accept, AcceptRule, Analyse, Analyser, Band, Blueprint, Check, Checker, Edge, Edges, Factory,
+    Gate, Harness, HiddenTests, HookDir, Loaded, NotRun, RepoRef, Requirement, Stack, Stage,
+    StageCheck, Suite, SuiteTarget, TagDefinition, Target, Task, When, Worker,
 };
 use crate::rule::{self, Diagnostic, Rule};
 use crate::schema;
@@ -136,6 +136,11 @@ impl Cx<'_> {
             Vec::new()
         };
         let stacks = if valid { self.stacks(&source) } else { None };
+        let analysers = if valid {
+            self.analysers(&source, &tags)
+        } else {
+            Vec::new()
+        };
         let defaults = value.get("workerDefaults").cloned().unwrap_or(Value::Null);
         let (workers, present) = self.workers(valid.then_some((&defaults, &default_hooks)));
         let (entries, suites, not_run) = if valid {
@@ -145,7 +150,8 @@ impl Cx<'_> {
         };
         let blueprint = if valid {
             let before = self.errors();
-            let blueprint = self.blueprint(&source, &present);
+            let declared: BTreeSet<String> = analysers.iter().map(|a| a.id.clone()).collect();
+            let blueprint = self.blueprint(&source, &present, &declared);
             if let Some(bp) = &blueprint {
                 // Counting paths over a graph with a broken edge or a dropped stage would only
                 // repeat that error as unreachable stages.
@@ -191,6 +197,7 @@ impl Cx<'_> {
                 .and_then(Value::as_str)
                 .map(|path| path.trim_end_matches('/').to_string()),
             stacks,
+            analysers,
             not_run,
         })
     }
@@ -337,6 +344,60 @@ impl Cx<'_> {
             });
         }
         Some(stacks)
+    }
+
+    /// `x-analysers`, after the schema: an id used twice, and a tag entry that is neither a core
+    /// ORF tag nor defined in `x-tags`.
+    fn analysers(&mut self, source: &Source<'_>, tags: &[TagDefinition]) -> Vec<Analyser> {
+        let written: Vec<Value> = source
+            .doc
+            .value
+            .get("x-analysers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut first: BTreeMap<String, usize> = BTreeMap::new();
+        let mut analysers = Vec::new();
+        for (i, written) in written.iter().enumerate() {
+            let id = str_at(written, "/id");
+            if let Some(earlier) = first.get(&id) {
+                self.at(
+                    Rule::AnalyserNamedTwice,
+                    source,
+                    &format!("/x-analysers/{i}/id"),
+                    format!("analyser `{id}` is already declared at /x-analysers/{earlier}"),
+                );
+            } else {
+                first.insert(id.clone(), i);
+            }
+            let entries = strings(written.get("tags"));
+            for (k, entry) in entries.iter().enumerate() {
+                let problem = match entry.strip_suffix("/*") {
+                    Some(namespace) => (!tags
+                        .iter()
+                        .any(|t| t.id.starts_with(&format!("{namespace}/"))))
+                    .then(|| format!("`{entry}` covers no tag that x-tags defines")),
+                    None => (!orf::CORE_TAGS.contains(&entry.as_str())
+                        && !tags.iter().any(|t| &t.id == entry))
+                    .then(|| format!("`{entry}` is neither a core ORF tag nor defined in x-tags")),
+                };
+                if let Some(message) = problem {
+                    self.at(
+                        Rule::AnalyserTagUndefined,
+                        source,
+                        &format!("/x-analysers/{i}/tags/{k}"),
+                        message,
+                    );
+                }
+            }
+            analysers.push(Analyser {
+                id,
+                run: str_at(written, "/run"),
+                tags: entries,
+                timeout: written.get("timeout").and_then(Value::as_u64),
+            });
+        }
+        analysers
     }
 
     /// `x-tags`, judged by the ORF module's own view rules, so a definition the run's log would
@@ -758,7 +819,12 @@ impl Cx<'_> {
 
     // --- blueprint ---
 
-    fn blueprint(&mut self, source: &Source<'_>, workers: &BTreeSet<String>) -> Option<Blueprint> {
+    fn blueprint(
+        &mut self,
+        source: &Source<'_>,
+        workers: &BTreeSet<String>,
+        analysers: &BTreeSet<String>,
+    ) -> Option<Blueprint> {
         let Some(bp) = source.doc.value.get("blueprint") else {
             self.report(
                 Rule::UnsupportedFeature,
@@ -794,7 +860,9 @@ impl Cx<'_> {
 
         let stages: Vec<Stage> = stage_values
             .iter()
-            .filter_map(|(name, value)| self.stage(source, name, value, &siblings, workers))
+            .filter_map(|(name, value)| {
+                self.stage(source, name, value, &siblings, workers, analysers)
+            })
             .collect();
         self.joins(source, &stages, &siblings);
 
@@ -836,6 +904,7 @@ impl Cx<'_> {
         value: &Value,
         siblings: &BTreeSet<&str>,
         workers: &BTreeSet<String>,
+        analysers: &BTreeSet<String>,
     ) -> Option<Stage> {
         let base = format!("/blueprint/stages/{}", escape(name));
         if value.get("extends").is_some() {
@@ -904,6 +973,44 @@ impl Cx<'_> {
             }
         });
 
+        let analyse = value.get("x-analyse").map(|a| {
+            let named = strings(a.get("analysers"));
+            for (i, id) in named.iter().enumerate() {
+                if !analysers.contains(id) {
+                    self.at(
+                        Rule::UnknownAnalyser,
+                        source,
+                        &format!("{base}/x-analyse/analysers/{i}"),
+                        format!("analyser `{id}` is not declared in x-analysers"),
+                    );
+                }
+            }
+            let on_fail = a
+                .pointer("/require/onFail")
+                .and_then(Value::as_str)
+                .unwrap_or(name)
+                .to_string();
+            if !siblings.contains(on_fail.as_str()) {
+                self.at(
+                    Rule::UnknownOnFailStage,
+                    source,
+                    &format!("{base}/x-analyse/require/onFail"),
+                    format!("onFail `{on_fail}` is not a stage in the same scope"),
+                );
+            }
+            Analyse {
+                analysers: named,
+                require: a
+                    .pointer("/require/checks")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(self::check)
+                    .collect(),
+                on_fail,
+            }
+        });
+
         let join = strings(value.get("x-join"));
         for (i, joined) in join.iter().enumerate() {
             let problem = if joined == name {
@@ -955,6 +1062,7 @@ impl Cx<'_> {
                 .get("x-review")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            analyse,
             raw: value.clone(),
         })
     }
@@ -2113,6 +2221,9 @@ fn reachable<'a>(bp: &'a Blueprint, entries: &'a BTreeSet<String>) -> (BTreeSet<
         end |= follow(&stage.to, &mut queue);
         if let Some(check) = &stage.check {
             queue.push_back(&check.on_fail);
+        }
+        if let Some(analyse) = &stage.analyse {
+            queue.push_back(&analyse.on_fail);
         }
     }
     (stages, end)

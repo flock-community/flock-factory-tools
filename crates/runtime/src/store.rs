@@ -200,7 +200,7 @@ impl Store {
         fs::write(path, text).map_err(io_error(path))
     }
 
-    /// Adds one `run` check's output to `checks/<stage>-<n>.log`.
+    /// Adds one `run` check's or analyser's output to `checks/<stage>-<n>.log`.
     pub(crate) fn log_check(
         &self,
         stage: &Option<String>,
@@ -214,9 +214,12 @@ impl Store {
         };
         let path = self.dir.join("checks").join(name);
         let mut text = fs::read_to_string(&path).unwrap_or_default();
-        text.push_str(&format!("$ {command}\n{}", result.output));
-        if !result.output.is_empty() && !result.output.ends_with('\n') {
-            text.push('\n');
+        text.push_str(&format!("$ {command}\n"));
+        for printed in [&result.output, &result.stdout] {
+            text.push_str(printed);
+            if !printed.is_empty() && !printed.ends_with('\n') {
+                text.push('\n');
+            }
         }
         text.push_str(if result.passed {
             "-- passed\n"

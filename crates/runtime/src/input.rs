@@ -318,6 +318,17 @@ pub fn render_causes(causes: &[Cause]) -> String {
                 "### A check of `{stage}` failed in round {round}: `{check}`\n\n{}",
                 detail.trim_end()
             ),
+            Cause::RequireFailed {
+                stage,
+                round,
+                check,
+                detail,
+            } => writeln!(
+                text,
+                "### `{stage}` could not start in round {round}: `{check}` failed\n\n\
+                 This is checked before its worker starts, so its worker did not run.\n\n{}",
+                detail.trim_end()
+            ),
             Cause::Gate {
                 stage,
                 gate,
@@ -422,7 +433,7 @@ fn checks_so_far(state: &RunState) -> String {
     let checks: Vec<_> = state
         .checks
         .iter()
-        .filter(|ran| ran.purpose == CheckPurpose::Checks)
+        .filter(|ran| ran.purpose != CheckPurpose::Edges)
         .collect();
     if checks.is_empty() {
         return "No check has run yet.".into();
@@ -434,9 +445,13 @@ fn checks_so_far(state: &RunState) -> String {
     for ran in checks {
         let stage = ran.stage.as_deref().unwrap_or("start");
         let verdict = if ran.passed { "passed" } else { "failed" };
+        let when = match ran.purpose {
+            CheckPurpose::Require => ", before its worker",
+            CheckPurpose::Checks | CheckPurpose::Edges => "",
+        };
         let _ = writeln!(
             text,
-            "- `{stage}`, round {}: `{}` {verdict}",
+            "- `{stage}`, round {}{when}: `{}` {verdict}",
             ran.round, ran.check
         );
     }
@@ -529,24 +544,23 @@ pub fn hunks_input(base: &str, diff: Result<orf::UnifiedDiff, String>) -> String
                  the hunk's lines, on that line's side: `RIGHT` for the new line numbers, \
                  `LEFT` for the old ones. A file without hunks (binary) needs no grade.\n\n"
             );
-            for file in &diff.files {
-                let path = file.anchor_path().unwrap_or_default();
-                for hunk in &file.hunks {
-                    let side = |start: u64, count: u64| match count {
-                        0 => "none".to_string(),
-                        _ => format!("{start}–{}", start + count - 1),
-                    };
-                    let header = hunk
-                        .header
-                        .find(" @@")
-                        .map_or(hunk.header.as_str(), |at| &hunk.header[..at + 3]);
-                    let _ = writeln!(
-                        list,
-                        "- `{path}` `{header}`: LEFT {}, RIGHT {}",
-                        side(hunk.old_start, hunk.old_count),
-                        side(hunk.new_start, hunk.new_count)
-                    );
-                }
+            for at in diff.hunks() {
+                let hunk = at.data;
+                let side = |start: u64, count: u64| match count {
+                    0 => "none".to_string(),
+                    _ => format!("{start}–{}", start + count - 1),
+                };
+                let header = hunk
+                    .header
+                    .find(" @@")
+                    .map_or(hunk.header.as_str(), |at| &hunk.header[..at + 3]);
+                let _ = writeln!(
+                    list,
+                    "- `{}` `{header}`: LEFT {}, RIGHT {}",
+                    at.path,
+                    side(hunk.old_start, hunk.old_count),
+                    side(hunk.new_start, hunk.new_count)
+                );
             }
             list
         }

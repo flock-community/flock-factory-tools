@@ -499,6 +499,34 @@ fn case(rule: Rule) -> Case {
             );
             ("factory.yaml", Some(12))
         }
+        Rule::AnalyserNamedTwice => {
+            with_tags(
+                &dir,
+                "x-analysers:
+  - { id: coverage, run: \"true\", tags: [untested] }
+  - { id: coverage, run: \"false\", tags: [attention] }
+",
+            );
+            ("factory.yaml", Some(9))
+        }
+        Rule::UnknownAnalyser => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "      prompt: { file: stages/risk.md }\n",
+                "      prompt: { file: stages/risk.md }\n      x-analyse: { analysers: [coverage] }\n",
+            );
+            ("factory.yaml", Some(128))
+        }
+        Rule::AnalyserTagUndefined => {
+            with_tags(
+                &dir,
+                "x-analysers:
+  - { id: coverage, run: \"true\", tags: [untested, uncovered] }
+",
+            );
+            ("factory.yaml", Some(8))
+        }
     };
     let loaded = profile::load(&dir);
     assert!(
@@ -603,4 +631,7 @@ rule_tests! {
     configuration_named_twice => ConfigurationNamedTwice,
     hidden_tests_outside_workspace => HiddenTestsOutsideWorkspace,
     requirement_named_twice => RequirementNamedTwice,
+    analyser_named_twice => AnalyserNamedTwice,
+    unknown_analyser => UnknownAnalyser,
+    analyser_tag_undefined => AnalyserTagUndefined,
 }

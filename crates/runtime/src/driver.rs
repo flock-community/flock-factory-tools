@@ -9,13 +9,14 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use profile::{Check, Factory};
+use profile::{Analyser, Check, Factory};
 use serde_json::{Value, json};
 
 use crate::addons::{kept_addons, proposal_breaks};
+use crate::analyse;
 use crate::confine::IsolationKind;
 use crate::error::Error;
-use crate::event::{CheckResult, Record};
+use crate::event::{AnalyserRan, CheckResult, Record};
 use crate::input::{hunks_input, review_input, run_context, since_verdict_input, stage_ending};
 use crate::machine::{self, Choice, Decision, Exit, Fact, Launch, Product, Started};
 use crate::publish::{pull_request, result};
@@ -47,7 +48,7 @@ pub struct Seams<'a> {
     pub workspace: &'a dyn Workspace,
     /// The run's ORF log.
     pub review: &'a dyn Review,
-    /// Runs `run` checks.
+    /// Runs `run` checks and analysers.
     pub commands: &'a dyn Commands,
     /// Called once when the run is done.
     pub publisher: &'a dyn Publisher,
@@ -274,6 +275,14 @@ impl<'a> Driver<'a> {
                 }
                 Decision::Launch(batch) => self.launch(&batch)?,
                 Decision::Commit { message } => self.quiet_point(&message)?,
+                Decision::Analyse {
+                    stage,
+                    round,
+                    analysers,
+                } => {
+                    let ran = self.analyse(&stage, round, &analysers)?;
+                    self.fact(Fact::Analysed(ran))?;
+                }
                 Decision::Evaluate {
                     stage,
                     round,
@@ -770,6 +779,7 @@ impl<'a> Driver<'a> {
             .as_deref()
             .and_then(|name| self.factory.blueprint.stage(name))
             .map(|stage| stage.worker.as_str());
+        let writer = |tag: &str| self.factory.declared_by(tag).map(|a| a.id.as_str());
         // One reading of the review and of the diff for all checks of a step: they judge the
         // same commit.
         let mut view: Option<Result<Value, String>> = None;
@@ -784,7 +794,7 @@ impl<'a> Driver<'a> {
                         command: command.clone(),
                         timeout: *timeout,
                         worktree: self.store.worktree(),
-                        env: Vec::new(),
+                        ..CommandRequest::default()
                     };
                     let result = self.seams.commands.run(&request);
                     let result = result.map_err(seam("commands"))?;
@@ -806,12 +816,15 @@ impl<'a> Driver<'a> {
                     }
                     match (orf_check, view.as_ref(), diff.as_ref()) {
                         (Check::EveryHunk { id }, Some(Ok(view)), Some(Ok(diff))) => {
-                            review::every_hunk(id, view, diff)
+                            review::every_hunk(id, view, diff, writer(id))
                         }
                         (Check::EveryHunk { .. }, Some(Ok(_)), Some(Err(why))) => {
                             (false, format!("the run's diff can't be read: {why}"))
                         }
-                        (_, Some(Ok(view)), _) => review::judge(orf_check, view, worker),
+                        (Check::HasTag { id }, Some(Ok(view)), _) => {
+                            review::judge(orf_check, view, worker, writer(id))
+                        }
+                        (_, Some(Ok(view)), _) => review::judge(orf_check, view, worker, None),
                         (_, Some(Err(invalid)), _) => (false, invalid.clone()),
                         _ => (false, String::new()),
                     }
@@ -821,11 +834,118 @@ impl<'a> Driver<'a> {
                 check: label,
                 passed,
                 detail,
-                millis: Some(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                millis: Some(millis_since(began)),
             });
         }
         Ok(results)
     }
+
+    /// Profile §13: runs the analysers on every hunk of the run's diff and writes what they
+    /// find to the review as their own. Every one is run, also after one failed, so the stage
+    /// that handles the failure gets all that is wrong at once.
+    fn analyse(
+        &self,
+        stage: &str,
+        round: u64,
+        analysers: &[String],
+    ) -> Result<Vec<AnalyserRan>, Error> {
+        let head = self.state.head.clone().unwrap_or_default();
+        let diff = self.run_diff();
+        let mut results = Vec::new();
+        for id in analysers {
+            let mut ran = AnalyserRan {
+                analyser: id.clone(),
+                passed: false,
+                already: false,
+                hunks: 0,
+                detail: String::new(),
+                millis: None,
+            };
+            let log = self.seams.review.read().map_err(seam("review"))?;
+            match (self.factory.analyser(id), &diff) {
+                (None, _) => ran.detail = format!("`{id}` is not declared in x-analysers"),
+                (Some(analyser), _) if analyse::wrote(&log, self.factory, analyser, &head) => {
+                    ran.passed = true;
+                    ran.already = true;
+                }
+                (_, Err(why)) => ran.detail = format!("the run's diff can't be read: {why}"),
+                (Some(analyser), Ok(diff)) => {
+                    let began = Instant::now();
+                    let found = self.run_analyser(analyser, (stage, round), (&head, diff), &log);
+                    match found? {
+                        Ok(hunks) => {
+                            ran.passed = true;
+                            ran.hunks = hunks;
+                        }
+                        Err(why) => ran.detail = why,
+                    }
+                    ran.millis = Some(millis_since(began));
+                }
+            }
+            results.push(ran);
+        }
+        Ok(results)
+    }
+
+    /// One analyser: how many hunks it tagged, or why it failed.
+    fn run_analyser(
+        &self,
+        analyser: &Analyser,
+        (stage, round): (&str, u64),
+        (head, diff): (&str, &orf::UnifiedDiff),
+        log: &str,
+    ) -> Result<Result<usize, String>, Error> {
+        let base = self.state.base.as_deref().unwrap_or(head);
+        let request = CommandRequest {
+            command: analyser.run.clone(),
+            timeout: analyser.timeout,
+            worktree: self.store.worktree(),
+            input: Some(analyse::input(base, head, diff).to_string()),
+            ..CommandRequest::default()
+        };
+        let result = self.seams.commands.run(&request);
+        let result = result.map_err(seam("commands"))?;
+        self.store
+            .log_check(&Some(stage.to_string()), round, &analyser.run, &result)?;
+        let command = format!("Its command is `{}`.", analyser.run);
+        if !result.passed {
+            let printed = tail(&result.output);
+            return Ok(Err(if printed.is_empty() {
+                format!("It did not end with exit code 0 and said nothing on stderr. {command}")
+            } else {
+                format!("It did not end with exit code 0. {command} On stderr:\n\n{printed}")
+            }));
+        }
+        let at = self.seams.clock.now();
+        let target = analyse::Target {
+            factory: self.factory,
+            analyser,
+            run: &self.state.id,
+            head,
+            at: &at,
+            log,
+        };
+        let found = match analyse::output(&result.stdout, diff, &target) {
+            Ok(found) => found,
+            Err(why) => {
+                return Ok(Err(format!("Its output can't be used: {why}. {command}")));
+            }
+        };
+        if !found.events.is_empty() {
+            let appended = self.seams.review.append_all(&found.events);
+            if let Err(lines) = appended.map_err(seam("review"))? {
+                return Ok(Err(format!(
+                    "The review log refuses what it found, so none of it was written:\n\n{}\n\n{command}",
+                    lines.join("\n")
+                )));
+            }
+        }
+        Ok(Ok(found.hunks))
+    }
+}
+
+fn millis_since(began: Instant) -> u64 {
+    u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// `input.md`, then `input-2.md` for the round's second launch: nothing is overwritten.
@@ -972,7 +1092,8 @@ impl Driver<'_> {
             round: request.round,
             salt: id,
         };
-        match review::append_as(self.seams.review, event, &who, &self.seams.clock.now()) {
+        let now = self.seams.clock.now();
+        match review::append_as(self.seams.review, self.factory, event, &who, &now) {
             Ok(eid) => json!({ "code": 0, "stdout": format!("{eid}\n"), "stderr": "" }),
             Err(review::NotAppended::Refused(lines)) => {
                 json!({ "code": 1, "stdout": "", "stderr": lines })

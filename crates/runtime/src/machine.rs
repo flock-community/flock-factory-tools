@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use profile::{Addon, Check, Edges, Factory, Stage, Target, When};
 
 use crate::addons::lesson_shape;
-use crate::event::{CheckPurpose, CheckResult, Event, StartMode, WaitingAt};
+use crate::event::{AnalyserRan, CheckPurpose, CheckResult, Event, StartMode, WaitingAt};
 use crate::input::{addon_paths, answers_input, choice_input, render_causes, stage_input_with};
 use crate::markdown::demote;
 use crate::seam::{LaunchResult, Publication, Resume, WorkerProgram};
@@ -49,13 +49,24 @@ pub enum Decision {
         /// The commit message.
         message: String,
     },
+    /// Run these analysers on the run's diff and write what they find to the review, before
+    /// the stage's worker starts. Then [`Fact::Analysed`].
+    Analyse {
+        /// The stage.
+        stage: String,
+        /// The round that is about to start.
+        round: u64,
+        /// Their ids, in order.
+        analysers: Vec<String>,
+    },
     /// Evaluate these checks, in order. Then [`Fact::Evaluated`].
     Evaluate {
         /// The stage; `None` for the edges of the run's start.
         stage: Option<String>,
         /// Its round.
         round: u64,
-        /// The stage's own checks, or its edges' conditions.
+        /// The stage's own checks, its edges' conditions, or what it requires before its worker
+        /// starts.
         purpose: CheckPurpose,
         /// What to evaluate.
         checks: Vec<Check>,
@@ -143,6 +154,8 @@ pub enum Fact {
         /// What the changes under the add-on folder break, as `path: rule`.
         addons: Vec<String>,
     },
+    /// One result per analyser of [`Decision::Analyse`], in order.
+    Analysed(Vec<AnalyserRan>),
     /// One result per check of [`Decision::Evaluate`], in order.
     Evaluated(Vec<CheckResult>),
     /// The foreman is about to start.
@@ -325,6 +338,17 @@ pub fn decide(factory: &Factory, state: &RunState, product: &Product) -> Decisio
             purpose: CheckPurpose::Edges,
             checks,
         },
+        Next::Analyse(start, analysers) => Decision::Analyse {
+            stage: start.stage,
+            round: start.round,
+            analysers,
+        },
+        Next::Require(start, checks) => Decision::Evaluate {
+            stage: Some(start.stage),
+            round: start.round,
+            purpose: CheckPurpose::Require,
+            checks,
+        },
         Next::Choose(origin) => match choice(factory, state, &origin) {
             Some(choice) => Decision::Choose(choice),
             None => Decision::Settle,
@@ -369,6 +393,10 @@ enum Next {
     Checks(String, Vec<Check>),
     EdgeChecks(Option<String>, Vec<Check>),
     Choose(Option<String>),
+    /// The start that is due needs its analysers.
+    Analyse(Due, Vec<String>),
+    /// The start that is due needs these checks to hold.
+    Require(Due, Vec<Check>),
     Launch(Vec<Launch>),
     Wait,
     /// The worker failed its stage.
@@ -383,6 +411,12 @@ enum Next {
     Escalate(Vec<String>),
     /// Nothing runs, waits or can start: done, or stuck for this reason.
     Conclude(Result<(), String>),
+}
+
+/// A start of a stage whose worker has not started.
+struct Due {
+    stage: String,
+    round: u64,
 }
 
 fn next(factory: &Factory, state: &RunState, product: &Product) -> Next {
@@ -406,6 +440,12 @@ fn next(factory: &Factory, state: &RunState, product: &Product) -> Next {
     if !over.is_empty() {
         return Next::Escalate(over);
     }
+    if let Some(before) = batch
+        .iter()
+        .find_map(|launch| before_start(factory, state, launch))
+    {
+        return before;
+    }
     if !batch.is_empty() {
         return Next::Launch(batch);
     }
@@ -413,6 +453,27 @@ fn next(factory: &Factory, state: &RunState, product: &Product) -> Next {
         return Next::Wait;
     }
     Next::Conclude(conclusion(state))
+}
+
+/// Profile §13: what still has to run at the current head before this launch, if anything. A
+/// session that goes on with the answers to its questions is not a start.
+fn before_start(factory: &Factory, state: &RunState, launch: &Launch) -> Option<Next> {
+    if launch.resume.is_some() {
+        return None;
+    }
+    let analyse = factory.blueprint.stage(&launch.stage)?.analyse.as_ref()?;
+    let node = state.stage(&launch.stage);
+    let due = Due {
+        stage: launch.stage.clone(),
+        round: launch.round,
+    };
+    if node.analysed != state.head {
+        Some(Next::Analyse(due, analyse.analysers.clone()))
+    } else if !analyse.require.is_empty() && node.required != state.head {
+        Some(Next::Require(due, analyse.require.clone()))
+    } else {
+        None
+    }
 }
 
 /// The next step for the stage at the head of the quiet point's queue.
@@ -905,6 +966,30 @@ impl Turn<'_> {
                 });
                 self.route(&origin, &results);
             }
+            (Fact::Analysed(analysers), Next::Analyse(due, asked))
+                if analysers.iter().map(|ran| &ran.analyser).eq(&asked) =>
+            {
+                let failed: Vec<CheckResult> =
+                    analysers.iter().map(AnalyserRan::as_check).collect();
+                self.emit(Event::AnalysersRan {
+                    stage: due.stage.clone(),
+                    round: due.round,
+                    head: self.state.head.clone().unwrap_or_default(),
+                    analysers,
+                });
+                self.not_started(&due, &failed);
+            }
+            (Fact::Evaluated(results), Next::Require(due, checks))
+                if results.len() == checks.len() =>
+            {
+                self.emit(Event::ChecksEvaluated {
+                    stage: Some(due.stage.clone()),
+                    round: due.round,
+                    purpose: CheckPurpose::Require,
+                    results: results.clone(),
+                });
+                self.not_started(&due, &results);
+            }
             (Fact::ChoiceStarted { session }, Next::Choose(origin)) => {
                 if let Some(choice) = choice(self.factory, &self.state, &origin) {
                     self.emit(Event::ChoiceStarted {
@@ -975,6 +1060,7 @@ impl Turn<'_> {
             (Fact::Launched(_), _) => return unexpected("a launch"),
             (Fact::Committed { .. }, _) => return unexpected("a commit"),
             (Fact::Rejected { .. }, _) => return unexpected("a rejected quiet point"),
+            (Fact::Analysed(_), _) => return unexpected("these analysers' results"),
             (Fact::Evaluated(_), _) => return unexpected("these check results"),
             (Fact::ChoiceStarted { .. } | Fact::Chosen { .. } | Fact::ChoiceStopped { .. }, _) => {
                 return unexpected("a choice of the foreman");
@@ -1194,10 +1280,39 @@ impl Turn<'_> {
         }
     }
 
+    /// Profile §13: with anything failed among these results the worker is not started, and the
+    /// start counts as a round.
+    fn not_started(&mut self, due: &Due, results: &[CheckResult]) {
+        let causes: Vec<Cause> = results
+            .iter()
+            .filter(|result| !result.passed)
+            .map(|result| Cause::RequireFailed {
+                stage: due.stage.clone(),
+                round: due.round,
+                check: result.check.clone(),
+                detail: result.detail.clone(),
+            })
+            .collect();
+        if causes.is_empty() {
+            return;
+        }
+        let to = self
+            .factory
+            .blueprint
+            .stage(&due.stage)
+            .and_then(|stage| stage.analyse.as_ref())
+            .map_or(due.stage.clone(), |analyse| analyse.on_fail.clone());
+        self.fail_in(&due.stage, due.round, to, causes);
+    }
+
     fn fail(&mut self, stage: &str, to: String, causes: Vec<Cause>) {
+        self.fail_in(stage, self.state.stage(stage).round, to, causes);
+    }
+
+    fn fail_in(&mut self, stage: &str, round: u64, to: String, causes: Vec<Cause>) {
         self.emit(Event::StageFailed {
             stage: stage.to_string(),
-            round: self.state.stage(stage).round,
+            round,
             to,
             causes,
         });

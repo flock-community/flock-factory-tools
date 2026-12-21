@@ -41,8 +41,8 @@ fn joined(reading: JoinHandle<io::Result<Vec<u8>>>) -> io::Result<Vec<u8>> {
         .unwrap_or_else(|_| Err(io::Error::other("the output reader panicked")))
 }
 
-/// `run` checks: `sh -c <command>` in the worktree, stdout and stderr together, unconfined:
-/// the doctor's, and a run's from before runs had a confinement.
+/// `run` checks and analysers: `sh -c <command>` in the worktree, unconfined: the doctor's, and
+/// a run's from before runs had a confinement.
 pub struct ShellCommands;
 
 impl Commands for ShellCommands {
@@ -51,7 +51,7 @@ impl Commands for ShellCommands {
     }
 }
 
-/// `run` checks in a run's confinement (DESIGN §8).
+/// `run` checks and analysers in a run's confinement (DESIGN §8).
 pub struct ConfinedCommands(pub Confinement);
 
 impl Commands for ConfinedCommands {
@@ -60,7 +60,8 @@ impl Commands for ConfinedCommands {
     }
 }
 
-/// Runs one `run` check to its end or its timeout, in `confinement`.
+/// Runs one `run` check or analyser to its end or its timeout, in `confinement`. A check's
+/// stdout and stderr come together, in the order printed.
 pub fn run_check(request: &CommandRequest, confinement: &Confinement) -> SeamResult<CommandResult> {
     let limit = request.timeout.map_or(CHECK_TIMEOUT, Duration::from_secs);
     let (reader, writer) = io::pipe()?;
@@ -74,10 +75,24 @@ pub fn run_check(request: &CommandRequest, confinement: &Confinement) -> SeamRes
         worktree: &request.worktree,
         worker: None,
     };
-    let stdio = (Stdio::null(), writer.try_clone()?.into(), writer.into());
+    let stdio = match &request.input {
+        Some(_) => (Stdio::piped(), Stdio::piped(), writer.into()),
+        None => (Stdio::null(), writer.try_clone()?.into(), writer.into()),
+    };
     let mut child = spawn_confined(command, stdio, confinement, &process)?;
+    if let (Some(mut stdin), Some(input)) = (child.stdin.take(), request.input.clone()) {
+        // A writer of its own: a program that never reads stdin must still time out.
+        thread::spawn(move || {
+            let _ = stdin.write_all(input.as_bytes());
+        });
+    }
     let reading = read_all(reader);
+    let printed = child.stdout.take().map(read_all);
     let (status, timed_out) = finish(&mut child, limit, None)?;
+    let stdout = match printed {
+        Some(printed) => String::from_utf8_lossy(&joined(printed)?).into_owned(),
+        None => String::new(),
+    };
     let mut output = String::from_utf8_lossy(&joined(reading)?).into_owned();
     if timed_out {
         if !output.is_empty() && !output.ends_with('\n') {
@@ -91,6 +106,7 @@ pub fn run_check(request: &CommandRequest, confinement: &Confinement) -> SeamRes
     Ok(CommandResult {
         passed: !timed_out && status.success(),
         output,
+        stdout,
     })
 }
 

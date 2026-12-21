@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::confine::Isolation;
-use crate::event::{CheckPurpose, Event, StartMode};
+use crate::event::{CheckPurpose, CheckResult, Event, StartMode};
 use crate::seam::{Answered, Denial, Missing};
 
 /// The edge target that ends the run.
@@ -151,7 +151,7 @@ pub struct CheckRan {
     pub stage: Option<String>,
     /// The stage's round when it last ran.
     pub round: u64,
-    /// A stage's check, or one of its edges' conditions.
+    /// A stage's check, or what it requires before its worker starts, its analysers included.
     pub purpose: CheckPurpose,
     /// As in [`crate::CheckResult::check`].
     pub check: String,
@@ -275,6 +275,12 @@ pub struct StageState {
     /// The tool calls denied to the worker that last exited.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub denials: Vec<Denial>,
+    /// The head the analysers of `x-analyse` ran at for the start that is due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysed: Option<String>,
+    /// The head at which `x-analyse.require` held for the start that is due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<String>,
 }
 
 impl StageState {
@@ -297,6 +303,8 @@ static UNTOUCHED: StageState = StageState {
     answers: None,
     message: None,
     denials: Vec::new(),
+    analysed: None,
+    required: None,
 };
 
 /// Where a stage's current round is.
@@ -461,6 +469,18 @@ pub enum Cause {
         /// The last 200 lines of output, or the failing threads or tags.
         detail: String,
     },
+    /// An analyser of a stage's `x-analyse`, or a check of its `require`, failed: the stage's
+    /// worker was not started.
+    RequireFailed {
+        /// The stage whose worker was not started.
+        stage: String,
+        /// Its round.
+        round: u64,
+        /// The check, or `analyser: <id>`.
+        check: String,
+        /// As in a failed check, or why the analyser failed.
+        detail: String,
+    },
     /// A gate was answered.
     Gate {
         /// The stage of the gate.
@@ -590,6 +610,8 @@ impl RunState {
                 node.launches = *launch;
                 node.session = Some(session.clone());
                 node.phase = Phase::Running;
+                node.analysed = None;
+                node.required = None;
             }
             Event::WorkerExited {
                 stage,
@@ -634,25 +656,15 @@ impl RunState {
                 purpose,
                 results,
             } => {
-                let results = match purpose {
-                    CheckPurpose::Checks => &results[..],
-                    CheckPurpose::Edges => &[],
-                };
-                for result in results {
-                    let ran = CheckRan {
-                        stage: stage.clone(),
-                        round: *round,
-                        purpose: *purpose,
-                        check: result.check.clone(),
-                        passed: result.passed,
-                    };
-                    let same = |c: &CheckRan| {
-                        c.stage == ran.stage && c.purpose == ran.purpose && c.check == ran.check
-                    };
-                    match self.checks.iter_mut().find(|c| same(c)) {
-                        Some(earlier) => *earlier = ran,
-                        None => self.checks.push(ran),
+                let passed = results.iter().all(|result| result.passed);
+                if *purpose != CheckPurpose::Edges {
+                    for result in results {
+                        self.check_ran(stage, *round, *purpose, result);
                     }
+                }
+                if let (Some(stage), CheckPurpose::Require, true) = (stage, purpose, passed) {
+                    let head = self.head.clone();
+                    self.node_mut(&Some(stage.clone())).required = head;
                 }
                 // The check ran again: its old output is no longer what the run is sent back for.
                 if *purpose == CheckPurpose::Checks {
@@ -661,23 +673,59 @@ impl RunState {
                             if Some(failed) == stage.as_ref())
                     });
                 }
-                if let (Some(stage), CheckPurpose::Checks) = (stage, purpose)
-                    && results.iter().all(|result| result.passed)
-                {
+                if let (Some(stage), CheckPurpose::Checks, true) = (stage, purpose, passed) {
                     self.node_mut(&Some(stage.clone())).phase = Phase::Checked;
                 }
             }
+            Event::AnalysersRan {
+                stage,
+                round,
+                head,
+                analysers,
+            } => {
+                let origin = Some(stage.clone());
+                for ran in analysers {
+                    self.check_ran(&origin, *round, CheckPurpose::Require, &ran.as_check());
+                }
+                // The facts are read again: what failed on the old ones is no longer what the
+                // run is sent back for.
+                self.failing.retain(|cause| {
+                    !matches!(cause, Cause::RequireFailed { stage: failed, .. } if failed == stage)
+                });
+                if analysers.iter().all(|ran| ran.passed) {
+                    self.node_mut(&origin).analysed = Some(head.clone());
+                }
+            }
             Event::StageFailed {
-                stage, to, causes, ..
+                stage,
+                round,
+                to,
+                causes,
             } => {
                 self.failing.extend(
                     causes
                         .iter()
-                        .filter(|cause| matches!(cause, Cause::CheckFailed { .. }))
+                        .filter(|cause| {
+                            matches!(
+                                cause,
+                                Cause::CheckFailed { .. } | Cause::RequireFailed { .. }
+                            )
+                        })
                         .cloned(),
                 );
                 let origin = Some(stage.clone());
-                self.node_mut(&origin).phase = Phase::Idle;
+                let node = self.node_mut(&origin);
+                if *round > node.round {
+                    // Failed before its worker started: the start counts as a round all the same.
+                    node.round = *round;
+                    node.causes = node.pending.take().unwrap_or_default();
+                    node.launches = 0;
+                    node.choices = 0;
+                    node.answers = None;
+                }
+                node.analysed = None;
+                node.required = None;
+                node.phase = Phase::Idle;
                 self.leave_queue(&origin);
                 self.request(to, causes);
             }
@@ -788,6 +836,29 @@ impl RunState {
             }
         }
         self.refresh();
+    }
+
+    /// Keeps the last result of a check of a stage.
+    fn check_ran(
+        &mut self,
+        stage: &Option<String>,
+        round: u64,
+        purpose: CheckPurpose,
+        result: &CheckResult,
+    ) {
+        let ran = CheckRan {
+            stage: stage.clone(),
+            round,
+            purpose,
+            check: result.check.clone(),
+            passed: result.passed,
+        };
+        let same =
+            |c: &CheckRan| c.stage == ran.stage && c.purpose == ran.purpose && c.check == ran.check;
+        match self.checks.iter_mut().find(|c| same(c)) {
+            Some(earlier) => *earlier = ran,
+            None => self.checks.push(ran),
+        }
     }
 
     /// Several requests for one stage before it starts give one start with every cause.

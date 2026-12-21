@@ -461,22 +461,25 @@ impl Review for FakeReview {
     }
 
     fn append(&self, event: &Value) -> SeamResult<()> {
+        self.append_all(std::slice::from_ref(event))?
+            .map_err(|refused| refused.join("; ").into())
+    }
+
+    fn append_all(&self, events: &[Value]) -> SeamResult<Result<(), Vec<String>>> {
         let mut log = self.log.lock().unwrap();
-        let (existing, diagnostics) = orf::parse_log(&log);
+        let (mut existing, diagnostics) = orf::parse_log(&log);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        match orf::check_append(&existing, event) {
-            Ok(_) => {
-                log.push_str(&serde_json::to_string(event).unwrap());
-                log.push('\n');
-                Ok(())
+        let mut longer = log.clone();
+        for event in events {
+            if let Err(refused) = orf::check_append(&existing, event) {
+                return Ok(Err(refused.iter().map(ToString::to_string).collect()));
             }
-            Err(refused) => Err(refused
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ")
-                .into()),
+            longer.push_str(&serde_json::to_string(event).unwrap());
+            longer.push('\n');
+            existing.push(event.clone());
         }
+        *log = longer;
+        Ok(Ok(()))
     }
 }
 
@@ -654,6 +657,21 @@ impl ScriptedCommands {
             .push_back(CommandResult {
                 passed,
                 output: output.to_string(),
+                stdout: String::new(),
+            });
+    }
+
+    /// An analyser that ends well and prints `stdout`.
+    pub fn prints(&self, command: &str, stdout: &str) {
+        self.queues
+            .lock()
+            .unwrap()
+            .entry(command.to_string())
+            .or_default()
+            .push_back(CommandResult {
+                passed: true,
+                output: String::new(),
+                stdout: stdout.to_string(),
             });
     }
 
@@ -674,6 +692,7 @@ impl Commands for ScriptedCommands {
         Ok(scripted.unwrap_or(CommandResult {
             passed: true,
             output: "BUILD SUCCESSFUL\n".to_string(),
+            stdout: String::new(),
         }))
     }
 }

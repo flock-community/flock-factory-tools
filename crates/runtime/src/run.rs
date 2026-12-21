@@ -9,10 +9,10 @@ use profile::Factory;
 use crate::addons::accepted_addons;
 use crate::confine::Isolation;
 use crate::error::Error;
-use crate::event::{CheckPurpose, Event, Record};
+use crate::event::{Event, Record};
 use crate::git::{GitWorkspace, files_at, git, head_commit};
 use crate::machine::check_answer;
-use crate::publish::{pull_request, result, title};
+use crate::publish::{pull_request, result, stage_checks, title};
 use crate::seam::{Clock, Processes, Publication, PublishRequest, Publisher, Review};
 use crate::state::{AnswerSource, ClosedThread, FactoryRef, Item, RunState, Status};
 use crate::store::{AnswerFile, CloseFile, Store, exclusive};
@@ -474,23 +474,16 @@ pub fn pending_closes(store: &Store) -> Result<Vec<ClosedThread>, Error> {
 pub fn status(store: &Store) -> Result<StatusReport, Error> {
     let history = store.events()?;
     let run = store.state()?;
-    let failed_checks = history
-        .iter()
-        .filter_map(|record| match &record.event {
-            Event::ChecksEvaluated {
-                stage,
-                round,
-                purpose: CheckPurpose::Checks,
-                results,
-            } => Some(results.iter().filter(|r| !r.passed).map(|r| FailedCheck {
-                stage: stage.clone(),
-                round: *round,
-                check: r.check.clone(),
-                detail: r.detail.clone(),
-            })),
-            _ => None,
+    let failed_checks = stage_checks(&history)
+        .flat_map(|ran| {
+            let failed = ran.results.into_iter().filter(|result| !result.passed);
+            failed.map(move |result| FailedCheck {
+                stage: Some(ran.stage.to_string()),
+                round: ran.round,
+                check: result.check,
+                detail: result.detail,
+            })
         })
-        .flatten()
         .collect();
     Ok(StatusReport {
         open: waiting(store, &run),
