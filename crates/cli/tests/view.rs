@@ -133,7 +133,7 @@ impl Env {
     fn run(&self, args: &[&str]) -> Output {
         let output = self
             .command(env!("CARGO_BIN_EXE_factory"))
-            .args(args)
+            .args(common::unconfined(args))
             .output()
             .unwrap();
         Output {

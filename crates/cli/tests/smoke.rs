@@ -120,6 +120,11 @@ fn a_real_two_stage_run_ends_done_with_the_file_and_the_review() {
     let state: Value =
         serde_json::from_str(&fs::read_to_string(dir.join("run.json")).unwrap()).unwrap();
     assert_eq!(state["status"], "done");
+    // Where bubblewrap is, the run is confined, and the reviewer's events came through its
+    // outbox.
+    if state["isolation"]["kind"] == "bwrap" {
+        assert!(dir.join("outbox").is_dir());
+    }
     let branch = format!("factory/{run}");
     assert_eq!(
         smoke

@@ -185,11 +185,25 @@ pub fn doctor(
     emit(docs(repo));
     emit(lock_files(repo));
     emit(secrets(repo));
-    emit(Item::note(
-        "isolation",
-        "these tools start no container or virtual machine; workers run as this user on this machine",
-    ));
+    emit(isolation());
     all_ok
+}
+
+/// DESIGN §8: what keeps a worker from the rest of the machine, as `run start` here would
+/// choose it. Informational: `run start` itself refuses what can't be had.
+fn isolation() -> Item {
+    const NAME: &str = "isolation";
+    if runtime::find_bwrap().is_some() {
+        Item::note(
+            NAME,
+            "a run started here gets bwrap: workers and checks see the machine read-only, write the worktree, and get a listed environment; no container or virtual machine",
+        )
+    } else {
+        Item::note(
+            NAME,
+            "a run started here gets none: bubblewrap is not installed, so `run start` refuses without `--isolation none`, and workers then run as this user on this machine",
+        )
+    }
 }
 
 /// The names in the factory's `secrets` and in the effective `secrets` of each worker a run
@@ -213,8 +227,8 @@ fn secret_names(factory: &Factory) -> Vec<String> {
     names.into_iter().collect()
 }
 
-/// Nothing injects a secret: a worker gets the driver's environment, so every name must be set
-/// there. Only names are printed, never a value.
+/// Nothing injects a secret: a worker gets each one it is named from the driver's environment,
+/// so every name must be set there. Only names are printed, never a value.
 fn secrets_set(factory: &Factory, is_set: impl Fn(&str) -> bool) -> Item {
     const NAME: &str = "secrets";
     let names = secret_names(factory);
@@ -232,7 +246,7 @@ fn secrets_set(factory: &Factory, is_set: impl Fn(&str) -> bool) -> Item {
         Item::fail(
             NAME,
             format!("not set here: {}", missing.join(", ")),
-            "set each in the environment where `factory run drive` runs; the tools pass a worker the driver's environment and inject nothing",
+            "set each in the environment where `factory run drive` runs; a worker gets the secrets the factory names for it from there, and the tools inject nothing",
         )
     }
 }

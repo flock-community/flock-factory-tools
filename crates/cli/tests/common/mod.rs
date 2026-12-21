@@ -18,8 +18,18 @@ const STOP_GRACE: Duration = Duration::from_secs(10);
 /// Its git repositories need `GIT_CEILING_DIRECTORIES` set to it: `target/` is inside the
 /// tools' own checkout.
 pub fn temp_root(prefix: &str, name: &str) -> PathBuf {
+    temp_root_in(Path::new(env!("CARGO_TARGET_TMPDIR")), prefix, name)
+}
+
+/// As `temp_root`, under the system's temp dir: a confined process gets a private `/tmp`,
+/// and a repository under it must still be seen.
+pub fn system_temp_root(prefix: &str, name: &str) -> PathBuf {
+    temp_root_in(&std::env::temp_dir(), prefix, name)
+}
+
+fn temp_root_in(base: &Path, prefix: &str, name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+    let root = base.join(format!(
         "{prefix}-{name}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
@@ -161,4 +171,16 @@ impl Drop for Scratch {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+}
+
+/// The suite runs on machines with and without bubblewrap, so a run or eval it starts is
+/// unconfined unless the test names a kind itself: `--isolation none` is added to `run start`
+/// and `eval`.
+pub fn unconfined<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let mut args = args.to_vec();
+    let starts = args.starts_with(&["run", "start"]) || args.first() == Some(&"eval");
+    if starts && !args.contains(&"--isolation") {
+        args.extend(["--isolation", "none"]);
+    }
+    args
 }

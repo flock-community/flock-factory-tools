@@ -378,11 +378,16 @@ fn an_empty_repository_fails_with_every_item_named() {
         line(&stdout, "secrets"),
         Some("ok   secrets: the factory names none")
     );
-    assert_eq!(
-        line(&stdout, "isolation"),
-        Some(
-            "ok   isolation: these tools start no container or virtual machine; workers run as this user on this machine"
-        )
+    let kind = if runtime::find_bwrap().is_some() {
+        "bwrap: "
+    } else {
+        "none: "
+    };
+    assert!(
+        line(&stdout, "isolation").is_some_and(
+            |l| l.starts_with(&format!("ok   isolation: a run started here gets {kind}"))
+        ),
+        "{stdout}"
     );
     assert_eq!(status(&stdout, "check passes `./check.sh`"), "skip");
     assert_eq!(status(&stdout, "check program `test -f README.md`"), "ok");
@@ -1322,7 +1327,7 @@ fn every_secret_the_factory_names_is_set_where_doctor_runs() {
     let text = env.only_failure("secrets");
     assert_eq!(
         text,
-        "FAIL secrets: not set here: DOCTOR_QA_TOKEN, DOCTOR_TEST_TOKEN\n     fix: set each in the environment where `factory run drive` runs; the tools pass a worker the driver's environment and inject nothing"
+        "FAIL secrets: not set here: DOCTOR_QA_TOKEN, DOCTOR_TEST_TOKEN\n     fix: set each in the environment where `factory run drive` runs; a worker gets the secrets the factory names for it from there, and the tools inject nothing"
     );
 
     let output = env

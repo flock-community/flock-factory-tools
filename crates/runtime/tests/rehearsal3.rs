@@ -205,6 +205,7 @@ fn the_foreman_choosing_the_start_is_told_how_the_run_was_started() {
             started_from: None,
             keep: None,
             entry: None,
+            isolation: None,
         },
         w.clock.as_ref(),
     )
@@ -330,6 +331,7 @@ fn a_close_that_reaches_the_machine_after_the_run_ended_is_kept_until_it_is_publ
         input: "An idea.".into(),
         input_file: None,
         entry: None,
+        isolation: Default::default(),
     };
     let done = [created, runtime::Event::RunDone];
     let state = runtime::rebuild(&done).unwrap();
@@ -400,7 +402,7 @@ fn the_result_has_a_run_section_and_summary_headings_nest_under_their_stage() {
         result.starts_with(
             "## Summary\n\n### DEMO-2: parse euros\n\n##### What changed\n\nMoney.kt.\n\n## Run\n\nTicket: DEMO-2\nRun: run-1\nCost: "
         ) && result.contains(
-            " turns\nPublished: branch factory/run-1, pull request https://example.com/pr/1, \
+            " turns\nIsolation: none\nPublished: branch factory/run-1, pull request https://example.com/pr/1, \
              review ref refs/orf/run-1.\n\n## Stages\n\n| Start | Cost (USD) | Turns | Minutes |\n"
         ),
         "{result}"

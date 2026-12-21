@@ -311,3 +311,65 @@ pub fn sign(event: &mut Value, worker: &str, version: &str, at: &str) -> Result<
     }
     Ok(())
 }
+
+/// Who appends through [`append_as`]: a stage's worker as the driver knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Appender<'a> {
+    /// The worker's name.
+    pub worker: &'a str,
+    /// Its `x-version`.
+    pub version: &'a str,
+    /// The stage it runs for.
+    pub stage: &'a str,
+    /// The stage's round.
+    pub round: u64,
+    /// Keeps two appends of one worker at the same moment apart in a generated `eid`.
+    pub salt: &'a str,
+}
+
+/// Why [`append_as`] appended nothing: ORF's writer rules refused the event (one line per
+/// diagnostic), or something else went wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotAppended {
+    /// ORF's writer rules refused it.
+    Refused(String),
+    /// Anything else.
+    Other(String),
+}
+
+/// `factory review append`'s one way into the log (DESIGN §4): signs `event` as the worker,
+/// gives a review the diff's head and the event an `eid` when it has none, and appends it.
+/// Returns the `eid`.
+pub fn append_as(
+    review: &dyn Review,
+    mut event: Value,
+    who: &Appender<'_>,
+    at: &str,
+) -> Result<String, NotAppended> {
+    let other = |message: String| NotAppended::Other(message);
+    sign(&mut event, who.worker, who.version, at).map_err(other)?;
+    let text = review.read().map_err(|e| other(e.to_string()))?;
+    fill_head(&mut event, &text);
+    if event.get("eid").is_none() {
+        let (events, _) = orf::parse_log(&text);
+        let mut number = events.len() + 1;
+        let eid = loop {
+            let eid = format!(
+                "{}:{}-{}:{}-{number}",
+                who.worker, who.stage, who.round, who.salt
+            );
+            if !events.iter().any(|e| e["eid"] == eid.as_str()) {
+                break eid;
+            }
+            number += 1;
+        };
+        if let Some(fields) = event.as_object_mut() {
+            fields.insert("eid".into(), json!(eid));
+        }
+    }
+    match review.append_checked(&event) {
+        Ok(Ok(())) => Ok(event["eid"].as_str().unwrap_or_default().to_string()),
+        Ok(Err(lines)) => Err(NotAppended::Refused(lines.join("\n"))),
+        Err(error) => Err(other(error.to_string())),
+    }
+}

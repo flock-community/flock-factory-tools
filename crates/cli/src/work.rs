@@ -47,7 +47,12 @@ pub fn run(command: WorkCommand) -> ExitCode {
 
 fn remove(paths: &[PathBuf]) -> Result<Vec<String>, (u8, String)> {
     let other = |message: String| (OTHER, message);
-    let Some((repo, worker)) = crate::review::calling_worker(true).map_err(other)? else {
+    // Under confinement the launcher names the worker; the quiet point judges every change.
+    let found = match crate::review::confined_worker().map_err(other)? {
+        Some(found) => Some(found),
+        None => crate::review::calling_worker(true).map_err(other)?,
+    };
+    let Some((repo, worker)) = found else {
         return Err(other(
             "this command is for workers the runtime started, and this is not one".into(),
         ));

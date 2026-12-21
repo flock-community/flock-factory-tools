@@ -50,7 +50,7 @@ pub(crate) fn exit_code(status: ExitStatus) -> i32 {
 pub(crate) fn finish(
     child: &mut Child,
     limit: Duration,
-    interrupt: Option<Duration>,
+    interrupt: Option<Interrupt>,
 ) -> io::Result<(ExitStatus, bool)> {
     let mut status = wait(child, limit)?;
     let timed_out = status.is_none();
@@ -60,9 +60,11 @@ pub(crate) fn finish(
     } else {
         Vec::new()
     };
-    if let Some(grace) = interrupt.filter(|_| timed_out) {
-        signal(child.id(), "INT", false)?;
-        status = wait(child, grace)?;
+    if let Some(interrupt) = interrupt.filter(|_| timed_out) {
+        for pid in at_depth(child.id(), interrupt.wrappers)? {
+            signal(pid, "INT", false)?;
+        }
+        status = wait(child, interrupt.grace)?;
     }
     end_group(child.id(), Some(child))?;
     end_processes(&tree)?;
@@ -124,19 +126,50 @@ pub(crate) fn end_tree(root: u32) -> io::Result<()> {
 
 /// Every process below `root`, as `ps` shows their parents now, with whether each leads its
 /// own process group.
-fn descendants(root: u32) -> io::Result<Vec<(u32, bool)>> {
+/// Who gets SIGINT at a time limit, and how long it then has to print its result.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Interrupt {
+    pub grace: Duration,
+    /// Processes between the child and the program: bubblewrap does not pass a signal on
+    /// and dies of it, which would take the program with it before it prints a result.
+    pub wrappers: usize,
+}
+
+/// Every process as pid, parent pid and group id.
+fn process_table() -> io::Result<Vec<(u32, u32, u32)>> {
     let output = Command::new("ps")
         .args(["-A", "-o", "pid=,ppid=,pgid="])
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .output()?;
-    let table: Vec<(u32, u32, u32)> = String::from_utf8_lossy(&output.stdout)
+    Ok(String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace().map(|f| f.parse::<u32>().ok());
             Some((fields.next()??, fields.next()??, fields.next()??))
         })
-        .collect();
+        .collect())
+}
+
+/// The processes `depth` generations below `root`; `root` itself at 0.
+fn at_depth(root: u32, depth: usize) -> io::Result<Vec<u32>> {
+    let mut level = vec![root];
+    if depth == 0 {
+        return Ok(level);
+    }
+    let table = process_table()?;
+    for _ in 0..depth {
+        level = table
+            .iter()
+            .filter(|(_, ppid, _)| level.contains(ppid))
+            .map(|(pid, _, _)| *pid)
+            .collect();
+    }
+    Ok(level)
+}
+
+fn descendants(root: u32) -> io::Result<Vec<(u32, bool)>> {
+    let table = process_table()?;
     let mut found: Vec<(u32, bool)> = Vec::new();
     let mut parents = vec![root];
     while let Some(parent) = parents.pop() {

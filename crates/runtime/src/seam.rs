@@ -88,6 +88,10 @@ pub struct LaunchRequest {
     /// The stage has `x-questions`: its worker is offered `status: questions`.
     #[serde(default)]
     pub questions: bool,
+    /// A confined stage start's outbox: its worker's `factory review append` hands events to
+    /// the driver there (DESIGN §8). `None` unconfined and for the foreman's choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbox: Option<PathBuf>,
 }
 
 impl LaunchRequest {
@@ -296,6 +300,11 @@ pub trait Review {
     fn read(&self) -> SeamResult<String>;
     /// Append one event, under ORF's writer rules.
     fn append(&self, event: &Value) -> SeamResult<()>;
+    /// [`Review::append`], with a refusal by ORF's writer rules told apart, one line per
+    /// diagnostic, so a worker sees why.
+    fn append_checked(&self, event: &Value) -> SeamResult<Result<(), Vec<String>>> {
+        self.append(event).map(Ok)
+    }
     /// Remove the log: the run ended with nothing beyond its base, so its branch goes too.
     fn discard(&self) -> SeamResult<()> {
         Ok(())

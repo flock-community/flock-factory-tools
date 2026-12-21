@@ -178,6 +178,7 @@ fn a_run_starts_at_a_named_commit_with_that_commits_add_ons() {
         started_from: None,
         keep: Some(&keep),
         entry: None,
+        isolation: None,
     };
     let runs = repo.0.join(".factory/runs");
     let store = runtime::start(&runs, &new, &repo.0, &first, &runtime::SystemClock).unwrap();
@@ -222,6 +223,7 @@ fn a_run_whose_commit_has_broken_add_ons_is_not_created() {
         started_from: None,
         keep: Some(&keep),
         entry: None,
+        isolation: None,
     };
     let runs = repo.0.join(".factory/runs");
     let refused = runtime::start(&runs, &new, &repo.0, &head, &runtime::SystemClock)
@@ -531,6 +533,7 @@ fn request(dir: &Path, worktree: &Path) -> LaunchRequest {
         session: "s-1".into(),
         resume: None,
         questions: false,
+        outbox: None,
     }
 }
 
@@ -564,24 +567,49 @@ fn the_program_gets_the_request_on_stdin_and_its_stdout_is_the_result() {
 
 #[test]
 fn a_worker_past_its_time_limit_gets_sigint_first_and_its_result_is_kept() {
-    let dir = Repo::new("sigint");
+    past_its_time_limit("sigint", runtime::IsolationKind::None);
+}
+
+/// Bubblewrap dies of a SIGINT without passing it on; the program inside must get it.
+#[test]
+fn a_confined_worker_past_its_time_limit_gets_sigint_first_too() {
+    if runtime::find_bwrap().is_none() {
+        eprintln!(
+            "skipped a_confined_worker_past_its_time_limit_gets_sigint_first_too: `bwrap` is not on the PATH"
+        );
+        return;
+    }
+    past_its_time_limit("sigint-confined", runtime::IsolationKind::Bwrap);
+}
+
+fn past_its_time_limit(name: &str, kind: runtime::IsolationKind) {
+    let dir = Repo::new(name);
     let worker = dir.0.join("workers/build-1");
     let script = dir.0.join("worker.sh");
     let left = dir.0.join("left.pid");
     // Like Claude Code: SIGINT still prints a result. Its background child ignores SIGINT
-    // and is ended with the group.
+    // and is ended with the group. Its length tells this test's child from another's.
+    let seconds = 30 + kind as u32;
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\ntrap 'echo \"{{\\\"is_error\\\":true,\\\"structured_output\\\":{{\\\"status\\\":\\\"done\\\",\\\"summary\\\":\\\"cut short\\\"}}}}\"; exit 0' INT\nsleep 30 &\necho $! > {}\nwait\n",
+            "#!/bin/sh\ntrap 'echo \"{{\\\"is_error\\\":true,\\\"structured_output\\\":{{\\\"status\\\":\\\"done\\\",\\\"summary\\\":\\\"cut short\\\"}}}}\"; exit 0' INT\nsleep {seconds} &\necho $! > {}\nwait\n",
             left.display()
         ),
     )
     .unwrap();
     fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let started = Instant::now();
-    let result =
-        ProgramLauncher::new(&script, Duration::from_millis(500)).launch(&request(&worker, &dir.0));
+    let confinement = runtime::Confinement {
+        isolation: runtime::Isolation {
+            kind,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let result = ProgramLauncher::new(&script, Duration::from_millis(500))
+        .with_confinement(confinement)
+        .launch(&request(&worker, &dir.0));
     assert!(
         started.elapsed() < Duration::from_secs(4),
         "{:?}",
@@ -594,8 +622,23 @@ fn a_worker_past_its_time_limit_gets_sigint_first_and_its_result_is_kept() {
         result.structured_output,
         Some(json!({ "status": "done", "summary": "cut short" }))
     );
-    let pid: u32 = fs::read_to_string(&left).unwrap().trim().parse().unwrap();
-    assert!(!alive(pid), "the group was ended after the result");
+    if kind == runtime::IsolationKind::None {
+        let pid: u32 = fs::read_to_string(&left).unwrap().trim().parse().unwrap();
+        assert!(!alive(pid), "the group was ended after the result");
+    } else {
+        // Its pid is the sandbox's own, so it is looked for by what it runs.
+        let ps = Command::new("ps")
+            .args(["-A", "-o", "args="])
+            .output()
+            .unwrap();
+        let running = String::from_utf8_lossy(&ps.stdout).into_owned();
+        assert!(
+            !running
+                .lines()
+                .any(|line| line.trim() == format!("sleep {seconds}")),
+            "the sandbox was ended after the result"
+        );
+    }
 }
 
 // ---- the quiet point's view of the worktree

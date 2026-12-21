@@ -13,6 +13,7 @@ use profile::{Check, Factory};
 use serde_json::{Value, json};
 
 use crate::addons::{kept_addons, proposal_breaks};
+use crate::confine::IsolationKind;
 use crate::error::Error;
 use crate::event::{CheckResult, Record};
 use crate::input::{hunks_input, review_input, run_context, since_verdict_input, stage_ending};
@@ -25,6 +26,11 @@ use crate::seam::{
 };
 use crate::state::{ClosedThread, DriveOptions, RunState, Status};
 use crate::store::{LockFile, Store};
+
+/// An outbox request, written whole by `factory review append` in a confined worker.
+pub const REQUEST: &str = ".request.json";
+/// The driver's reply to one.
+pub const REPLY: &str = ".reply.json";
 
 /// How often the driver looks at its stop flag while workers run.
 const STOP_POLL: Duration = Duration::from_millis(50);
@@ -545,6 +551,7 @@ impl<'a> Driver<'a> {
         // The log only grows, so what a worker appends during this start comes after this line.
         let mark = log.lines().count();
         let launcher = self.seams.launcher;
+        let confined = self.state.isolation.kind != IsolationKind::None;
         let requests: Vec<LaunchRequest> = batch
             .iter()
             .map(|launch| {
@@ -577,12 +584,26 @@ impl<'a> Driver<'a> {
                     },
                     resume: launch.resume.clone(),
                     questions: stage.is_some_and(|stage| stage.questions),
+                    outbox: confined.then(|| {
+                        self.store.dir().join("outbox").join(format!(
+                            "{}-{}-{}",
+                            launch.stage, launch.round, launch.launch
+                        ))
+                    }),
                 }
             })
             .collect();
         for (launch, request) in batch.iter().zip(&requests) {
             let file = request.dir.join(numbered("input", launch.launch, "md"));
             self.store.write(&file, &request.input)?;
+            if let Some(outbox) = &request.outbox {
+                // What an earlier, interrupted start of the same name left is not this one's.
+                let _ = fs::remove_dir_all(outbox);
+                fs::create_dir_all(outbox).map_err(|source| Error::Io {
+                    path: outbox.clone(),
+                    source,
+                })?;
+            }
         }
         let started = batch
             .iter()
@@ -715,6 +736,7 @@ impl<'a> Driver<'a> {
             session: self.seams.ids.session_id(),
             resume: None,
             questions: false,
+            outbox: None,
         };
         self.store
             .write(&request.dir.join("input.md"), &request.input)?;
@@ -843,7 +865,9 @@ impl Driver<'_> {
     /// still running has its process tree ended.
     fn run_all(&self, requests: &[LaunchRequest]) -> (Vec<(usize, LaunchResult)>, bool) {
         let launcher = self.seams.launcher;
+        let serving = requests.iter().any(|request| request.outbox.is_some());
         if self.stop.is_none()
+            && !serving
             && let [only] = requests
         {
             return (vec![(0, launcher.launch(only))], false);
@@ -866,6 +890,9 @@ impl Driver<'_> {
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
+                if serving {
+                    self.serve(requests);
+                }
                 if self.stopped() {
                     for (index, request) in requests.iter().enumerate() {
                         if !results.iter().any(|(done, _)| *done == index) {
@@ -876,7 +903,81 @@ impl Driver<'_> {
             }
             results
         });
+        // Before any check reads the log: a request whose worker ended first is answered too.
+        if serving {
+            self.serve(requests);
+        }
         (results, self.stopped())
+    }
+
+    /// Answers every request in the batch's outboxes that has no reply yet (DESIGN §8): the
+    /// event is appended as the worker of the start whose outbox it came through, whatever
+    /// the request says, and the reply tells the worker what `factory review append` would
+    /// have.
+    fn serve(&self, requests: &[LaunchRequest]) {
+        for request in requests {
+            let (Some(outbox), Some(stage)) = (&request.outbox, &request.stage) else {
+                continue;
+            };
+            let Ok(entries) = fs::read_dir(outbox) else {
+                continue;
+            };
+            let mut ids: Vec<String> = entries
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    name.strip_suffix(REQUEST).map(str::to_string)
+                })
+                .collect();
+            ids.sort();
+            for id in ids {
+                let reply = outbox.join(format!("{id}{REPLY}"));
+                if reply.exists() {
+                    continue;
+                }
+                let answer =
+                    self.append_for(request, stage, &outbox.join(format!("{id}{REQUEST}")), &id);
+                // A reply that can't be written leaves the worker to give up waiting.
+                let temp = outbox.join(format!("{id}.reply.tmp"));
+                let _ =
+                    fs::write(&temp, answer.to_string()).and_then(|()| fs::rename(&temp, &reply));
+            }
+        }
+    }
+
+    /// One outbox request's reply: `{code, stdout, stderr}` as `factory review append` exits
+    /// and prints.
+    fn append_for(&self, request: &LaunchRequest, stage: &str, file: &Path, id: &str) -> Value {
+        let other = |message: String| json!({ "code": 2, "stdout": "", "stderr": message });
+        let event = match fs::read_to_string(file)
+            .map_err(|e| e.to_string())
+            .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+        {
+            Ok(event) => event,
+            Err(error) => return other(format!("the request is not one JSON value: {error}")),
+        };
+        let Some(version) = self
+            .factory
+            .workers
+            .get(&request.worker)
+            .map(|worker| worker.version.as_str())
+        else {
+            return other(format!("worker {} is not in the factory", request.worker));
+        };
+        let who = review::Appender {
+            worker: &request.worker,
+            version,
+            stage,
+            round: request.round,
+            salt: id,
+        };
+        match review::append_as(self.seams.review, event, &who, &self.seams.clock.now()) {
+            Ok(eid) => json!({ "code": 0, "stdout": format!("{eid}\n"), "stderr": "" }),
+            Err(review::NotAppended::Refused(lines)) => {
+                json!({ "code": 1, "stdout": "", "stderr": lines })
+            }
+            Err(review::NotAppended::Other(message)) => other(message),
+        }
     }
 
     /// Ends the process tree of the worker its launcher recorded in `pid_file`, once. A

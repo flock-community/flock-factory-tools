@@ -803,6 +803,7 @@ impl World {
                 started_from: None,
                 keep,
                 entry,
+                isolation: None,
             },
             clock.as_ref(),
         )

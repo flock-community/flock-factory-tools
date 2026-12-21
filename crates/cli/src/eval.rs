@@ -10,9 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use clap::Args;
 use eval::{Plan, Ref, Runner};
 use profile::Factory;
-use runtime::{NoPublisher, Progress, ShellCommands, Store};
+use runtime::{ConfinedCommands, Confinement, Isolation, NoPublisher, Progress, Store};
 
-use crate::run::{DriveArgs, Driving, Fail, Starting, create_run, describe, drive_store};
+use crate::run::{
+    DriveArgs, Driving, Fail, IsolationArgs, Starting, create_run, describe, drive_store,
+};
 
 #[derive(Args, Debug)]
 pub struct EvalArgs {
@@ -44,6 +46,9 @@ pub struct EvalArgs {
     /// Run every trial again, also those with a kept result.
     #[arg(long)]
     fresh: bool,
+    /// Every trial's run, and its hidden tests, are confined as `run start` would confine them.
+    #[command(flatten)]
+    isolation: IsolationArgs,
 }
 
 pub fn eval(args: EvalArgs) -> ExitCode {
@@ -57,6 +62,7 @@ pub fn eval(args: EvalArgs) -> ExitCode {
 }
 
 fn evaluate(args: EvalArgs) -> Result<u8, Fail> {
+    let isolation = args.isolation.resolve()?;
     let mut repos = Vec::new();
     for given in &args.repos {
         let Some((name, path)) = given.split_once('=') else {
@@ -83,8 +89,14 @@ fn evaluate(args: EvalArgs) -> Result<u8, Fail> {
     let flag = stop.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
         .map_err(|e| Fail::usage(format!("cannot handle Ctrl-C: {e}")))?;
-    let runner = Trials { stop };
-    let report = eval::evaluate(&plan, &runner, &ShellCommands, &mut |line| {
+    // A hidden test runs in the trial's clone, which has no run around it.
+    let commands = ConfinedCommands(Confinement {
+        isolation: isolation.clone(),
+        repo: None,
+        run_dir: None,
+    });
+    let runner = Trials { stop, isolation };
+    let report = eval::evaluate(&plan, &runner, &commands, &mut |line| {
         eprintln!("factory eval: {line}");
     })
     .map_err(|stop| Fail::usage(stop.0))?;
@@ -95,6 +107,7 @@ fn evaluate(args: EvalArgs) -> Result<u8, Fail> {
 /// A trial's load, sync and run, by the command line's own functions.
 struct Trials {
     stop: Arc<AtomicBool>,
+    isolation: Isolation,
 }
 
 impl Runner for Trials {
@@ -144,6 +157,7 @@ impl Runner for Trials {
                 input_file: None,
                 ticket: None,
                 entry: Some(stage),
+                isolation: &self.isolation,
             },
         )
         .map_err(fail)?;

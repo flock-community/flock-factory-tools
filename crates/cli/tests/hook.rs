@@ -131,7 +131,7 @@ impl Env {
     fn factory(&self, args: &[&str]) -> Output {
         let output = self
             .command(env!("CARGO_BIN_EXE_factory"), &self.repo)
-            .args(args)
+            .args(common::unconfined(args))
             .output()
             .unwrap();
         Output {

@@ -184,10 +184,16 @@ impl Env {
 
     /// `factory eval` of the factory with `--repo` and `--out`, and `args`.
     fn eval(&self, args: &[&str]) -> (i32, String, String) {
+        self.eval_as(&["--isolation", "none"], args)
+    }
+
+    /// `eval`, confined as `isolation` says.
+    fn eval_as(&self, isolation: &[&str], args: &[&str]) -> (i32, String, String) {
         let repo = format!("example/product={}", self.product.display());
         let output = self
             .command(env!("CARGO_BIN_EXE_factory"), &self.root)
             .arg("eval")
+            .args(isolation)
             .arg(&self.factory)
             .args(["--repo", &repo, "--out"])
             .arg(&self.out)
@@ -575,6 +581,7 @@ fn a_task_whose_repository_has_no_repo_fails_before_any_trial() {
     let output = env
         .command(env!("CARGO_BIN_EXE_factory"), &env.root)
         .arg("eval")
+        .args(["--isolation", "none"])
         .arg(&env.factory)
         .args(["--base", &base, "--head", &head, "--out"])
         .arg(&env.out)
@@ -678,4 +685,80 @@ fn a_version_that_does_not_validate_fails_before_any_trial() {
         stderr.contains("`no-such-ref` is not a commit of"),
         "{stderr}"
     );
+}
+
+#[test]
+fn an_eval_confines_its_trials_and_its_hidden_check_as_told() {
+    if runtime::find_bwrap().is_none() {
+        eprintln!(
+            "skipped an_eval_confines_its_trials_and_its_hidden_check_as_told: `bwrap` is not on the PATH"
+        );
+        return;
+    }
+    let mut env = Env::new("confined");
+    // The calls file is the one thing outside a clone the fake worker writes.
+    let shared = env.root.join("shared");
+    fs::create_dir_all(&shared).unwrap();
+    env.calls = shared.join("calls.jsonl");
+    // The hidden check passes only where it can't see the driver's token nor write $HOME.
+    env.edit(
+        "benchmarks/core/hidden/one/check.sh",
+        "test -f src/built.txt",
+        "if [ -n \"${GH_TOKEN+x}\" ]; then echo \"GH_TOKEN is visible\"; exit 1; fi\nif (: >> \"$HOME/factory-probe\") 2>/dev/null; then echo \"HOME is writable\"; exit 1; fi\ntest -f src/built.txt",
+    );
+    let (base, _) = env.two_versions();
+    env.builds();
+    let eval = |isolation: &[&str], extra: &[&str]| {
+        let output = env
+            .command(env!("CARGO_BIN_EXE_factory"), &env.root)
+            .env("GH_TOKEN", "dummy")
+            .arg("eval")
+            .args(isolation)
+            .arg(&env.factory)
+            .arg("--repo")
+            .arg(format!("example/product={}", env.product.display()))
+            .arg("--out")
+            .arg(&env.out)
+            .args(["--base", &base, "--head", &base, "--runs", "1"])
+            .args(extra)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let writable = shared.to_str().unwrap();
+    let confined = [
+        "--isolation",
+        "bwrap",
+        "--env",
+        "FACTORY_TEST_WORKER_SCRIPT",
+        "--writable",
+        writable,
+    ];
+    ok(&eval(&confined, &[]));
+    assert_eq!(
+        env.starts("builder"),
+        1,
+        "one trial: base and head are one version"
+    );
+    let result = &env.results()[0];
+    assert_eq!(result["passed"], true, "{result}");
+    let run = PathBuf::from(result["run"].as_str().unwrap());
+    let state: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("run.json")).unwrap()).unwrap();
+    assert_eq!(state["isolation"]["kind"], "bwrap");
+    assert_eq!(state["isolation"]["writable"], json!([writable]));
+
+    // The same check, unconfined, sees the token.
+    ok(&eval(
+        &["--isolation", "none", "--env", "FACTORY_TEST_WORKER_SCRIPT"],
+        &["--fresh"],
+    ));
+    let result = &env.results()[0];
+    assert_eq!(result["passed"], false, "{result}");
+    let checked = result["checks"][0]["output"].as_str().unwrap();
+    assert!(checked.contains("GH_TOKEN is visible"), "{checked}");
 }

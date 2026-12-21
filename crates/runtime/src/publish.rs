@@ -61,6 +61,8 @@ fn body(state: &RunState, records: &[Record], review: &str, published: bool) -> 
     if let Some(failure) = &state.failure {
         let _ = writeln!(body, "Failed: {}", failure.trim().replace('\n', " / "));
     }
+    // DESIGN §8: whoever reads the result knows what kept the workers from the machine.
+    let _ = writeln!(body, "Isolation: {}", state.isolation.describe());
     if published {
         body.push_str(&publication_text(state, records));
     }

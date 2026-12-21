@@ -351,8 +351,13 @@ impl<'a> Play<'a> {
                 // Each form in turn: a file, stdin (a review worker can't write files), inline.
                 let output = match number % 3 {
                     0 => {
-                        let file = dir.join(format!("orf-{index}-{number}.json"));
-                        fs::write(&file, &text).map_err(|e| e.to_string())?;
+                        // A confined worker's directory is read-only; its temp folder is not.
+                        let name = format!("orf-{index}-{number}.json");
+                        let mut file = dir.join(&name);
+                        if fs::write(&file, &text).is_err() {
+                            file = std::env::temp_dir().join(&name);
+                            fs::write(&file, &text).map_err(|e| e.to_string())?;
+                        }
                         command.arg(&file).stdin(Stdio::null()).output()
                     }
                     1 => {

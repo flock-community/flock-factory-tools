@@ -8,6 +8,7 @@
 //! needs.
 
 mod addons;
+mod confine;
 mod driver;
 mod error;
 mod event;
@@ -26,7 +27,12 @@ mod store;
 mod worker;
 
 pub use addons::{accepted_addons, kept_addons};
-pub use driver::{Driver, Progress, Seams};
+pub use confine::{
+    BASE_ENV, CONFINED, Confinement, HARNESS_SIGN_IN, HIDDEN, Host, Isolation, IsolationKind,
+    NO_BWRAP, OUTBOX, Outbox, Plan, Process, ROUND, RUN_DIR, STAGE, Worker, find_bwrap, plan,
+    spawn_confined,
+};
+pub use driver::{Driver, Progress, REPLY, REQUEST, Seams};
 pub use error::Error;
 pub use event::{CheckPurpose, CheckResult, Event, Record, StartMode, WaitingAt};
 pub use git::{
@@ -38,14 +44,16 @@ pub use input::{
     review_input, run_context, stage_ending, stage_input, stage_input_with, tag_text,
 };
 pub use program::{
-    CHECK_TIMEOUT, INTERRUPT_GRACE, ProgramLauncher, ShellCommands, WORKER_TIMEOUT, WorkerRun,
-    not_started, run_worker,
+    CHECK_TIMEOUT, ConfinedCommands, INTERRUPT_GRACE, ProgramLauncher, ShellCommands,
+    WORKER_TIMEOUT, WorkerRun, not_started, run_check, run_worker,
 };
 pub use publish::{
     Ending, GitPublisher, NoPublisher, RunNumbers, Spent, StartAddons, numbers, pull_request,
     result,
 };
-pub use review::{current_annotations, fill_head, open_threads, sign};
+pub use review::{
+    Appender, NotAppended, append_as, current_annotations, fill_head, open_threads, sign,
+};
 pub use run::{
     FailedCheck, Keep, NewRun, StatusReport, addons_at, answer, close, create, pending_closes,
     publish, questions, start, start_commit, status,

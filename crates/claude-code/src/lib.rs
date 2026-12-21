@@ -22,7 +22,7 @@ use profile::Factory;
 pub use control::{CONTROL_HOOKS, protected_paths};
 pub use error::Error;
 pub use launcher::{
-    AUTO_MEMORY_OFF, ClaudeLauncher, Installed, Limits, MAX_BUDGET_USD, MAX_TURNS,
+    AUTO_MEMORY_OFF, ClaudeLauncher, Installed, Limits, MAX_BUDGET_USD, MAX_TURNS, SIGN_IN,
     SyncedWriteRules, check_version, read_result,
 };
 pub use lock::{

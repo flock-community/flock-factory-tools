@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::confine::Isolation;
 use crate::seam::{Denial, Publication};
 use crate::state::{
     AnswerSource, Cause, ClosedThread, DriveOptions, FactoryRef, Item, ItemKind, Outcome,
@@ -95,6 +96,10 @@ pub enum Event {
         /// start and in runs from before it was recorded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entry: Option<String>,
+        /// How its workers and checks are confined (DESIGN §8); a run from before it was
+        /// recorded reads as `none`.
+        #[serde(default)]
+        isolation: Isolation,
     },
     /// The first drive: the review got its first `diff` event.
     RunStarted {

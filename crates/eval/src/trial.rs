@@ -350,6 +350,7 @@ mod tests {
                 started_from: None,
                 keep: None,
                 entry: Some("build"),
+                isolation: None,
             },
             &runtime::SystemClock,
         )

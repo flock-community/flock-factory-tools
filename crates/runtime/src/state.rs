@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::confine::Isolation;
 use crate::event::{CheckPurpose, Event, StartMode};
 use crate::seam::{Answered, Denial, Missing};
 
@@ -123,6 +124,9 @@ pub struct RunState {
     /// What the last `drive` or `resume` was given; `None` before the first one recorded it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<DriveOptions>,
+    /// How the run's workers and checks are confined, as `run start` fixed it.
+    #[serde(default)]
+    pub isolation: Isolation,
 }
 
 /// A review thread a person closed (`run close`).
@@ -868,6 +872,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         input,
         input_file,
         entry,
+        isolation,
     } = events.next()?
     else {
         return None;
@@ -901,6 +906,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         failing: Vec::new(),
         routes: Vec::new(),
         options: None,
+        isolation: isolation.clone(),
     };
     for event in events {
         state.apply(event);

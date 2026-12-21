@@ -68,7 +68,7 @@ pub(crate) fn settings(factory: &Factory, worker: &Worker) -> Value {
                     .entry(event.clone())
                     .or_insert_with(|| Value::Array(Vec::new()));
                 if let (Value::Array(list), Some(entries)) = (list, entries.as_array()) {
-                    list.extend(entries.iter().cloned());
+                    list.extend(entries.iter().map(|entry| strictly(entry, dir.strict)));
                 }
             }
         }
@@ -78,6 +78,24 @@ pub(crate) fn settings(factory: &Factory, worker: &Worker) -> Value {
     }
     push_unique(&mut deny, RUNTIME_DENY.iter().map(|r| r.to_string()));
     json!({ "hooks": hooks, "permissions": { "allow": allow, "deny": deny } })
+}
+
+/// A matcher entry of a hook source, with every command made to block when the source is
+/// `strict`: without the key Claude Code lets the action through when a hook exits non-zero
+/// (other than 2), is missing or times out (DESIGN §8).
+fn strictly(entry: &Value, strict: bool) -> Value {
+    let mut entry = entry.clone();
+    if strict {
+        for hook in entry["hooks"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
+            hook.insert("onFailure".into(), json!("block"));
+        }
+    }
+    entry
 }
 
 /// `worker.json`: what a launcher needs without re-deriving it from `settings.json`.

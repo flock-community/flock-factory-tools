@@ -455,8 +455,10 @@ fn pre_tool(input: &Input) -> Result<Verdict, String> {
             };
             // A worker writes in its own run's worktree, which lives under `.factory/`.
             if let Some(run) = worktree_run(&inside) {
-                let worker =
-                    runtime::find_worker(&repo, &PsProcesses).map_err(|e| e.to_string())?;
+                let worker = match crate::review::confined_worker()? {
+                    Some((_, worker)) => Some(worker),
+                    None => runtime::find_worker(&repo, &PsProcesses).map_err(|e| e.to_string())?,
+                };
                 if worker.is_some_and(|w| w.run == run) {
                     return Ok(Verdict::Silent);
                 }

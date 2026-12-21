@@ -594,7 +594,7 @@ fn the_result_has_every_summary_in_full_and_an_empty_branch_is_removed() {
     // No other stage ended, so the stages are only the table of what each start cost.
     assert!(
         result.contains(
-            "\nRun: run-1\nCost: 0.50 USD, 8 turns\n\
+            "\nRun: run-1\nCost: 0.50 USD, 8 turns\nIsolation: none\n\
              Published: branch factory/run-1, pull request https://example.com/pr/1, review ref refs/orf/run-1.\n\n\
              ## Stages\n\n\
              | Start | Cost (USD) | Turns | Minutes |\n|---|---|---|---|\n\
@@ -718,6 +718,7 @@ fn a_pull_request_without_answers_has_no_answers_section() {
         input: "An idea.".into(),
         input_file: None,
         entry: None,
+        isolation: Default::default(),
     };
     let state = runtime::rebuild([&created]).unwrap();
     let (_, body) = runtime::pull_request(&state, &[], "");

@@ -892,6 +892,39 @@ fn a_hook_in_another_format_is_unsupported() {
 }
 
 #[test]
+fn a_hook_that_fails_the_run_on_ask_is_unsupported() {
+    let dir = fixture("fail-run");
+    edit(
+        &dir,
+        "factory.yaml",
+        "    strict: true\n",
+        "    strict: true\n    onAsk: fail_run\n",
+    );
+    let d = single(&dir);
+    assert_eq!(
+        at(&d),
+        (
+            Rule::UnsupportedFeature,
+            "factory.yaml",
+            Some(23),
+            "/hooks/0/onAsk"
+        )
+    );
+}
+
+#[test]
+fn a_hook_that_denies_on_ask_is_what_headless_workers_do() {
+    let dir = fixture("deny-on-ask");
+    edit(
+        &dir,
+        "factory.yaml",
+        "    strict: true\n",
+        "    strict: true\n    onAsk: deny\n",
+    );
+    clean(&dir);
+}
+
+#[test]
 fn a_hook_without_repository_is_unsupported() {
     let dir = fixture("absolute-hook");
     edit(

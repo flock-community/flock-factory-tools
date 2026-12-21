@@ -132,8 +132,7 @@ fn a_path_rule_is_relative_to_the_workspace() {
 
 #[test]
 fn hooks_have_claude_codes_shape() {
-    let shape =
-        "{ matcher?: string, hooks: [{ type: \"command\", command: string, timeout?: number }] }";
+    let shape = "{ matcher?: string, hooks: [{ type: \"command\", command: string, timeout?: number, onFailure?: \"block\" }] }";
     one(
         guard(r#"{ "hooks": [] }"#),
         "`hooks` must be an object of event name to a list of matchers",
@@ -163,6 +162,16 @@ fn hooks_have_claude_codes_shape() {
             "{entry}"
         );
     }
+}
+
+#[test]
+fn a_hook_may_say_it_blocks_on_failure_as_sync_writes_it() {
+    let blocking = r#"{ "hooks": { "PreToolUse": [ { "hooks": [ { "type": "command", "command": "x", "onFailure": "block" } ] } ] } }"#;
+    let dir = factory_without_sources();
+    write(&dir, "hooks/claude-code/guard/settings.json", blocking);
+    assert_eq!(claude_code::validate(&load(&dir)), Vec::<String>::new());
+    let other = r#"{ "hooks": { "PreToolUse": [ { "hooks": [ { "type": "command", "command": "x", "onFailure": "continue" } ] } ] } }"#;
+    assert_eq!(guard(other).len(), 1, "only `block` is what sync writes");
 }
 
 #[test]

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use profile::Factory;
 
 use crate::addons::accepted_addons;
+use crate::confine::Isolation;
 use crate::error::Error;
 use crate::event::{CheckPurpose, Event, Record};
 use crate::git::{GitWorkspace, files_at, git, head_commit};
@@ -41,6 +42,8 @@ pub struct NewRun<'a> {
     /// A stage of the blueprint the run enters at, as if a start edge had chosen it; `None`
     /// starts at `blueprint.start`. For the eval: no `run start` flag sets it.
     pub entry: Option<&'a str>,
+    /// How its workers and checks are confined (DESIGN §8); `None` is `none`.
+    pub isolation: Option<&'a Isolation>,
 }
 
 /// What a run copies into its own directory at creation, so that nothing it reads afterwards
@@ -216,6 +219,7 @@ pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store,
             input: new.input.to_string(),
             input_file: new.input_file.map(str::to_string),
             entry: new.entry.map(str::to_string),
+            isolation: new.isolation.cloned().unwrap_or_default(),
         },
     }])?;
     store.write_state(&store.state()?)?;

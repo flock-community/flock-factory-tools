@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::process::{exit_code, finish, spawn_group};
+use crate::confine::{Confinement, Outbox, Process, Worker, spawn_confined};
+use crate::process::{Interrupt, exit_code, finish};
 use crate::seam::{
     CommandRequest, CommandResult, Commands, LaunchRequest, LaunchResult, Launcher, Processes,
     PsProcesses, SeamResult,
@@ -40,41 +41,56 @@ fn joined(reading: JoinHandle<io::Result<Vec<u8>>>) -> io::Result<Vec<u8>> {
         .unwrap_or_else(|_| Err(io::Error::other("the output reader panicked")))
 }
 
-/// `run` checks: `sh -c <command>` in the worktree, stdout and stderr together.
+/// `run` checks: `sh -c <command>` in the worktree, stdout and stderr together, unconfined:
+/// the doctor's, and a run's from before runs had a confinement.
 pub struct ShellCommands;
 
 impl Commands for ShellCommands {
     fn run(&self, request: &CommandRequest) -> SeamResult<CommandResult> {
-        let limit = request.timeout.map_or(CHECK_TIMEOUT, Duration::from_secs);
-        let (reader, writer) = io::pipe()?;
-        let mut command = Command::new("sh");
-        command
-            .arg("-c")
-            .arg(&request.command)
-            .current_dir(&request.worktree)
-            .stdin(Stdio::null())
-            .stdout(writer.try_clone()?)
-            .stderr(writer);
-        let mut child = spawn_group(&mut command)?;
-        // The command keeps the pipe's write ends; the reader sees its end only without them.
-        drop(command);
-        let reading = read_all(reader);
-        let (status, timed_out) = finish(&mut child, limit, None)?;
-        let mut output = String::from_utf8_lossy(&joined(reading)?).into_owned();
-        if timed_out {
-            if !output.is_empty() && !output.ends_with('\n') {
-                output.push('\n');
-            }
-            output.push_str(&format!(
-                "timed out after {} s; its process group was ended\n",
-                limit.as_secs()
-            ));
-        }
-        Ok(CommandResult {
-            passed: !timed_out && status.success(),
-            output,
-        })
+        run_check(request, &Confinement::default())
     }
+}
+
+/// `run` checks in a run's confinement (DESIGN §8).
+pub struct ConfinedCommands(pub Confinement);
+
+impl Commands for ConfinedCommands {
+    fn run(&self, request: &CommandRequest) -> SeamResult<CommandResult> {
+        run_check(request, &self.0)
+    }
+}
+
+/// Runs one `run` check to its end or its timeout, in `confinement`.
+pub fn run_check(request: &CommandRequest, confinement: &Confinement) -> SeamResult<CommandResult> {
+    let limit = request.timeout.map_or(CHECK_TIMEOUT, Duration::from_secs);
+    let (reader, writer) = io::pipe()?;
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(&request.command)
+        .current_dir(&request.worktree);
+    let process = Process {
+        worktree: &request.worktree,
+        worker: None,
+    };
+    let stdio = (Stdio::null(), writer.try_clone()?.into(), writer.into());
+    let mut child = spawn_confined(command, stdio, confinement, &process)?;
+    let reading = read_all(reader);
+    let (status, timed_out) = finish(&mut child, limit, None)?;
+    let mut output = String::from_utf8_lossy(&joined(reading)?).into_owned();
+    if timed_out {
+        if !output.is_empty() && !output.ends_with('\n') {
+            output.push('\n');
+        }
+        output.push_str(&format!(
+            "timed out after {} s; its process group was ended\n",
+            limit.as_secs()
+        ));
+    }
+    Ok(CommandResult {
+        passed: !timed_out && status.success(),
+        output,
+    })
 }
 
 /// How a worker process ended, for a launcher to read.
@@ -94,23 +110,33 @@ pub struct WorkerRun {
 /// its own, with `input` on stdin and its stderr appended to `stderr.log` in the worker's
 /// directory. While it runs, the request's `pid` file names it. Past `limit` it gets SIGINT,
 /// [`INTERRUPT_GRACE`] to print a result, and then its tree is ended. Every launcher that
-/// starts a process goes through here, so `resume` and Ctrl-C find every worker the same way.
+/// starts a process goes through here, so `resume` and Ctrl-C find every worker the same way,
+/// and every worker is in its run's `confinement`, with the names in `pass` from the driver's
+/// environment besides the base.
 pub fn run_worker(
-    command: &mut Command,
+    mut command: Command,
     request: &LaunchRequest,
     input: Vec<u8>,
     limit: Duration,
+    confinement: &Confinement,
+    pass: &[String],
 ) -> io::Result<WorkerRun> {
     fs::create_dir_all(&request.dir)?;
     let log = request.dir.join("stderr.log");
     let stderr = OpenOptions::new().append(true).create(true).open(&log)?;
     let before = stderr.metadata()?.len();
-    command
-        .current_dir(&request.worktree)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(stderr);
-    let mut child = spawn_group(command)?;
+    command.current_dir(&request.worktree);
+    let outbox = request.outbox.as_deref().map(|dir| Outbox {
+        dir,
+        stage: request.stage.as_deref().unwrap_or_default(),
+        round: request.round,
+    });
+    let process = Process {
+        worktree: &request.worktree,
+        worker: Some(Worker { pass, outbox }),
+    };
+    let stdio = (Stdio::piped(), Stdio::piped(), stderr.into());
+    let mut child = spawn_confined(command, stdio, confinement, &process)?;
     let pid_file = request.pid_file();
     // At once, so a worker's first `factory review append` finds it; `ps` comes after.
     let _ = write_whole(&pid_file, &json!({ "pid": child.id() }).to_string());
@@ -132,7 +158,11 @@ pub fn run_worker(
             &json!({ "pid": child.id(), "started": started }).to_string(),
         );
     }
-    let ended = finish(&mut child, limit, Some(INTERRUPT_GRACE));
+    let interrupt = Interrupt {
+        grace: INTERRUPT_GRACE,
+        wrappers: confinement.isolation.kind.wrappers(),
+    };
+    let ended = finish(&mut child, limit, Some(interrupt));
     let _ = fs::remove_file(&pid_file);
     let (status, timed_out) = ended?;
     let stdout = joined(reading).unwrap_or_default();
@@ -174,6 +204,7 @@ pub fn not_started(request: &LaunchRequest, command_line: &str, error: &str) -> 
 pub struct ProgramLauncher {
     program: PathBuf,
     limit: Duration,
+    confinement: Confinement,
 }
 
 impl ProgramLauncher {
@@ -182,7 +213,14 @@ impl ProgramLauncher {
         ProgramLauncher {
             program: program.into(),
             limit,
+            confinement: Confinement::default(),
         }
+    }
+
+    /// Its workers start in `confinement`, the run's.
+    pub fn with_confinement(mut self, confinement: Confinement) -> ProgramLauncher {
+        self.confinement = confinement;
+        self
     }
 
     fn command_line(&self) -> String {
@@ -196,8 +234,14 @@ impl Launcher for ProgramLauncher {
             Ok(input) => input,
             Err(error) => return not_started(request, &self.command_line(), &error.to_string()),
         };
-        let mut command = Command::new(&self.program);
-        let ran = match run_worker(&mut command, request, input, self.limit) {
+        let ran = match run_worker(
+            Command::new(&self.program),
+            request,
+            input,
+            self.limit,
+            &self.confinement,
+            &[],
+        ) {
             Ok(ran) => ran,
             Err(error) => return not_started(request, &self.command_line(), &error.to_string()),
         };

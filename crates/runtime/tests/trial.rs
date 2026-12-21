@@ -66,6 +66,7 @@ fn an_entry_the_blueprint_lacks_refuses_the_run() {
             started_from: None,
             keep: None,
             entry: Some("nowhere"),
+            isolation: None,
         },
         &FakeClock::default(),
     )

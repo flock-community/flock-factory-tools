@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 use clap::{Args, Subcommand};
 use profile::Factory;
 use runtime::{
-    AnswerSource, AnyPath, CheckPurpose, DriveOptions, Driver, DriverLock, Error, Event,
-    GitPublisher, GitWorkspace, Item, ItemKind, Launcher, NewRun, Outcome, ProgramLauncher,
-    Progress, PsProcesses, RandomIds, Record, RefReview, Seams, ShellCommands, StartMode, Status,
-    Store, SystemClock, WORKER_TIMEOUT, WaitingAt, WriteRules,
+    AnswerSource, AnyPath, CheckPurpose, ConfinedCommands, Confinement, DriveOptions, Driver,
+    DriverLock, Error, Event, GitPublisher, GitWorkspace, Isolation, IsolationKind, Item, ItemKind,
+    Launcher, NewRun, Outcome, ProgramLauncher, Progress, PsProcesses, RandomIds, Record,
+    RefReview, Seams, StartMode, Status, Store, SystemClock, WORKER_TIMEOUT, WaitingAt, WriteRules,
 };
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -46,6 +46,8 @@ pub enum RunCommand {
         /// A ticket key, kept for tracing.
         #[arg(long, value_name = "KEY")]
         ticket: Option<String>,
+        #[command(flatten)]
+        isolation: IsolationArgs,
     },
     /// Drive a run until it is done or failed, waiting at gates. Prints every event. Ctrl-C
     /// ends its workers and leaves the run for `resume`. Workers are Claude Code, from the
@@ -110,6 +112,67 @@ pub enum RunCommand {
         /// The run [default: the only unfinished run, else the last one].
         run: Option<String>,
     },
+}
+
+/// How a run's workers and `run` checks are confined (DESIGN §8), fixed when it starts.
+#[derive(Args, Debug, Default, Clone)]
+pub struct IsolationArgs {
+    /// `bwrap`: the machine read-only, the worktree writable, the environment a list; `none`:
+    /// as you, with your environment and home [default: bwrap where bubblewrap is installed].
+    #[arg(long, value_name = "KIND")]
+    isolation: Option<String>,
+    /// A folder workers and checks may also write, such as a build cache (`~/.gradle`).
+    #[arg(long = "writable", value_name = "PATH")]
+    writable: Vec<PathBuf>,
+    /// An environment variable passed in besides the base list, by name.
+    #[arg(long = "env", value_name = "NAME")]
+    env: Vec<String>,
+}
+
+impl IsolationArgs {
+    /// The isolation a run gets, or why it gets none.
+    pub(crate) fn resolve(&self) -> Result<Isolation, Fail> {
+        let kind = match &self.isolation {
+            Some(word) => word.parse::<IsolationKind>().map_err(Fail::usage)?,
+            None if runtime::find_bwrap().is_some() => IsolationKind::Bwrap,
+            None => return Err(Fail::usage(runtime::NO_BWRAP)),
+        };
+        if kind == IsolationKind::Bwrap && runtime::find_bwrap().is_none() {
+            return Err(Fail::usage(runtime::NO_BWRAP));
+        }
+        let mut writable = Vec::new();
+        for path in &self.writable {
+            let found = fs::canonicalize(path).map_err(|e| {
+                Fail::usage(format!(
+                    "--writable {}: {e}; it must exist, create it first",
+                    path.display()
+                ))
+            })?;
+            if !found.is_dir() {
+                return Err(Fail::usage(format!(
+                    "--writable {}: not a folder",
+                    path.display()
+                )));
+            }
+            writable.push(found);
+        }
+        for name in &self.env {
+            let mut chars = name.chars();
+            let first = chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+            if !first || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(Fail::usage(format!(
+                    "--env {name}: give the name of an environment variable, not its value"
+                )));
+            }
+        }
+        Ok(Isolation {
+            kind,
+            writable,
+            env: self.env.clone(),
+        })
+    }
 }
 
 /// How `run close` ends a thread: ORF's statuses that close one.
@@ -203,7 +266,13 @@ pub fn run(command: RunCommand) -> ExitCode {
             idea,
             input,
             ticket,
-        } => ("start", start(factory, idea, input, ticket.as_deref())),
+            isolation,
+        } => (
+            "start",
+            isolation
+                .resolve()
+                .and_then(|isolation| start(factory, idea, input, ticket.as_deref(), &isolation)),
+        ),
         RunCommand::Drive(args) => ("drive", human().and_then(|()| drive(args, false))),
         RunCommand::Resume(args) => ("resume", human().and_then(|()| drive(args, true))),
         RunCommand::Questions { run, json } => ("questions", questions(run, json)),
@@ -234,6 +303,12 @@ pub fn run(command: RunCommand) -> ExitCode {
 
 /// DESIGN §4: only a human answers and drives, whatever a worker's deny rules say.
 fn human() -> Result<(), Fail> {
+    // Inside a confinement the walk up the parent processes ends before the driver.
+    if std::env::var_os(runtime::CONFINED).is_some() {
+        return Err(Fail::usage(
+            "refused: this runs inside a run's confinement; only a human answers and drives",
+        ));
+    }
     if std::env::var_os("CLAUDECODE").is_some() {
         return Err(Fail::usage(
             "refused: CLAUDECODE is set, so this is a Claude Code tool call; answer and drive from your own terminal",
@@ -369,6 +444,7 @@ fn start(
     idea: Option<String>,
     input: Option<PathBuf>,
     ticket: Option<&str>,
+    isolation: &Isolation,
 ) -> Result<u8, Fail> {
     let repo = product()?;
     // Read without judging: `synced_for_start` says what is wrong with the records.
@@ -409,6 +485,7 @@ fn start(
             input_file: input_file.as_deref(),
             ticket,
             entry: None,
+            isolation,
         },
     )?;
     println!("{id}");
@@ -433,6 +510,8 @@ pub(crate) struct Starting<'a> {
     pub ticket: Option<&'a str>,
     /// The stage the run enters at; `None` for `blueprint.start`.
     pub entry: Option<&'a str>,
+    /// How its workers and checks are confined.
+    pub isolation: &'a Isolation,
 }
 
 /// Creates the run at `repo`'s HEAD, as `run start` does; its id, and whether the repository
@@ -493,6 +572,7 @@ pub(crate) fn create_run(repo: &Path, s: &Starting<'_>) -> Result<(String, bool)
             started_from: started_from.as_deref(),
             keep: Some(&keep),
             entry: s.entry,
+            isolation: Some(s.isolation),
         };
         match runtime::start(&runs, &new, repo, &commit, &SystemClock) {
             Ok(_) => break id,
@@ -570,6 +650,7 @@ fn workers(
     store: &Store,
     state: &runtime::RunState,
 ) -> Result<Workers, Fail> {
+    let confinement = &confinement(repo, store, state)?;
     let worktree = store.worktree();
     let limit = Duration::from_secs_f64(limits.worker_timeout);
     if let Some(program) = &args.launcher {
@@ -581,7 +662,7 @@ fn workers(
             program.clone()
         };
         return Ok((
-            Box::new(ProgramLauncher::new(program, limit)),
+            Box::new(ProgramLauncher::new(program, limit).with_confinement(confinement.clone())),
             Box::new(AnyPath),
         ));
     }
@@ -629,6 +710,7 @@ fn workers(
     if state.factory.kept {
         launcher = launcher.with_kept_copy();
     }
+    launcher = launcher.with_confinement(confinement.clone(), secrets(factory));
     // `factory review append` in a worker must be this factory, also when it isn't installed.
     if let Some(dir) = std::env::current_exe()
         .ok()
@@ -641,6 +723,44 @@ fn workers(
 
 /// Claude Code, as found on the `PATH`.
 const CLAUDE: &str = "claude";
+
+/// The secrets the factory names for each worker: its own and the factory's.
+fn secrets(factory: &Factory) -> std::collections::BTreeMap<String, Vec<String>> {
+    let names = |list: &Option<Value>| -> Vec<String> {
+        list.iter()
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    };
+    let shared = names(&factory.secrets);
+    factory
+        .workers
+        .iter()
+        .map(|(name, worker)| {
+            let mut all = shared.clone();
+            all.extend(names(&worker.secrets));
+            (name.clone(), all)
+        })
+        .collect()
+}
+
+/// The confinement of the run in `store`, refused when it needs a bubblewrap this machine
+/// lacks.
+fn confinement(repo: &Path, store: &Store, state: &runtime::RunState) -> Result<Confinement, Fail> {
+    if state.isolation.kind == IsolationKind::Bwrap && runtime::find_bwrap().is_none() {
+        return Err(Fail::usage(format!(
+            "run {} confines its workers and checks with bubblewrap, and `bwrap` is not on the PATH: install it (`apt install bubblewrap`), or start a new run with `--isolation none`",
+            state.id
+        )));
+    }
+    Ok(Confinement {
+        isolation: state.isolation.clone(),
+        repo: Some(repo.to_path_buf()),
+        run_dir: Some(store.dir().to_path_buf()),
+    })
+}
 
 fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
     let command = if resume { "resume" } else { "drive" };
@@ -758,13 +878,14 @@ pub(crate) fn drive_store(
     let limits = args.limits(state.options.as_ref());
     let factory = load(&store.factory_dir(state), 2)?;
     let (launcher, write_rules) = workers(command, args, &limits, repo, &factory, &store, state)?;
+    let commands = ConfinedCommands(confinement(repo, &store, state)?);
     let review = RefReview::new(repo, &state.id).map_err(|e| Fail::usage(e.to_string()))?;
     let workspace = GitWorkspace::open(store.worktree(), &state.branch);
     let seams = Seams {
         launcher: launcher.as_ref(),
         workspace: &workspace,
         review: &review,
-        commands: &ShellCommands,
+        commands: &commands,
         publisher: how.publisher,
         clock: &SystemClock,
         ids: &RandomIds,

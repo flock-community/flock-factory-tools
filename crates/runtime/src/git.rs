@@ -379,6 +379,16 @@ impl Review for RefReview {
         Ok(())
     }
 
+    fn append_checked(&self, event: &serde_json::Value) -> SeamResult<Result<(), Vec<String>>> {
+        match self.log.append(event) {
+            Ok(_) => Ok(Ok(())),
+            Err(orf::AppendError::Refused(diagnostics)) => {
+                Ok(Err(diagnostics.iter().map(ToString::to_string).collect()))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn discard(&self) -> SeamResult<()> {
         git(self.log.repo(), &["update-ref", "-d", self.log.name()])?;
         Ok(())

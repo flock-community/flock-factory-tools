@@ -147,8 +147,7 @@ fn balanced(text: &str) -> bool {
 }
 
 fn hooks(value: &Value, problems: &mut Vec<String>) {
-    const SHAPE: &str =
-        "{ matcher?: string, hooks: [{ type: \"command\", command: string, timeout?: number }] }";
+    const SHAPE: &str = "{ matcher?: string, hooks: [{ type: \"command\", command: string, timeout?: number, onFailure?: \"block\" }] }";
     let Some(events) = value.as_object() else {
         problems.push("`hooks` must be an object of event name to a list of matchers".to_string());
         return;
@@ -185,8 +184,10 @@ fn hook_ok(hook: &Value) -> bool {
         return false;
     };
     hook.keys()
-        .all(|k| matches!(k.as_str(), "type" | "command" | "timeout"))
+        .all(|k| matches!(k.as_str(), "type" | "command" | "timeout" | "onFailure"))
         && hook.get("type").and_then(Value::as_str) == Some("command")
         && hook.get("command").is_some_and(Value::is_string)
         && hook.get("timeout").is_none_or(Value::is_number)
+        // What `sync` writes for a strict source; no other value was seen to work.
+        && hook.get("onFailure").is_none_or(|on| on == "block")
 }

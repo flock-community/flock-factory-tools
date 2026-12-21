@@ -557,6 +557,16 @@ impl Cx<'_> {
                 Ok(settings) => settings,
             },
         };
+        // Headless workers are never asked, so `deny` is what `dontAsk` already does; ending the
+        // whole run on an ask has nothing in Claude Code to hang on.
+        if decl.get("onAsk").and_then(Value::as_str) == Some("fail_run") {
+            self.at(
+                Rule::UnsupportedFeature,
+                source,
+                &format!("{pointer}/onAsk"),
+                "`onAsk: fail_run` is not supported; a worker's ask is denied and the worker goes on (`onAsk: deny`)".into(),
+            );
+        }
         Some(HookDir {
             format,
             path,

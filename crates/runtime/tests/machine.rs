@@ -185,6 +185,7 @@ impl Sim {
             input: "An idea.".into(),
             input_file: None,
             entry: None,
+            isolation: Default::default(),
         };
         Sim {
             state: rebuild([&created]).unwrap(),

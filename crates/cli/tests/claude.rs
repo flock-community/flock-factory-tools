@@ -122,7 +122,7 @@ impl Env {
     fn factory(&self, args: &[&str]) -> (i32, String, String) {
         let output = self
             .command(env!("CARGO_BIN_EXE_factory"), &self.repo)
-            .args(args)
+            .args(common::unconfined(args))
             .output()
             .unwrap();
         (
@@ -135,7 +135,7 @@ impl Env {
     fn factory_in(&self, dir: &Path, args: &[&str]) -> (i32, String, String) {
         let output = self
             .command(env!("CARGO_BIN_EXE_factory"), dir)
-            .args(args)
+            .args(common::unconfined(args))
             .output()
             .unwrap();
         (
@@ -241,6 +241,7 @@ impl Env {
             session: SESSION.into(),
             resume,
             questions: false,
+            outbox: None,
         }
     }
 

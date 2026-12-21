@@ -115,6 +115,7 @@ fn builder_settings_and_worker_json_in_full() {
         "hooks": [
           {{
             "command": "./gradlew check -q || {{ echo 'gradlew check fails: fix it before you stop' >&2; exit 2; }}",
+            "onFailure": "block",
             "timeout": 1800,
             "type": "command"
           }}
@@ -153,6 +154,53 @@ fn builder_settings_and_worker_json_in_full() {
 }
 "#
     );
+}
+
+/// Every hook command of a worker's settings, as `(event, command object)`.
+fn commands(settings: &Value) -> Vec<(String, Value)> {
+    let mut found = Vec::new();
+    for (event, entries) in settings["hooks"].as_object().unwrap() {
+        for entry in entries.as_array().unwrap() {
+            for hook in entry["hooks"].as_array().unwrap() {
+                found.push((event.clone(), hook.clone()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_strict_source_blocks_on_every_hook_failure_and_a_lax_one_does_not() {
+    let dir = factory_without_sources();
+    // The builder's own folder stays strict; the factory-wide guard gets a hook and loses
+    // `strict`, so one worker holds both kinds.
+    write(
+        &dir,
+        "hooks/claude-code/guard/settings.json",
+        r#"{ "hooks": { "PreToolUse": [ { "matcher": "Bash", "hooks": [ { "type": "command", "command": "./guard.sh" } ] } ] } }"#,
+    );
+    edit(
+        &dir,
+        "factory.yaml",
+        "    repository: { owner: flock-community, name: flock-factory }\n    strict: true\n",
+        "    repository: { owner: flock-community, name: flock-factory }\n",
+    );
+    let repo = temp("repo");
+    sync(&load(&dir), &repo, &no_sources()).unwrap();
+    let settings = json(&repo, ".factory/workers/builder/settings.json");
+    let found = commands(&settings);
+    assert_eq!(found.len(), 2, "{settings:#}");
+    for (event, hook) in found {
+        match event.as_str() {
+            "Stop" => assert_eq!(hook["onFailure"], "block", "{hook}"),
+            _ => assert!(hook.get("onFailure").is_none(), "{hook}"),
+        }
+    }
+    // The control room's settings hold no source's hooks, so nothing there changes.
+    let control = json(&repo, ".claude/settings.json");
+    for (_, hook) in commands(&control) {
+        assert!(hook.get("onFailure").is_none(), "{hook}");
+    }
 }
 
 #[test]

@@ -35,6 +35,8 @@ struct Env {
     /// Only the programs a run needs, without any `gh`.
     tools: PathBuf,
     without_gh: Cell<bool>,
+    /// Set on every command, as a person's shell would have them.
+    extra_env: Vec<(&'static str, String)>,
 }
 
 impl Drop for Env {
@@ -88,7 +90,10 @@ impl Env {
 
     /// The factory copy's `verify-build` check is `command`, not `./gradlew check`.
     fn with_check(name: &str, command: &str, timeout: u64) -> Env {
-        let root = common::temp_root("factory-run", name);
+        Env::in_root(common::temp_root("factory-run", name), command, timeout)
+    }
+
+    fn in_root(root: PathBuf, command: &str, timeout: u64) -> Env {
         let env = Env {
             repo: root.join("product"),
             factory: root.join("factory"),
@@ -97,6 +102,7 @@ impl Env {
             bin: root.join("bin"),
             tools: root.join("tools"),
             without_gh: Cell::new(false),
+            extra_env: Vec::new(),
             root,
         };
         fs::create_dir_all(&env.bin).unwrap();
@@ -159,6 +165,7 @@ impl Env {
             .env("FACTORY_TEST_GH_LOG", self.root.join("gh.jsonl"))
             .env("PATH", path)
             .env_remove("CLAUDECODE")
+            .envs(self.extra_env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::null());
         command
     }
@@ -216,7 +223,7 @@ impl Env {
 
     fn factory_command(&self, dir: &Path, args: &[&str]) -> Command {
         let mut command = self.command(env!("CARGO_BIN_EXE_factory"), dir);
-        command.args(args);
+        command.args(common::unconfined(args));
         command
     }
 
@@ -1658,7 +1665,7 @@ fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() 
     );
     let result = fs::read_to_string(&body_file).unwrap();
     assert!(
-        result.contains(&format!(" turns\n{published}\n## Stages")),
+        result.contains(&format!(" turns\nIsolation: none\n{published}\n## Stages")),
         "{result}"
     );
     assert_eq!(result.replace(&published, ""), body);
@@ -2730,4 +2737,316 @@ fn a_run_may_only_propose_lessons_of_its_own() {
             "factory/stages/build/lesson-01-real-output.md\nfactory/stages/build/lesson-02-not-yet.md\n{proposed}\n{ADDON_GUIDE}\n"
         )
     );
+}
+
+// ---- confinement
+
+/// Whether this machine can confine; when it can't, the test says so and passes.
+fn can_confine(test: &str) -> bool {
+    let found = runtime::find_bwrap().is_some();
+    if !found {
+        eprintln!("skipped {test}: `bwrap` is not on the PATH, so nothing can be confined here");
+    }
+    found
+}
+
+/// Run by a worker's shell and by the check, both in the worktree: what each may write and
+/// which of the driver's variables it sees.
+const PROBE: &str = r#"probe() { if (: >> "$1") 2>/dev/null; then echo "$2 writable"; else echo "$2 refused"; fi; }
+probe ../x run-dir
+probe ../run.json state
+probe "$HOME/factory-probe" home
+probe .claude/settings.json claude-settings
+probe probe.txt worktree && rm -f probe.txt
+probe "$SHARED/written" shared
+echo "GH_TOKEN=${GH_TOKEN-unset} GITHUB_TOKEN=${GITHUB_TOKEN-unset} EXTRA=${FACTORY_TEST_EXTRA-unset}"
+echo "harness $(ls -A "$HOME/.claude" 2>/dev/null | wc -l) $(cat "$HOME/.claude.json" 2>/dev/null | wc -c)"
+"#;
+
+impl Env {
+    /// A product under the system's temp dir, as `/tmp` is private to a confined process.
+    /// The worker's script and calls live in `shared/`, the one folder outside the worktree
+    /// that `start_confined` makes writable. The check is `shared/check.sh`.
+    fn confined(name: &str) -> Env {
+        let root = common::system_temp_root("factory-run", name);
+        let shared = root.join("shared");
+        fs::create_dir_all(&shared).unwrap();
+        let check = shared.join("check.sh");
+        fs::write(&check, CHECK).unwrap();
+        let mut env = Env::in_root(root, &format!("sh {}", check.display()), 1800);
+        env.script = shared.join("script.json");
+        env.calls = shared.join("calls.jsonl");
+        env.extra_env = vec![
+            ("GH_TOKEN", "dummy".to_string()),
+            ("GITHUB_TOKEN", "dummy".to_string()),
+            ("FACTORY_TEST_EXTRA", "extra".to_string()),
+            ("SHARED", shared.display().to_string()),
+        ];
+        fs::create_dir_all(env.repo.join(".claude")).unwrap();
+        fs::write(env.repo.join(".claude/settings.json"), "{}\n").unwrap();
+        env.git(&["add", "."]);
+        env.git(&["commit", "-q", "-m", "project settings"]);
+        env.plays(json!({}));
+        env
+    }
+
+    fn shared(&self) -> PathBuf {
+        self.root.join("shared")
+    }
+
+    fn start_confined(&self, isolation: &str) -> String {
+        let shared = self.shared();
+        self.start(&[
+            "--isolation",
+            isolation,
+            "--writable",
+            shared.to_str().unwrap(),
+            "--env",
+            "FACTORY_TEST_WORKER_SCRIPT",
+            "--env",
+            "SHARED",
+            "--env",
+            "FACTORY_TEST_EXTRA",
+        ])
+    }
+
+    fn probe(&self) -> String {
+        let probe = self.shared().join("probe.sh");
+        fs::write(&probe, PROBE).unwrap();
+        format!("sh {}", probe.display())
+    }
+}
+
+fn lines(text: &str) -> Vec<&str> {
+    text.lines().collect()
+}
+
+#[test]
+fn a_confined_worker_and_check_write_only_the_worktree_and_the_writable_folder() {
+    if !can_confine("a_confined_worker_and_check_write_only_the_worktree_and_the_writable_folder") {
+        return;
+    }
+    let env = Env::confined("confined");
+    let probe = env.probe();
+    fs::write(env.shared().join("check.sh"), format!("{probe}\n{CHECK}\n")).unwrap();
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [{ "write": { "src/Price.kt": "fun price() = 1\n", "status.txt": "ok\n" },
+                    "shell": probe }],
+        "risk": risk(0.8),
+    }));
+    let run = env.start_confined("bwrap");
+    assert_eq!(env.state(&run)["isolation"]["kind"], "bwrap");
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    let shell = &env.calls("shell:build")[0];
+    assert_eq!(shell["code"], 0, "{shell}");
+    let seen = shell["stdout"].as_str().unwrap();
+    assert_eq!(
+        lines(seen)[..7],
+        [
+            "run-dir refused",
+            "state refused",
+            "home refused",
+            "claude-settings refused",
+            "worktree writable",
+            "shared writable",
+            "GH_TOKEN=unset GITHUB_TOKEN=unset EXTRA=extra",
+        ],
+        "{seen}"
+    );
+
+    let log = fs::read_to_string(env.run_dir(&run).join("checks/verify-build-1.log")).unwrap();
+    assert_eq!(
+        lines(&log)[1..9],
+        [
+            "run-dir refused",
+            "state refused",
+            "home refused",
+            "claude-settings refused",
+            "worktree writable",
+            "shared writable",
+            "GH_TOKEN=unset GITHUB_TOKEN=unset EXTRA=extra",
+            "harness 0 0",
+        ],
+        "a check also loses the harness's sign-in:\n{log}"
+    );
+
+    let result = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
+    assert!(
+        result.contains(&format!(
+            "\nIsolation: bwrap, writable: {}\n",
+            env.shared().display()
+        )),
+        "{result}"
+    );
+    // Every request a worker made was answered and taken away.
+    let outbox = env.run_dir(&run).join("outbox");
+    for stage in fs::read_dir(&outbox).unwrap() {
+        assert_eq!(
+            fs::read_dir(stage.unwrap().path()).unwrap().count(),
+            0,
+            "nothing left in {}",
+            outbox.display()
+        );
+    }
+}
+
+#[test]
+fn a_confined_worker_appends_to_the_review_through_the_driver_as_its_stage() {
+    if !can_confine("a_confined_worker_appends_to_the_review_through_the_driver_as_its_stage") {
+        return;
+    }
+    let env = Env::confined("confined-review");
+    let blocking = json!({ "type": "comment", "comment": { "id": "c-qa", "kind": "issue", "blocking": true, "body": "No test for a negative price." } });
+    let resolve = json!({ "type": "status", "comment": "c-qa", "status": "resolved" });
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [
+            { "write": { "status.txt": "fail\n" },
+              "orf": [{ "type": "comment", "actor": { "name": "sjors", "type": "human" },
+                        "comment": { "id": "c-build", "kind": "note", "body": "Built." } }],
+              "factory": [["run", "answer", "x.1", "approved"], ["work", "rm", "README.md"]],
+              "sleep_ms": 300 },
+            { "write": { "status.txt": "ok\n" }, "orf": [resolve.clone()] }
+        ],
+        "acceptance-tests": [{ "orf": [blocking], "sleep_ms": 300 }],
+        "risk": risk(0.8),
+        "qa-run": [{ "orf": [resolve] }],
+    }));
+    let run = env.start_confined("bwrap");
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    let log = env.review(&run);
+    let built = log
+        .iter()
+        .find(|e| e["comment"]["id"] == "c-build")
+        .unwrap();
+    assert_eq!(
+        built["actor"],
+        json!({ "name": "builder", "type": "agent", "version": "1.0.0" }),
+        "the actor is the stage's worker, never the request's"
+    );
+    let build = env.calls("orf:build");
+    assert_eq!(build[0]["code"], 0, "{}", build[0]);
+    assert_eq!(build[0]["form"], "file");
+    assert_eq!(build[1]["code"], 1, "{}", build[1]);
+    assert!(
+        build[1]["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("may not set resolved on blocking thread c-qa"),
+        "{}",
+        build[1]
+    );
+    let qa = env.calls("orf:qa-run");
+    assert_eq!(qa[0]["code"], 0, "{}", qa[0]);
+    let closed: Vec<&Value> = log.iter().filter(|e| e["type"] == "status").collect();
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0]["actor"]["name"], "qa");
+
+    let inside = env.calls("factory:build");
+    assert_eq!(inside[0]["code"], 2, "{}", inside[0]);
+    assert!(
+        inside[0]["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("inside a run's confinement"),
+        "{}",
+        inside[0]
+    );
+    assert_eq!(inside[1]["code"], 0, "{}", inside[1]);
+    assert_eq!(inside[1]["stdout"], "removed README.md\n");
+}
+
+#[test]
+fn a_question_gate_resumes_under_bwrap() {
+    if !can_confine("a_question_gate_resumes_under_bwrap") {
+        return;
+    }
+    let env = Env::confined("confined-resume");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [
+            { "result": { "structured_output": { "status": "questions", "questions": ["Which stores?"] }, "session_id": "s-ticket" } },
+            done("tickets written"),
+        ],
+    }));
+    let run = env.start_confined("bwrap");
+    let driver = env.spawn("drive", &run, &[]);
+    let question = env.wait_item(&run, "question", "ticket");
+    driver.kill();
+    env.answer(question["id"].as_str().unwrap(), "Dutch stores", None);
+
+    let resumed = env.spawn("resume", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    let resumed = resumed.wait();
+    assert_eq!(resumed.code, 0, "{}\n{}", resumed.stdout, resumed.stderr);
+    let ticket = env.calls("ticket");
+    assert_eq!(ticket.len(), 2);
+    assert_eq!(ticket[1]["resume"]["session"], "s-ticket");
+    assert_eq!(ticket[1]["resume"]["answers"][0]["answer"], "Dutch stores");
+}
+
+#[test]
+fn a_run_with_isolation_none_is_as_before() {
+    let env = Env::confined("unconfined");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [{ "shell": env.probe() }],
+    }));
+    let run = env.start_confined("none");
+    assert_eq!(env.state(&run)["isolation"]["kind"], "none");
+    let driver = env.spawn("drive", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    let shell = &env.calls("shell:ticket")[0];
+    let seen = shell["stdout"].as_str().unwrap();
+    assert!(
+        seen.starts_with("run-dir writable\nstate writable\n"),
+        "{seen}"
+    );
+    assert!(
+        seen.contains("GH_TOKEN=dummy GITHUB_TOKEN=dummy EXTRA=extra"),
+        "{seen}"
+    );
+    let _ = fs::remove_file(
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap()
+            .join("factory-probe"),
+    );
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    assert_eq!(driver.wait().code, 0);
+}
+
+#[test]
+fn run_start_without_bwrap_refuses_unless_told_isolation_none() {
+    let env = Env::new("no-bwrap");
+    env.without_gh.set(true);
+    let factory = env.factory.to_str().unwrap();
+    let start = |extra: &[&str]| {
+        let output = env
+            .command(env!("CARGO_BIN_EXE_factory"), &env.repo)
+            .args(["run", "start", factory, "--idea", "Add a price endpoint."])
+            .args(extra)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    for extra in [&[][..], &["--isolation", "bwrap"][..]] {
+        let (code, stderr) = start(extra);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(
+            stderr.contains("bubblewrap") && stderr.contains("--isolation none"),
+            "{stderr}"
+        );
+    }
+    let (code, stderr) = start(&["--isolation", "none"]);
+    assert_eq!(code, 0, "{stderr}");
 }

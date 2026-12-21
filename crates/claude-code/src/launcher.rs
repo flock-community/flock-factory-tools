@@ -21,6 +21,16 @@ use crate::{CLAUDE_CODE_VERSION, worker_dir};
 /// What turns Claude Code's auto memory off for a worker (DESIGN §4).
 pub const AUTO_MEMORY_OFF: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
 
+/// Passed from the driver's environment to a confined worker where set (DESIGN §8): Claude
+/// Code's own ways to sign in. Where it signs in from `~/.claude.json`, as on the machine these
+/// tools were checked on, none of them is needed.
+pub const SIGN_IN: [&str; 4] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+];
+
 /// Turns per stage start until the profile has a key for it (DESIGN §4).
 pub const MAX_TURNS: u32 = 100;
 /// US dollars per stage start until the profile has a key for it (DESIGN §4).
@@ -57,6 +67,9 @@ pub struct ClaudeLauncher {
     installed: Option<Installed>,
     /// The files are the run's own copy, so a mismatch means the copy was changed.
     kept_copy: bool,
+    confinement: runtime::Confinement,
+    /// The secrets the factory names for each worker.
+    secrets: BTreeMap<String, Vec<String>>,
 }
 
 impl ClaudeLauncher {
@@ -77,7 +90,21 @@ impl ClaudeLauncher {
             path: None,
             installed: None,
             kept_copy: false,
+            confinement: runtime::Confinement::default(),
+            secrets: BTreeMap::new(),
         }
+    }
+
+    /// Workers start in `confinement`, the run's, each with the `secrets` the factory names for
+    /// it besides Claude Code's sign-in.
+    pub fn with_confinement(
+        mut self,
+        confinement: runtime::Confinement,
+        secrets: BTreeMap<String, Vec<String>>,
+    ) -> ClaudeLauncher {
+        self.confinement = confinement;
+        self.secrets = secrets;
+        self
     }
 
     /// Puts `dir` first on the workers' `PATH`, so `factory review append` in a worker is the
@@ -224,7 +251,22 @@ impl Launcher for ClaudeLauncher {
             command.env("PATH", path);
         }
         let input = request.input.clone().into_bytes();
-        match runtime::run_worker(&mut command, request, input, self.timeout) {
+        let mut pass: Vec<String> = SIGN_IN.iter().map(|name| name.to_string()).collect();
+        pass.extend(
+            self.secrets
+                .get(&request.worker)
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
+        match runtime::run_worker(
+            command,
+            request,
+            input,
+            self.timeout,
+            &self.confinement,
+            &pass,
+        ) {
             Ok(ran) => read_result(&ran, line),
             Err(error) => runtime::not_started(request, &line, &error.to_string()),
         }
