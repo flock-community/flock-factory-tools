@@ -962,6 +962,14 @@ fn a_worker_without_a_shell_is_told_nothing_of_one() {
     let qa = &w.launcher.stage("qa-run")[0].input;
     let shell = section(qa, "The shell").expect("the shell");
     assert!(
+        shell.contains(
+            "- Read a file or part of it with the Read tool and search with the Grep tool: \
+             `cat`, `sed`, `awk`, `head`, `tail` and `grep` in the shell are denied unless your \
+             rules allow them."
+        ),
+        "{shell}"
+    );
+    assert!(
         shell
             .contains("Delete a file you may write with `factory work rm <path>`; `rm` is denied."),
         "{shell}"

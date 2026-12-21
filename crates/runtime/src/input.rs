@@ -154,6 +154,9 @@ pub fn stage_ending(stage: &Stage, round: u64, launch: u64, shell: bool) -> Stri
              plain command before you conclude the shell is off.\n\
              - One plain command per call. A chain (`&&`, `;`, `|` into another program) or a \
              wrapper (`timeout`, a subshell, `env`) is denied when any part of it isn't allowed.\n\
+             - Read a file or part of it with the Read tool and search with the Grep tool: \
+             `cat`, `sed`, `awk`, `head`, `tail` and `grep` in the shell are denied unless your \
+             rules allow them.\n\
              - Set no time limits: the runtime has its own.\n\
              - Delete a file you may write with `factory work rm <path>`; `rm` is denied.\n\
              - You are in the run's worktree: use paths relative to it, and never `git -C`, \
