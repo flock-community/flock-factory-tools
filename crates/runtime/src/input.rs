@@ -16,17 +16,19 @@ use crate::state::{Cause, ItemKind, Route, RunState, Went};
 /// A stage worker's input: the stage prompt, the run's input, the summaries of the stages
 /// before it, and what sent the run here.
 pub fn stage_input(state: &RunState, stage: &Stage, round: u64, causes: &[Cause]) -> String {
-    stage_input_with(state, stage, round, causes, &[])
+    stage_input_with(state, stage, round, causes, &[], None)
 }
 
 /// [`stage_input`] with the product's add-ons this start is given, right after the stage's own
-/// block: what the product adds comes after what the factory says, and before the run.
+/// block: what the product adds comes after what the factory says, and before the run. A worker
+/// that may propose a lesson gets `lesson_shape` next, so its first proposal can be right.
 pub fn stage_input_with(
     state: &RunState,
     stage: &Stage,
     round: u64,
     causes: &[Cause],
     addons: &[&Addon],
+    lesson_shape: Option<&str>,
 ) -> String {
     let mut text = format!(
         "# Stage `{}`, round {round}\n\n{}\n",
@@ -40,6 +42,9 @@ pub fn stage_input_with(
         section(&mut text, "Outputs", outputs);
     }
     addons_given(&mut text, addons);
+    if let Some(shape) = lesson_shape {
+        section(&mut text, PROPOSING, shape);
+    }
     context(&mut text, state);
     // DESIGN §3 rule 3: a stage started before a failed check runs again gets its output too,
     // so the stages behind a parallel `onFail` see it without anyone passing it on.
@@ -57,6 +62,9 @@ pub fn stage_input_with(
 
 /// The heading the product's add-ons are given under (profile §9).
 pub const ADDONS: &str = "From the product: add-ons";
+
+/// The heading of how a lesson file a run proposes must look (profile §9).
+pub const PROPOSING: &str = "Proposing a lesson";
 
 /// Profile §9: the add-ons in full, each with its path, under one heading that says where they
 /// come from and that the factory's instructions win.

@@ -1600,7 +1600,7 @@ fn a_run_started_before_the_sync_is_not_driven_with_files_synced_later() {
     assert_eq!(
         stderr,
         format!(
-            "factory run drive: run {run} started before this repository was synced, so it has no synced worker files; drive it with --launcher, or start a new run after `factory sync <factory>`\n"
+            "factory run drive: run {run} started before this repository was synced, so it has no synced worker files; run `factory sync <factory>`, commit `.claude/`, and start a new run; this run can only be driven with --launcher\n"
         )
     );
     assert!(!env.run_dir(&run).join("synced").exists());

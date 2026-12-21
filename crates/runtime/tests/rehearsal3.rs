@@ -341,7 +341,7 @@ fn a_close_that_reaches_the_machine_after_the_run_ended_is_kept_until_it_is_publ
     let events = runtime::machine::handle(
         &factory,
         &state,
-        &[],
+        &Default::default(),
         runtime::machine::Fact::Closed(closed.clone()),
     )
     .unwrap();
@@ -353,7 +353,7 @@ fn a_close_that_reaches_the_machine_after_the_run_ended_is_kept_until_it_is_publ
         runtime::machine::handle(
             &factory,
             &published,
-            &[],
+            &Default::default(),
             runtime::machine::Fact::Closed(closed)
         )
         .is_err()

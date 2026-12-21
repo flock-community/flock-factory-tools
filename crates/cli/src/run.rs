@@ -592,7 +592,7 @@ fn workers(
         // Its worktree was cut before the synced files were committed, so it never has them.
         if state.factory.kept && claude_code::read_lock(repo).is_ok_and(|lock| lock.is_some()) {
             return Err(Fail::usage(format!(
-                "run {} started before this repository was synced, so it has no synced worker files; drive it with --launcher, or start a new run after `factory sync <factory>`",
+                "run {} started before this repository was synced, so it has no synced worker files; run `factory sync <factory>`, commit `.claude/`, and start a new run; this run can only be driven with --launcher",
                 state.id
             )));
         }

@@ -746,7 +746,12 @@ impl World {
 
     /// A run of `factory` that kept these add-on files at its start, as `run start` keeps the
     /// accepted ones.
-    pub fn with_addons(name: &str, factory: Factory, addons: &[(&str, &str)]) -> World {
+    pub fn with_addons(
+        name: &str,
+        factory: Factory,
+        ticket: Option<&str>,
+        addons: &[(&str, &str)],
+    ) -> World {
         let keep = runtime::Keep {
             factory: factory.root.clone(),
             synced: None,
@@ -755,7 +760,7 @@ impl World {
                 .map(|(path, text)| (path.to_string(), text.as_bytes().to_vec()))
                 .collect(),
         };
-        World::kept(temp(name).join("runs"), factory, None, Some(&keep))
+        World::kept(temp(name).join("runs"), factory, ticket, Some(&keep))
     }
 
     fn at(runs: PathBuf, factory: Factory, ticket: Option<&str>) -> World {

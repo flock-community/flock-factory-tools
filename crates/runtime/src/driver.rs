@@ -9,14 +9,14 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use profile::{Addon, Check, Factory};
+use profile::{Check, Factory};
 use serde_json::{Value, json};
 
 use crate::addons::{kept_addons, proposal_breaks};
 use crate::error::Error;
 use crate::event::{CheckResult, Record};
 use crate::input::{hunks_input, review_input, run_context, since_verdict_input, stage_ending};
-use crate::machine::{self, Choice, Decision, Exit, Fact, Launch, Started};
+use crate::machine::{self, Choice, Decision, Exit, Fact, Launch, Product, Started};
 use crate::publish::{pull_request, result};
 use crate::review;
 use crate::seam::{
@@ -76,8 +76,7 @@ type Observer<'a> = Box<dyn FnMut(&Record) + 'a>;
 /// Drives one run.
 pub struct Driver<'a> {
     factory: &'a Factory,
-    /// The product's accepted add-ons, as the run kept them at `run start`.
-    addons: Vec<Addon>,
+    product: Product,
     store: Store,
     seams: Seams<'a>,
     state: RunState,
@@ -103,9 +102,24 @@ impl<'a> Driver<'a> {
             });
         }
         let addons = kept_addons(factory, &store.addons_copy())?;
+        // One path stands for every lesson the stage could propose: a write rule is a glob or
+        // a prefix, so the stage's own place is the one a rule for lessons must cover.
+        let proposers = match &factory.addons {
+            Some(root) => factory
+                .blueprint
+                .stages
+                .iter()
+                .filter(|stage| {
+                    let lesson = format!("{root}/stages/{}/lesson-01-proposed.md", stage.name);
+                    seams.write_rules.covers(&stage.worker, &lesson)
+                })
+                .map(|stage| stage.name.clone())
+                .collect(),
+            None => Default::default(),
+        };
         Ok(Driver {
             factory,
-            addons,
+            product: Product { addons, proposers },
             store,
             seams,
             state,
@@ -237,7 +251,7 @@ impl<'a> Driver<'a> {
                 return Ok(Progress::Interrupted);
             }
             self.ingest()?;
-            match machine::decide(self.factory, &self.state, &self.addons) {
+            match machine::decide(self.factory, &self.state, &self.product) {
                 Decision::Begin => {
                     let head = seams.workspace.head().map_err(seam("workspace"))?;
                     self.diff(&head, &head)?;
@@ -397,7 +411,7 @@ impl<'a> Driver<'a> {
     /// Hands a fact to the machine and writes what follows from it: first the events, then
     /// the snapshot. Returns how many events that were.
     fn fact(&mut self, fact: Fact) -> Result<usize, Error> {
-        let events = machine::handle(self.factory, &self.state, &self.addons, fact)?;
+        let events = machine::handle(self.factory, &self.state, &self.product, fact)?;
         if events.is_empty() {
             return Ok(0);
         }

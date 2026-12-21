@@ -76,7 +76,7 @@ fn kept() -> Vec<(&'static str, String)> {
 fn world(name: &str) -> World {
     let files = kept();
     let list: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
-    World::with_addons(name, factory(), &list)
+    World::with_addons(name, factory(), None, &list)
 }
 
 /// The section of `input` from `## <title>` to the next `## `.
@@ -197,7 +197,7 @@ fn a_resumed_session_gets_the_paths_only_and_the_foreman_none() {
         accepted("Give every rule an example."),
     )];
     let list: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
-    let w = World::with_addons("addons-resume", factory(), &list);
+    let w = World::with_addons("addons-resume", factory(), None, &list);
     w.launcher.choose("ticket");
     w.launcher.then("ticket", |_| questions(&["Which stores?"]));
     assert_eq!(w.drive(), Progress::Waiting);
@@ -284,4 +284,99 @@ fn an_older_run_reads_as_given_none() {
     let state = w.state();
     let result = runtime::result(&state, &[record], "");
     assert!(result.ends_with("\n## Add-ons\n\nNone.\n"), "{result}");
+}
+
+// ---- proposing a lesson
+
+const PROPOSING: &str = "## Proposing a lesson
+
+Under `factory/` a run may only add new lesson files, each in a place (`factory/roles/<role>/`, `factory/workers/<worker>/` or `factory/stages/<stage>/`), named `lesson-<number>-<name>.md` with a number no lesson of that place has used, and holding:
+
+    ---
+    status: proposed
+    run: run-1
+    ticket: SR-7
+    ---
+    One short instruction.
+
+    One or two sentences of why.
+
+At most 600 characters after the header. Leave every other file there as it is.
+";
+
+fn proposing(name: &str) -> World {
+    let files = kept();
+    let list: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let w = World::with_addons(name, factory(), Some("SR-7"), &list);
+    w.write_rules.allow("builder", "factory/stages/");
+    w.write_rules.allow("ticket-writer", "factory/");
+    w.write_rules.allow("foreman", "factory/");
+    w.write_rules.allow("qa", "src/acceptanceTest/");
+    w
+}
+
+#[test]
+fn a_worker_that_may_write_a_lesson_is_told_how_one_looks_after_the_add_ons() {
+    let w = proposing("addons-proposing");
+    w.deliver(0.1);
+    w.drive();
+    let build = &w.launcher.stage("build")[0].input;
+    assert_eq!(section(build, "Proposing a lesson"), PROPOSING);
+    let at = |text: &str| build.find(text).unwrap_or_else(|| panic!("{text}"));
+    assert!(at("## From the product: add-ons") < at("## Proposing a lesson"));
+    assert!(at("## Proposing a lesson") < at("## Run input"));
+    // A start given no add-ons is told where they would have been.
+    let prepare = &w.launcher.stage("prepare")[0].input;
+    assert!(
+        !prepare.contains("## From the product: add-ons"),
+        "{prepare}"
+    );
+    assert_eq!(section(prepare, "Proposing a lesson"), PROPOSING);
+    let at = |text: &str| prepare.find(text).unwrap_or_else(|| panic!("{text}"));
+    assert!(at("## Proposing a lesson") < at("## Run input"));
+}
+
+#[test]
+fn a_worker_whose_rules_do_not_cover_a_lesson_is_not_told() {
+    let w = proposing("addons-not-proposing");
+    w.deliver(0.1);
+    w.drive();
+    let acceptance = &w.launcher.stage("acceptance-tests")[0].input;
+    assert!(acceptance.contains("Another stage's."), "{acceptance}");
+    assert!(!acceptance.contains("Proposing a lesson"), "{acceptance}");
+    assert!(!acceptance.contains("status: proposed"), "{acceptance}");
+}
+
+#[test]
+fn a_factory_without_add_ons_tells_nobody() {
+    // Every path is covered, but there is no add-on folder to propose into.
+    let w = World::new("addons-no-folder");
+    w.deliver(0.1);
+    w.drive();
+    for call in w.launcher.calls() {
+        assert!(!call.input.contains("Proposing a lesson"), "{}", call.input);
+    }
+}
+
+#[test]
+fn a_resumed_session_and_the_foreman_are_not_told_again() {
+    let w = proposing("addons-proposing-resume");
+    w.launcher.choose("ticket");
+    w.launcher.then("ticket", |_| questions(&["Which stores?"]));
+    assert_eq!(w.drive(), Progress::Waiting);
+    let item = w.only(ItemKind::Question);
+    w.answer(&item.id, "Dutch stores.", None);
+    assert_eq!(w.drive(), Progress::Waiting);
+
+    let ticket = w.launcher.stage("ticket");
+    assert_eq!(ticket.len(), 2);
+    assert_eq!(section(&ticket[0].input, "Proposing a lesson"), PROPOSING);
+    assert!(ticket[1].resume.is_some());
+    assert!(
+        !ticket[1].input.contains("Proposing a lesson"),
+        "{}",
+        ticket[1].input
+    );
+    let choice = &w.launcher.choices()[0].input;
+    assert!(!choice.contains("Proposing a lesson"), "{choice}");
 }

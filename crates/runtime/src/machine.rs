@@ -5,6 +5,7 @@
 //! with a [`Fact`]; [`handle`] turns the fact into events and goes on as far as it can without
 //! another effect.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use profile::{Addon, Check, Edges, Factory, Stage, Target, When};
@@ -291,9 +292,19 @@ pub fn ended_workers(factory: &Factory, state: &RunState) -> Vec<(String, String
         .collect()
 }
 
+/// What the product repository gives the run's workers (profile §9).
+#[derive(Debug, Clone, Default)]
+pub struct Product {
+    /// The accepted add-ons, as the run kept them at `run start`.
+    pub addons: Vec<Addon>,
+    /// The stages whose worker may write a lesson file under the add-on folder: the write rules
+    /// are a seam, so the driver asks them and the machine only reads the answer.
+    pub proposers: BTreeSet<String>,
+}
+
 /// The effect the run needs next.
-pub fn decide(factory: &Factory, state: &RunState, addons: &[Addon]) -> Decision {
-    match next(factory, state, addons) {
+pub fn decide(factory: &Factory, state: &RunState, product: &Product) -> Decision {
+    match next(factory, state, product) {
         Next::Begin => Decision::Begin,
         Next::Publish => Decision::Publish,
         Next::Finished(status) => Decision::Finished(status),
@@ -333,12 +344,12 @@ pub fn decide(factory: &Factory, state: &RunState, addons: &[Addon]) -> Decision
 pub fn handle(
     factory: &Factory,
     state: &RunState,
-    addons: &[Addon],
+    product: &Product,
     fact: Fact,
 ) -> Result<Vec<Event>, Refusal> {
     let mut turn = Turn {
         factory,
-        addons,
+        product,
         state: state.clone(),
         events: Vec::new(),
     };
@@ -373,7 +384,7 @@ enum Next {
     Conclude(Result<(), String>),
 }
 
-fn next(factory: &Factory, state: &RunState, addons: &[Addon]) -> Next {
+fn next(factory: &Factory, state: &RunState, product: &Product) -> Next {
     match state.status {
         Status::Created => return Next::Begin,
         Status::Done if state.published => return Next::Finished(Status::Done),
@@ -390,7 +401,7 @@ fn next(factory: &Factory, state: &RunState, addons: &[Addon]) -> Next {
     if let Some(origin) = state.queue.first() {
         return next_for(factory, state, origin);
     }
-    let (batch, over) = plan(factory, state, addons);
+    let (batch, over) = plan(factory, state, product);
     if !over.is_empty() {
         return Next::Escalate(over);
     }
@@ -475,7 +486,7 @@ fn edge_checks(factory: &Factory, origin: &Option<String>) -> Vec<Check> {
 }
 
 /// What can start at this quiet point, and which stages would start past their round limit.
-fn plan(factory: &Factory, state: &RunState, addons: &[Addon]) -> (Vec<Launch>, Vec<String>) {
+fn plan(factory: &Factory, state: &RunState, product: &Product) -> (Vec<Launch>, Vec<String>) {
     let (mut batch, mut over) = (Vec::new(), Vec::new());
     for stage in &factory.blueprint.stages {
         let node = state.stage(&stage.name);
@@ -483,7 +494,9 @@ fn plan(factory: &Factory, state: &RunState, addons: &[Addon]) -> (Vec<Launch>, 
             .workers
             .get(&stage.worker)
             .map_or("custom", |worker| worker.role.as_str());
-        let given = profile::addons::for_start(addons, role, &stage.worker, &stage.name);
+        let given = profile::addons::for_start(&product.addons, role, &stage.worker, &stage.name);
+        let shape = (factory.addons.is_some() && product.proposers.contains(&stage.name))
+            .then(|| lesson_shape(factory, state));
         let paths: Vec<String> = given.iter().map(|addon| addon.path.clone()).collect();
         let again = |mode| {
             // A session that was resumed with answers is resumed with them again.
@@ -500,7 +513,14 @@ fn plan(factory: &Factory, state: &RunState, addons: &[Addon]) -> (Vec<Launch>, 
                 // A resumed session had the add-ons' text at its start.
                 input: match &resume {
                     Some(resume) => answers_input(&resume.answers) + &addon_paths(&given),
-                    None => stage_input_with(state, stage, node.round, &node.causes, &given),
+                    None => stage_input_with(
+                        state,
+                        stage,
+                        node.round,
+                        &node.causes,
+                        &given,
+                        shape.as_deref(),
+                    ),
                 },
                 resume,
                 addons: paths.clone(),
@@ -522,7 +542,14 @@ fn plan(factory: &Factory, state: &RunState, addons: &[Addon]) -> (Vec<Launch>, 
                         launch: 1,
                         mode: StartMode::Start,
                         resume: None,
-                        input: stage_input_with(state, stage, node.round + 1, causes, &given),
+                        input: stage_input_with(
+                            state,
+                            stage,
+                            node.round + 1,
+                            causes,
+                            &given,
+                            shape.as_deref(),
+                        ),
                         addons: paths.clone(),
                     });
                 }
@@ -788,7 +815,7 @@ enum Why {
 
 struct Turn<'a> {
     factory: &'a Factory,
-    addons: &'a [Addon],
+    product: &'a Product,
     state: RunState,
     events: Vec<Event>,
 }
@@ -800,7 +827,7 @@ impl Turn<'_> {
     }
 
     fn next(&self) -> Next {
-        next(self.factory, &self.state, self.addons)
+        next(self.factory, &self.state, self.product)
     }
 
     fn take(&mut self, fact: Fact) -> Result<(), Refusal> {
