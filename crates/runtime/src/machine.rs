@@ -7,10 +7,11 @@
 
 use std::fmt::Write as _;
 
-use profile::{Check, Edges, Factory, Stage, Target, When};
+use profile::{Addon, Check, Edges, Factory, Stage, Target, When};
 
+use crate::addons::lesson_shape;
 use crate::event::{CheckPurpose, CheckResult, Event, StartMode, WaitingAt};
-use crate::input::{answers_input, choice_input, render_causes, stage_input};
+use crate::input::{addon_paths, answers_input, choice_input, render_causes, stage_input_with};
 use crate::markdown::demote;
 use crate::seam::{LaunchResult, Publication, Resume, WorkerProgram};
 use crate::state::{
@@ -88,6 +89,8 @@ pub struct Launch {
     pub resume: Option<Resume>,
     /// The worker's input.
     pub input: String,
+    /// The product's add-ons the start is given, by path, in the order given.
+    pub addons: Vec<String>,
 }
 
 /// One question to the foreman.
@@ -135,6 +138,8 @@ pub enum Fact {
         moved: Option<String>,
         /// Changed paths no write rule of a stage that ended covers.
         paths: Vec<String>,
+        /// What the changes under the add-on folder break, as `path: rule`.
+        addons: Vec<String>,
     },
     /// One result per check of [`Decision::Evaluate`], in order.
     Evaluated(Vec<CheckResult>),
@@ -287,8 +292,8 @@ pub fn ended_workers(factory: &Factory, state: &RunState) -> Vec<(String, String
 }
 
 /// The effect the run needs next.
-pub fn decide(factory: &Factory, state: &RunState) -> Decision {
-    match next(factory, state) {
+pub fn decide(factory: &Factory, state: &RunState, addons: &[Addon]) -> Decision {
+    match next(factory, state, addons) {
         Next::Begin => Decision::Begin,
         Next::Publish => Decision::Publish,
         Next::Finished(status) => Decision::Finished(status),
@@ -325,9 +330,15 @@ pub fn decide(factory: &Factory, state: &RunState) -> Decision {
 
 /// The events a fact leads to, up to the next effect. The state is not changed: apply the
 /// events to it.
-pub fn handle(factory: &Factory, state: &RunState, fact: Fact) -> Result<Vec<Event>, Refusal> {
+pub fn handle(
+    factory: &Factory,
+    state: &RunState,
+    addons: &[Addon],
+    fact: Fact,
+) -> Result<Vec<Event>, Refusal> {
     let mut turn = Turn {
         factory,
+        addons,
         state: state.clone(),
         events: Vec::new(),
     };
@@ -362,7 +373,7 @@ enum Next {
     Conclude(Result<(), String>),
 }
 
-fn next(factory: &Factory, state: &RunState) -> Next {
+fn next(factory: &Factory, state: &RunState, addons: &[Addon]) -> Next {
     match state.status {
         Status::Created => return Next::Begin,
         Status::Done if state.published => return Next::Finished(Status::Done),
@@ -379,7 +390,7 @@ fn next(factory: &Factory, state: &RunState) -> Next {
     if let Some(origin) = state.queue.first() {
         return next_for(factory, state, origin);
     }
-    let (batch, over) = plan(factory, state);
+    let (batch, over) = plan(factory, state, addons);
     if !over.is_empty() {
         return Next::Escalate(over);
     }
@@ -464,10 +475,16 @@ fn edge_checks(factory: &Factory, origin: &Option<String>) -> Vec<Check> {
 }
 
 /// What can start at this quiet point, and which stages would start past their round limit.
-fn plan(factory: &Factory, state: &RunState) -> (Vec<Launch>, Vec<String>) {
+fn plan(factory: &Factory, state: &RunState, addons: &[Addon]) -> (Vec<Launch>, Vec<String>) {
     let (mut batch, mut over) = (Vec::new(), Vec::new());
     for stage in &factory.blueprint.stages {
         let node = state.stage(&stage.name);
+        let role = factory
+            .workers
+            .get(&stage.worker)
+            .map_or("custom", |worker| worker.role.as_str());
+        let given = profile::addons::for_start(addons, role, &stage.worker, &stage.name);
+        let paths: Vec<String> = given.iter().map(|addon| addon.path.clone()).collect();
         let again = |mode| {
             // A session that was resumed with answers is resumed with them again.
             let resume = node.answers.clone().map(|answers| Resume {
@@ -480,11 +497,13 @@ fn plan(factory: &Factory, state: &RunState) -> (Vec<Launch>, Vec<String>) {
                 round: node.round,
                 launch: node.launches + 1,
                 mode,
+                // A resumed session had the add-ons' text at its start.
                 input: match &resume {
-                    Some(resume) => answers_input(&resume.answers),
-                    None => stage_input(state, stage, node.round, &node.causes),
+                    Some(resume) => answers_input(&resume.answers) + &addon_paths(&given),
+                    None => stage_input_with(state, stage, node.round, &node.causes, &given),
                 },
                 resume,
+                addons: paths.clone(),
             }
         };
         match (&node.phase, &node.pending) {
@@ -503,7 +522,8 @@ fn plan(factory: &Factory, state: &RunState) -> (Vec<Launch>, Vec<String>) {
                         launch: 1,
                         mode: StartMode::Start,
                         resume: None,
-                        input: stage_input(state, stage, node.round + 1, causes),
+                        input: stage_input_with(state, stage, node.round + 1, causes, &given),
+                        addons: paths.clone(),
                     });
                 }
             }
@@ -768,6 +788,7 @@ enum Why {
 
 struct Turn<'a> {
     factory: &'a Factory,
+    addons: &'a [Addon],
     state: RunState,
     events: Vec<Event>,
 }
@@ -779,7 +800,7 @@ impl Turn<'_> {
     }
 
     fn next(&self) -> Next {
-        next(self.factory, &self.state)
+        next(self.factory, &self.state, self.addons)
     }
 
     fn take(&mut self, fact: Fact) -> Result<(), Refusal> {
@@ -804,12 +825,20 @@ impl Turn<'_> {
                         launch: launch.launch,
                         session: start.session,
                         mode: launch.mode,
+                        addons: launch.addons,
                     });
                 }
             }
             (Fact::Ended(exits), _) => self.ended(exits, false)?,
             (Fact::Stopped(exits), _) => self.ended(exits, true)?,
-            (Fact::Rejected { moved, paths }, Next::Commit) => self.rejected(moved, paths),
+            (
+                Fact::Rejected {
+                    moved,
+                    paths,
+                    addons,
+                },
+                Next::Commit,
+            ) => self.rejected(moved, paths, addons),
             (Fact::Committed { head }, Next::Commit) => self.emit(Event::Committed {
                 moved: self.state.head.as_ref() != Some(&head),
                 head,
@@ -1023,7 +1052,7 @@ impl Turn<'_> {
 
     /// DESIGN §4: a worker that moved the head or wrote outside its rules failed its stage,
     /// and so did every stage that ended with it: their work was one worktree.
-    fn rejected(&mut self, moved: Option<String>, paths: Vec<String>) {
+    fn rejected(&mut self, moved: Option<String>, paths: Vec<String>, addons: Vec<String>) {
         let ended: Vec<String> = ended_workers(self.factory, &self.state)
             .into_iter()
             .map(|(stage, _)| stage)
@@ -1033,23 +1062,43 @@ impl Turn<'_> {
             stages: ended.clone(),
             moved: moved.clone(),
             paths: paths.clone(),
+            addons: addons.clone(),
         });
+        let list = |items: &[String]| {
+            items
+                .iter()
+                .map(|item| format!("- {item}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         let reason = match &moved {
             Some(found) => format!(
                 "The branch head moved from {recorded} to {found}: a worker committed, reset or \
                  checked out. Workers never commit; the runtime commits at the quiet point. The \
                  branch is back at {recorded} and this round's work is gone."
             ),
-            None => format!(
-                "These paths were changed, and no write rule of the stages that ended with this \
-                 one covers them:\n{}\nThe worktree is back at the last commit and this round's \
-                 work is gone. Change only paths your stage may write.",
-                paths
-                    .iter()
-                    .map(|path| format!("- {path}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            ),
+            None => {
+                let mut why = Vec::new();
+                if !paths.is_empty() {
+                    why.push(format!(
+                        "These paths were changed, and no write rule of the stages that ended \
+                         with this one covers them:\n{}",
+                        list(&paths)
+                    ));
+                }
+                if !addons.is_empty() {
+                    why.push(format!(
+                        "These changes under the product's add-on folder break its rules:\n{}\n{}",
+                        list(&addons),
+                        lesson_shape(self.factory, &self.state)
+                    ));
+                }
+                format!(
+                    "{}\nThe worktree is back at the last commit and this round's work is gone. \
+                     Change only paths your stage may write.",
+                    why.join("\n")
+                )
+            }
         };
         for stage in ended {
             let node = self.state.stage(&stage);

@@ -76,6 +76,42 @@ pub fn exclude_run_directory(repo: &Path) -> SeamResult<()> {
     Ok(())
 }
 
+/// The commit `HEAD` is at: where a run's branch is cut.
+pub fn head_commit(repo: &Path) -> SeamResult<String> {
+    let head = git(repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .map_err(|_| "the repository has no commit yet; a run's branch is cut from HEAD")?;
+    Ok(head.trim().to_string())
+}
+
+/// Every file at or under each of `paths` in `commit`, with its bytes: what a run starts from,
+/// whatever the working tree holds.
+pub fn files_at(repo: &Path, commit: &str, paths: &[&str]) -> SeamResult<Vec<(String, Vec<u8>)>> {
+    let mut args = vec!["ls-tree", "-r", "-z", "--full-tree", commit, "--"];
+    args.extend_from_slice(paths);
+    let listed = git(repo, &args)?;
+    let mut files = Vec::new();
+    for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let mut fields = meta.split(' ');
+        let (Some(_mode), Some("blob"), Some(object)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let output = unlocated(Command::new("git").arg("-C").arg(repo))
+            .args(["cat-file", "blob", object])
+            .stdin(Stdio::null())
+            .output()?;
+        if !output.status.success() {
+            return Err(format!("git cat-file blob {object} failed for {path}").into());
+        }
+        files.push((path.to_string(), output.stdout));
+    }
+    Ok(files)
+}
+
 /// The runtime commits as the user, on the user's branch: without an identity it can't.
 pub fn check_identity(dir: &Path) -> SeamResult<()> {
     for ident in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
@@ -105,8 +141,16 @@ impl GitWorkspace {
 
     /// Cuts `branch` from the repository's current `HEAD` and checks it out at `worktree`.
     pub fn create(repo: &Path, branch: &str, worktree: &Path) -> SeamResult<GitWorkspace> {
-        let head = git(repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-            .map_err(|_| "the repository has no commit yet; a run's branch is cut from HEAD")?;
+        GitWorkspace::create_at(repo, branch, worktree, &head_commit(repo)?)
+    }
+
+    /// Cuts `branch` at `commit` and checks it out at `worktree`.
+    pub fn create_at(
+        repo: &Path,
+        branch: &str,
+        worktree: &Path,
+        head: &str,
+    ) -> SeamResult<GitWorkspace> {
         let path = worktree.to_str().ok_or("the worktree path is not UTF-8")?;
         git(
             repo,
@@ -237,6 +281,37 @@ impl Workspace for GitWorkspace {
         )
     }
 
+    fn files(&self, path: &str) -> SeamResult<Vec<(String, Vec<u8>)>> {
+        let listed = self.git(&[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            path,
+        ])?;
+        let mut paths: Vec<&str> = listed.split('\0').filter(|p| !p.is_empty()).collect();
+        paths.sort();
+        paths.dedup();
+        let mut files = Vec::new();
+        for path in paths {
+            // A tracked file the worker deleted is listed but gone.
+            if let Some(bytes) = self.worktree_file(path)? {
+                files.push((path.to_string(), bytes));
+            }
+        }
+        Ok(files)
+    }
+
+    fn in_commit(&self, commit: &str, path: &str) -> SeamResult<bool> {
+        let listed = git(
+            &self.repo()?,
+            &["ls-tree", "-z", "--full-tree", commit, "--", path],
+        )?;
+        Ok(!listed.is_empty())
+    }
+
     fn changed_files(&self, from: &str, to: &str) -> SeamResult<Vec<ChangedFile>> {
         let listed = git(
             &self.repo()?,
@@ -257,6 +332,14 @@ impl Workspace for GitWorkspace {
 }
 
 impl GitWorkspace {
+    fn worktree_file(&self, path: &str) -> SeamResult<Option<Vec<u8>>> {
+        match fs::read(self.worktree.join(path)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("{path}: {error}").into()),
+        }
+    }
+
     /// Where commits can be read: the worktree, or the main checkout once the worktree is gone.
     fn repo(&self) -> SeamResult<PathBuf> {
         if self.worktree.exists() {

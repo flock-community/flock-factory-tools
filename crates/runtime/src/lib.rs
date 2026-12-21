@@ -7,6 +7,7 @@
 //! [`create`], [`questions`], [`answer`] and [`status`] are the rest of what `factory run`
 //! needs.
 
+mod addons;
 mod driver;
 mod error;
 mod event;
@@ -24,13 +25,17 @@ mod state;
 mod store;
 mod worker;
 
+pub use addons::{accepted_addons, kept_addons};
 pub use driver::{Driver, Progress, Seams};
 pub use error::Error;
 pub use event::{CheckPurpose, CheckResult, Event, Record, StartMode, WaitingAt};
-pub use git::{GitWorkspace, RefReview, check_identity, exclude_run_directory, product_repo};
+pub use git::{
+    GitWorkspace, RefReview, check_identity, exclude_run_directory, files_at, head_commit,
+    product_repo,
+};
 pub use input::{
-    REVIEW_BODY_CHARS, REVIEW_THREADS, answers_input, choice_input, render_causes, review_input,
-    run_context, stage_ending, stage_input, tag_text,
+    ADDONS, REVIEW_BODY_CHARS, REVIEW_THREADS, answers_input, choice_input, render_causes,
+    review_input, run_context, stage_ending, stage_input, stage_input_with, tag_text,
 };
 pub use program::{
     CHECK_TIMEOUT, INTERRUPT_GRACE, ProgramLauncher, ShellCommands, WORKER_TIMEOUT, WorkerRun,

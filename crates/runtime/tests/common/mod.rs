@@ -345,6 +345,15 @@ impl Workspace for FakeWorkspace {
             .push((from.to_string(), to.to_string()));
         Ok(self.changed.lock().unwrap().clone())
     }
+    // The fake worktree holds no files: the add-on folder's quiet-point check is tested with
+    // git, in the command line's tests.
+    fn files(&self, _path: &str) -> SeamResult<Vec<(String, Vec<u8>)>> {
+        Ok(Vec::new())
+    }
+
+    fn in_commit(&self, _commit: &str, _path: &str) -> SeamResult<bool> {
+        Ok(false)
+    }
 }
 
 /// Every path is covered until `allow` gives a worker its first rule; from then on a worker
@@ -735,7 +744,30 @@ impl World {
         (world, repo)
     }
 
+    /// A run of `factory` that kept these add-on files at its start, as `run start` keeps the
+    /// accepted ones.
+    pub fn with_addons(name: &str, factory: Factory, addons: &[(&str, &str)]) -> World {
+        let keep = runtime::Keep {
+            factory: factory.root.clone(),
+            synced: None,
+            addons: addons
+                .iter()
+                .map(|(path, text)| (path.to_string(), text.as_bytes().to_vec()))
+                .collect(),
+        };
+        World::kept(temp(name).join("runs"), factory, None, Some(&keep))
+    }
+
     fn at(runs: PathBuf, factory: Factory, ticket: Option<&str>) -> World {
+        World::kept(runs, factory, ticket, None)
+    }
+
+    fn kept(
+        runs: PathBuf,
+        factory: Factory,
+        ticket: Option<&str>,
+        keep: Option<&runtime::Keep>,
+    ) -> World {
         let clock = Arc::new(FakeClock(AtomicU64::new(0)));
         let store = runtime::create(
             &runs,
@@ -748,7 +780,7 @@ impl World {
                 ticket,
                 branch: "factory/run-1",
                 started_from: None,
-                keep: None,
+                keep,
             },
             clock.as_ref(),
         )

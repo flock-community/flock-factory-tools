@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 
 const CHECK: &str = "./check.sh";
-const ITEMS: [&str; 12] = [
+const ITEMS: [&str; 13] = [
     "synced",
     "claude code",
     "factory on PATH",
@@ -21,6 +21,7 @@ const ITEMS: [&str; 12] = [
     "check program `test -f README.md`",
     "check passes `test -f README.md`",
     "write folders",
+    "add-ons",
     "protected paths denied",
     "protected paths owned",
     "branch protection",
@@ -1240,4 +1241,140 @@ fn a_plan_without_branch_protection_is_named_with_its_two_ways_out() {
         );
         assert!(!stdout.contains("gh auth status"), "{which}: {stdout}");
     }
+}
+
+// ---- add-ons (profile §9)
+
+/// The doctor's factory with `x-addons: { path: factory }`, beside the repository.
+fn addon_factory(env: &Env) -> PathBuf {
+    let dir = env.root.join("addon-factory");
+    copy_dir(&fixture(), &dir);
+    let yaml = dir.join("factory.yaml");
+    let text = fs::read_to_string(&yaml).unwrap();
+    fs::write(
+        &yaml,
+        text.replacen(
+            "x-version: \"1.0.0\"\n",
+            "x-version: \"1.0.0\"\nx-addons: { path: factory }\n",
+            1,
+        ),
+    )
+    .unwrap();
+    dir
+}
+
+fn accepted(text: &str) -> String {
+    format!("---\nstatus: accepted\n---\n{text}\n")
+}
+
+#[test]
+fn add_ons_pass_with_none_without_x_addons() {
+    let env = Env::passing("addons-none");
+    let (code, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(
+        line(&stdout, "add-ons"),
+        Some("ok   add-ons: none: the factory has no x-addons")
+    );
+}
+
+#[test]
+fn add_ons_need_their_folder_and_init_writes_it_with_an_owner_line() {
+    let env = Env::empty("addons-init");
+    env.write("README.md", "A price service.\n");
+    env.commit("first");
+    let factory = addon_factory(&env);
+    env.ok(&["sync", factory.to_str().unwrap()]);
+    let (_, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(
+        block(&stdout, "add-ons"),
+        "FAIL add-ons: no folder `factory/`, which the factory's x-addons names and its write rule for proposing a lesson needs\n     fix: run `factory init` for `factory/README.md`, and commit it"
+    );
+
+    let written = env.ok(&["init"]);
+    assert!(written.contains("wrote factory/README.md\n"), "{written}");
+    let readme = fs::read_to_string(env.repo.join("factory/README.md")).unwrap();
+    for part in [
+        "`roles/<workerRole>/`",
+        "`workers/<worker>/`",
+        "`stages/<stage>/`",
+        "`lesson`",
+        "`guide`",
+        "`example`",
+        "Only files with `status: accepted` are loaded",
+        "A person accepts a lesson by changing its\n`status`",
+    ] {
+        assert!(readme.contains(part), "{part}\n---\n{readme}");
+    }
+    let codeowners = fs::read_to_string(env.repo.join(".github/CODEOWNERS")).unwrap();
+    assert!(
+        codeowners.contains("\n# /factory/** @your-team\n"),
+        "{codeowners}"
+    );
+    // The same form and owner as the protected paths.
+    assert!(
+        codeowners.contains("\n# /config/lint/** @your-team\n# /.github/** @your-team\n"),
+        "{codeowners}"
+    );
+    let (_, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(
+        line(&stdout, "add-ons"),
+        Some("ok   add-ons: `factory/`, 0 accepted"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn add_ons_report_every_rule_break_from_the_working_tree() {
+    let env = Env::empty("addons-breaks");
+    env.write("README.md", "A price service.\n");
+    env.commit("first");
+    let factory = addon_factory(&env);
+    env.ok(&["sync", factory.to_str().unwrap()]);
+    env.ok(&["init"]);
+    env.write("factory/roles/tester/guide-01-x.md", &accepted("A tester."));
+    env.write("factory/workers/builder/note-01-x.md", &accepted("A note."));
+    env.write("factory/roles/implement/guide-01-a.md", &accepted("One."));
+    env.write("factory/roles/implement/guide-01-b.md", &accepted("Two."));
+    env.write("factory/roles/review/guide-01-r.md", &accepted("Review."));
+    env.write("factory/stages/build/guide-01-c.md", &accepted("One."));
+    let (code, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(code, 1, "{stdout}");
+    let expected = [
+        "FAIL add-ons: `factory/` breaks the rules of profile §9 7 times; a run doesn't start until each is fixed",
+        "     fix: fix each file or folder named below, and commit; a review place needs an owner in CODEOWNERS",
+        "     | factory/roles/implement/guide-01-a.md: number 01 of kind guide is also used by `factory/roles/implement/guide-01-b.md` in this place; a number is never reused, retired files included",
+        "     | factory/roles/implement/guide-01-a.md: the same text as `factory/stages/build/guide-01-c.md` in another place; file it once, one level up",
+        "     | factory/roles/implement/guide-01-b.md: number 01 of kind guide is also used by `factory/roles/implement/guide-01-a.md` in this place; a number is never reused, retired files included",
+        "     | factory/roles/review: a review place without an owner in CODEOWNERS",
+        "     | factory/roles/tester: a folder that names no role: the roles are foreman, triage, spec, implement, review, verify and custom",
+        "     | factory/stages/build/guide-01-c.md: the same text as `factory/roles/implement/guide-01-a.md` in another place; file it once, one level up",
+        "     | factory/workers/builder/note-01-x.md: unknown kind `note`: the kinds are lesson, guide and example",
+    ];
+    assert_eq!(block(&stdout, "add-ons"), expected.join("\n"));
+
+    env.write(".github/CODEOWNERS", "/factory/** @product-team\n");
+    let (_, stdout) = env.doctor(&["--offline"]);
+    assert!(
+        !block(&stdout, "add-ons").contains("factory/roles/review:"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn init_sync_and_the_hints_make_doctor_pass_with_add_ons() {
+    let env = Env::empty("addons-done-when");
+    env.write("README.md", "A price service.\n");
+    env.commit("first");
+    let factory = addon_factory(&env);
+    env.ok(&["sync", factory.to_str().unwrap()]);
+    env.ok(&["init"]);
+    env.follow_hints();
+    env.commit("ready for the factory");
+    let (code, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(
+        line(&stdout, "add-ons"),
+        Some("ok   add-ons: `factory/`, 0 accepted")
+    );
 }

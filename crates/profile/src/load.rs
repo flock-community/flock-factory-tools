@@ -147,6 +147,10 @@ impl Cx<'_> {
             learning: value.get("x-learning").cloned(),
             skill_sources: value.get("x-skill-sources").cloned(),
             tags,
+            addons: value
+                .pointer("/x-addons/path")
+                .and_then(Value::as_str)
+                .map(|path| path.trim_end_matches('/').to_string()),
         })
     }
 

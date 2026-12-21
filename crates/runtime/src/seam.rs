@@ -259,6 +259,11 @@ pub trait Workspace {
     fn diff(&self, base: &str, head: &str) -> SeamResult<String>;
     /// The files that differ between two commits, with their added and deleted lines.
     fn changed_files(&self, from: &str, to: &str) -> SeamResult<Vec<ChangedFile>>;
+    /// Every file at or under `path` in the worktree as it is now, tracked or not, but not
+    /// ignored: its path from the worktree's root and its bytes.
+    fn files(&self, path: &str) -> SeamResult<Vec<(String, Vec<u8>)>>;
+    /// Whether `commit` has a file at `path`.
+    fn in_commit(&self, commit: &str, path: &str) -> SeamResult<bool>;
 }
 
 /// One file of `git diff --numstat`.

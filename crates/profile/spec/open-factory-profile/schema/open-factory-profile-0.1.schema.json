@@ -426,6 +426,7 @@
               "failing-test-then-fix",
               "glossary",
               "agents-md",
+              "addon",
               "skill",
               "worker-prompt",
               "ticket-template",
@@ -469,6 +470,24 @@
             "minLength": 1
           },
           "description": "Glob paths the proposer must not change"
+        }
+      }
+    },
+    "x-addons": {
+      "appliesTo": [
+        "factory.yaml"
+      ],
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?![/~])(?!\\.git(/|$))(?!\\.claude(/|$))(?!\\.factory(/|$))(?!.*(^|/)\\.\\.(/|$))[^\\s]+$",
+          "description": "Folder in the product repository that holds its add-ons, relative to the repository root"
         }
       }
     },

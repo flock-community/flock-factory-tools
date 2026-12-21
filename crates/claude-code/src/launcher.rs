@@ -18,6 +18,9 @@ use crate::lock::verify_worker;
 use crate::pattern::WritePolicy;
 use crate::{CLAUDE_CODE_VERSION, worker_dir};
 
+/// What turns Claude Code's auto memory off for a worker (DESIGN §4).
+pub const AUTO_MEMORY_OFF: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+
 /// Turns per stage start until the profile has a key for it (DESIGN §4).
 pub const MAX_TURNS: u32 = 100;
 /// US dollars per stage start until the profile has a key for it (DESIGN §4).
@@ -212,7 +215,11 @@ impl Launcher for ClaudeLauncher {
         };
         let line = self.command_line(&args);
         let mut command = Command::new(&self.program);
-        command.args(&args).env_remove("CLAUDECODE");
+        // Profile §9: nothing but the product's add-ons carries text from one run to the next.
+        command
+            .args(&args)
+            .env_remove("CLAUDECODE")
+            .env(AUTO_MEMORY_OFF.0, AUTO_MEMORY_OFF.1);
         if let Some(path) = &self.path {
             command.env("PATH", path);
         }

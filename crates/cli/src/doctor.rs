@@ -76,13 +76,15 @@ pub fn doctor(
 pub fn init(repo: Option<PathBuf>) -> ExitCode {
     let done = || -> Result<(), Fail> {
         let repo = repository(repo)?;
-        // CODEOWNERS gets an example line per protected path when the synced factory loads.
-        let protected = doctor::synced_factory(&repo)
+        // CODEOWNERS gets an example line per protected path when the synced factory loads,
+        // and the add-on folder its README.
+        let factory = doctor::synced_factory(&repo)
             .map(|dir| profile::load(&dir))
-            .and_then(|loaded| loaded.factory)
-            .map(|factory| doctor::protected_paths(&factory));
-        let written =
-            doctor::init(&repo, protected.as_deref()).map_err(|e| Fail::usage(e.to_string()))?;
+            .and_then(|loaded| loaded.factory);
+        let protected = factory.as_ref().map(doctor::protected_paths);
+        let addons = factory.as_ref().and_then(|f| f.addons.as_deref());
+        let written = doctor::init(&repo, protected.as_deref(), addons)
+            .map_err(|e| Fail::usage(e.to_string()))?;
         for file in written {
             match file {
                 Written::Wrote(path) => println!("wrote {path}"),

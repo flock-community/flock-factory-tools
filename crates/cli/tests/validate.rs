@@ -191,3 +191,36 @@ fn a_rule_on_the_files_around_the_blueprint_exits_1() {
          runner `linux-docker` has no runners/linux-docker.yaml\n"
     );
 }
+
+#[test]
+fn a_bad_add_on_path_exits_1_and_the_route_target_addon_passes() {
+    let dir = scratch("addons");
+    copy_tree(&example(), &dir);
+    let file = dir.join("factory.yaml");
+    let text = fs::read_to_string(&file).unwrap();
+    let with = |addons: &str| {
+        let text = text
+            .replacen(
+                "x-version: \"2.0.0\"\n",
+                &format!("x-version: \"2.0.0\"\n{addons}\n"),
+                1,
+            )
+            .replacen(
+                "    agent-misbehaved: worker-prompt\n",
+                "    agent-misbehaved: worker-prompt\n    stage-lesson: addon\n",
+                1,
+            );
+        fs::write(&file, text).unwrap();
+        validate(&[&dir])
+    };
+    let out = with("x-addons: { path: factory }");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let out = with("x-addons: { path: ../elsewhere }");
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(
+        out.stderr
+            .starts_with("error[factory-schema] factory.yaml:7 /x-addons/path: "),
+        "{}",
+        out.stderr
+    );
+}

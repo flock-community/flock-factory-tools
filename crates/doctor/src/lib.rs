@@ -2,7 +2,6 @@
 //! first run. Nothing here knows a language or a build tool by name beyond the generic lists of
 //! manifests: what to look for comes from the factory.
 
-mod codeowners;
 mod github;
 mod gitleaks;
 mod init;
@@ -20,9 +19,9 @@ use runtime::{CommandRequest, Commands, ShellCommands};
 use serde_json::Value;
 
 pub use claude_code::protected_paths;
-pub use codeowners::owns;
 pub use github::{Meets, gaps, repository};
 pub use init::{Written, init, templates};
+pub use profile::owns;
 pub use rules::write_paths;
 
 /// How many lines of a failed command's output an item shows.
@@ -171,6 +170,7 @@ pub fn doctor(
         emit(passes);
     }
     emit(write_folders(factory, repo));
+    emit(addons(factory, repo));
     let protected = protected_paths(factory);
     emit(denied(factory, repo, &protected));
     emit(owned(repo, &protected));
@@ -434,6 +434,64 @@ fn write_folders(factory: &Factory, repo: &Path) -> Item {
     )
 }
 
+/// Profile §9: the add-on folder by the rules `run start` applies, read from the working tree,
+/// so a break shows before a run refuses to start.
+fn addons(factory: &Factory, repo: &Path) -> Item {
+    const NAME: &str = "add-ons";
+    let Some(root) = factory.addons.as_deref() else {
+        return Item::note(NAME, "none: the factory has no x-addons");
+    };
+    if !repo.join(root).is_dir() {
+        return Item::fail(
+            NAME,
+            format!(
+                "no folder `{root}/`, which the factory's x-addons names and its write rule for proposing a lesson needs"
+            ),
+            format!("run `factory init` for `{root}/README.md`, and commit it"),
+        );
+    }
+    let mut paths = vec![root];
+    paths.extend(profile::CODEOWNERS);
+    let mut args = vec![
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+    ];
+    args.extend(paths);
+    let listed = match git(repo, &args) {
+        Ok(listed) => listed,
+        Err(error) => {
+            return Item::fail(
+                NAME,
+                error,
+                "check that `git ls-files` works in the repository",
+            );
+        }
+    };
+    let mut files = Vec::new();
+    for path in listed.split('\0').filter(|p| !p.is_empty()) {
+        // Listed by git but deleted in the working tree: not there.
+        if let Ok(bytes) = fs::read(repo.join(path)) {
+            files.push((path.to_string(), bytes));
+        }
+    }
+    match runtime::accepted_addons(factory, &files) {
+        Ok(accepted) => Item::note(NAME, format!("`{root}/`, {} accepted", accepted.len())),
+        Err(breaks) => Item::fail(
+            NAME,
+            format!(
+                "`{root}/` breaks the rules of profile §9 {} times; a run doesn't start until each is fixed",
+                breaks.len()
+            ),
+            "fix each file or folder named below, and commit; a review place needs an owner in CODEOWNERS",
+        )
+        .with_lines(breaks.iter().map(ToString::to_string).collect()),
+    }
+}
+
 const SETTINGS: &str = ".claude/settings.json";
 
 fn denied(factory: &Factory, repo: &Path, protected: &[String]) -> Item {
@@ -485,7 +543,7 @@ fn owned(repo: &Path, protected: &[String]) -> Item {
     if protected.is_empty() {
         return Item::note(NAME, "the factory denies no path to every worker");
     }
-    let Some((location, text)) = codeowners::LOCATIONS
+    let Some((location, text)) = profile::CODEOWNERS
         .iter()
         .find_map(|l| fs::read_to_string(repo.join(l)).ok().map(|t| (*l, t)))
     else {
@@ -498,9 +556,9 @@ fn owned(repo: &Path, protected: &[String]) -> Item {
     let missing: Vec<&String> = protected
         .iter()
         .filter(|pattern| {
-            let is_dir = rules::literal_path(pattern)
+            let is_dir = profile::literal_path(pattern)
                 .is_some_and(|base| pattern.contains(['*', '?', '[']) || repo.join(base).is_dir());
-            !codeowners::owns(&text, pattern, is_dir)
+            !profile::owns(&text, pattern, is_dir)
         })
         .collect();
     if missing.is_empty() {
@@ -627,10 +685,10 @@ fn docs(repo: &Path) -> Item {
         .collect();
     // Only a whole line of the template counts: angle brackets of the product's own, such as
     // `List<Price>`, are no placeholder.
-    let unfilled: Vec<&str> = templates(None)
+    let unfilled: Vec<String> = templates(None, None)
         .into_iter()
         .filter_map(|(path, template)| {
-            let text = fs::read_to_string(repo.join(path)).ok()?;
+            let text = fs::read_to_string(repo.join(&path)).ok()?;
             let lines = init::placeholders(&template);
             text.lines()
                 .any(|line| lines.contains(&line.trim()))

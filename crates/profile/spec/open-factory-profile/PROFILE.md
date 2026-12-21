@@ -9,6 +9,7 @@ A profile of the [Open Factory Spec](https://github.com/warpdotdev/open-factory-
 - skills from other repositories, pinned to a commit;
 - versions for the factory, its workers and its skills, and a changelog;
 - a learning loop: lessons become pull requests on the factory, accepted only when the eval holds;
+- product add-ons: text a product adds to the factory's prompts, loaded by the runtime;
 - a `claude-code` hook format.
 
 Everything is an OFS `x-` extension, so a factory using this profile is still a valid OFS tree. The key words MUST, SHOULD and MAY are used as in RFC 2119. Schemas: `schema/factory.schema.json`, `worker.schema.json`, `benchmark-task.schema.json` and `skill.schema.json` combine the OFS schema of each file with the profile keys and reject unknown `x-` keys (except `x-warp`). In `factory.yaml` and worker frontmatter that holds for every object in which OFS allows extension keys: a profile key is valid only where its section places it. A name in a free-form map (an MCP server, its `env` and `headers`, a stage, a gate, a param) is not an extension key. `open-factory-profile-0.1.schema.json` defines the keys themselves.
@@ -19,7 +20,7 @@ Everything is an OFS `x-` extension, so a factory using this profile is still a 
 
 `factory.yaml` declares `x-profile: "open-factory-profile@0.1"`.
 
-A runtime that implements this profile MUST enforce every profile key that governs a run (checks, stage, gate and edge keys, skill sources, hooks), or reject the run before any worker starts. `x-learning` and the benchmark keys govern how the factory changes, not a run. A runtime that doesn't implement it will ignore the `x-` keys (OFS lets it), so authors SHOULD back their most important checks with [hooks](#9-hook-format-claude-code) as well, which OFS runtimes must enforce or reject.
+A runtime that implements this profile MUST enforce every profile key that governs a run (checks, stage, gate and edge keys, skill sources, add-ons, hooks), or reject the run before any worker starts. `x-learning` and the benchmark keys govern how the factory changes, not a run. A runtime that doesn't implement it will ignore the `x-` keys (OFS lets it), so authors SHOULD back their most important checks with [hooks](#10-hook-format-claude-code) as well, which OFS runtimes must enforce or reject.
 
 ## 2. Checks
 
@@ -173,7 +174,7 @@ One question decides it: **would this lesson still hold for a different product 
 
 | Tier | The lesson is about | It goes to |
 |---|---|---|
-| 1. Product | This product's domain, files, commands or decisions | The product repository: a check first (lint rule, architecture test, failing test), else a decision record or `AGENTS.md` |
+| 1. Product | This product's domain, files, commands or decisions | The product repository: a check first (lint rule, architecture test, failing test), else a decision record, the glossary, `AGENTS.md` for what every worker needs, or a lesson [add-on](#9-product-add-ons) for what one role, worker or stage needs |
 | 2. Stack | A stack or library, true for any product on it | A skill in the factory that is loaded per stack |
 | 3. Factory | How workers work, whatever the product | The factory: a check first, else a worker prompt or a permission |
 
@@ -181,7 +182,103 @@ One question decides it: **would this lesson still hold for a different product 
 - A lesson moves up to the factory when it is about worker behaviour, or when a second product shows the same thing.
 - Moving up is a proposal, as above, that a person or the eval (`accept`) accepts. No worker writes to the factory.
 
-## 9. Hook format `claude-code`
+## 9. Product add-ons
+
+A product can add text to the factory's prompts: what its reviewers must weigh, what a run taught, what a good ticket looks like here. The factory says where it looks, the product owns the files, and the runtime loads them. A worker never loads an add-on itself.
+
+```yaml
+x-addons:
+  path: factory        # a folder in the product repository
+```
+
+`path` is relative to the root of the product repository: it doesn't start with `/` or `~`, has no `..`, and is not inside `.git`, `.claude` or `.factory`. A factory without `x-addons` has no add-ons; a product without the folder has none either.
+
+### Places
+
+Inside the folder the names mirror the factory's own, at three levels, from broad to narrow:
+
+```
+<path>/
+  roles/<workerRole>/      every worker with that role
+  workers/<worker>/        that worker, in every stage it runs
+  stages/<stage>/          that stage only
+```
+
+- `<workerRole>` is one of OFS's role names: `foreman`, `triage`, `spec`, `implement`, `review`, `verify`, `custom`. A worker without a role is `custom`, as in OFS.
+- `<worker>` and `<stage>` name a worker and a blueprint stage of the factory. A stage inside a nested scope is `stages/<scope>/<stage>/`; a scope's folder holds stage folders only.
+- The folder holds nothing else, except a `README.md` at its root for people.
+
+### Files
+
+One add-on per file, named `<kind>-<number>-<name>.md`: `lesson-01-only-in-lines.md`, `guide-01-review-priorities.md`, `example-01-good-ticket.md`.
+
+| Kind | What it is | Who writes it | Who retires it |
+|---|---|---|---|
+| `lesson` | Learned from a run | A worker proposes it in the run's pull request; a person or the eval accepts it | A person or the eval |
+| `guide` | Standing guidance | A person | A person |
+| `example` | Something to show, not to obey | A person | A person |
+
+The kinds are a closed set. `<number>` has two digits or more and counts from 01 per kind and per place. A number is never reused: a retired add-on stays as a file. `<name>` is lowercase letters, digits and hyphens.
+
+A file is a header that code reads, then the text:
+
+```markdown
+---
+status: accepted        # proposed | accepted | retired
+run: 20261221-092625    # a lesson: the run it came from
+ticket: SR-1b           # a lesson, when that run had a ticket
+---
+Parse what the real tool writes before you call a format reader done.
+
+SR-1b followed the decision record to the letter and stopped reading real `diff -ru` output. No hand-written example had shown it.
+```
+
+- `status` is required. `run` is required on a lesson; `run` and `ticket` are not allowed on a guide or an example. There are no other keys. Schema: `schema/addon.schema.json`.
+- The text is one short instruction and one or two sentences of why. An example says what it shows, then shows it.
+- Caps: the text of a lesson or a guide is at most 600 characters, of an example at most 3000. A place holds at most 10 accepted add-ons.
+
+### Loading
+
+At every stage start the runtime gives the worker the accepted add-ons of three places, in this order: its role, the worker, the stage. Within a place: guides, then lessons, then examples, each in number order.
+
+- They are read from the commit the run started from. So every round of a run is given the same add-ons, and a lesson proposed in a run is never loaded in that run.
+- They are appended to the stage's input after the factory's own text, under one heading that says they come from the product and that the factory's instructions win where the two conflict. Each is given with its path.
+- An add-on adds and never overrides. It can't change a check, a gate, an edge, a round limit or a permission, and a worker MUST NOT read one as leave to skip work.
+- A start that only chooses an edge is given none.
+- The run's result lists, for every start, the add-ons it was given, by path: that is what lets the eval measure which of them help.
+- Nothing else carries text from one run to the next. A runtime MUST turn off a harness's own memory of earlier sessions (for Claude Code: auto memory).
+
+### Proposing, accepting, moving, retiring
+
+- **Proposing.** A worker MAY add lesson files in its run: new files only, with `status: proposed` and the `run` (and `ticket`) of its own run. The factory's write rules allow `<path>/**/lesson-*.md` for the workers it chooses. When a stage ends, the runtime checks that nothing else under the folder changed: no guide or example, no existing file, no other status. Anything else fails the stage.
+- **Where.** A lesson is filed with the one who must act differently next time, at the narrowest place that is still true: a stage before a worker, a worker before a role. In `x-learning.routes` its target is `addon`.
+- **Accepting.** A person or the eval sets `status: accepted`. Merging the pull request doesn't accept a lesson: until its status says so it is not loaded.
+- **Moving up.** When a second place needs the lesson it moves one level up: a new file in the broader place, and the narrower ones retired. When a second product shows the same thing it moves to the factory ([Where a lesson goes](#where-a-lesson-goes)) and the product's file is retired.
+- **Retiring.** `status: retired`. A person retires a guide or an example; a person or the eval retires a lesson.
+
+The order of [Where a lesson goes](#where-a-lesson-goes) holds: what a test or a lint rule can enforce becomes that check, a decision goes to a decision record, a domain word to the glossary, and `AGENTS.md` stays the file for what every worker needs. An add-on is for what one role, worker or stage must be told. There is no general lessons file.
+
+### Review add-ons
+
+The places of a worker whose role is `review` (`roles/review/`, that worker's folder, the folders of the stages it runs) decide what a review lets through. They MUST have an owner in the product's `CODEOWNERS`. A review worker MUST file a change that weakens one of them (it is removed, retired or made softer) as a blocking finding.
+
+### When the folder is wrong
+
+A runtime MUST refuse to start a run, naming each file and its rule, when the folder at the run's start commit has:
+
+- a file whose name is not `<kind>-<number>-<name>.md` with a known kind, or a file outside a place;
+- a folder that names no role, worker or stage of the factory;
+- a header that breaks the rules above, or a text over its cap;
+- more than 10 accepted add-ons in one place;
+- a number used twice for one kind in one place;
+- the same text in two places (file it once, one level up);
+- a review place without an owner in `CODEOWNERS`.
+
+An add-on that is skipped without a word looks the same as one that didn't help, so nothing is skipped: a doctor reports these before a run, and a run doesn't start with them.
+
+**Left out on purpose**, as later extensions: a manifest with slots for commands and paths (that is configuration, a separate step); choosing add-ons by the paths a change touches or by a tag in the review log; reference files a worker opens itself.
+
+## 10. Hook format `claude-code`
 
 `hooks: [{ format: claude-code, path: … }]` names a directory holding a `settings.json` with Claude Code's `hooks` and `permissions` keys, and nothing else. The runtime passes the settings of the factory's and the worker's own directories to every Claude Code session it starts for that worker. Hook events are Claude Code's (`PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`, …); a hook that exits 2 denies the action.
 
@@ -189,13 +286,13 @@ One question decides it: **would this lesson still hold for a different product 
 - A path in a rule is relative to the workspace root: it doesn't start with `/` or `~` and has no `..`.
 - A runtime MUST reject settings it can't apply exactly. Claude Code ignores a settings file it finds invalid, and every deny rule with it.
 
-## 10. Benchmarks with hidden tests
+## 11. Benchmarks with hidden tests
 
 A benchmark task MAY add:
 
 - `x-hidden-tests`: `{ from, to }`. The directory `from` (relative to the factory root) is copied to `to` (relative to the workspace) **after** the trial's worker finishes, so the worker never sees it;
 - `x-check`: [checks](#2-checks) that decide success deterministically. When present, `successCriteria` is only the human-readable description.
 
-## 11. Out of scope
+## 12. Out of scope
 
 Run state, evidence storage, the controller's API, and the GitHub or Jira wiring are runtime concerns. This profile defines files, not tooling.

@@ -2470,3 +2470,264 @@ fn drive_with_no_wait_exits_4_at_a_gate_and_resume_after_the_answer_goes_on() {
         "{help}"
     );
 }
+
+// ---- product add-ons (profile §9)
+
+const ADDON_LESSON: &str = "factory/stages/build/lesson-01-real-output.md";
+const ADDON_GUIDE: &str = "factory/workers/builder/guide-01-small-changes.md";
+
+fn addon(status: &str, extra: &str, text: &str) -> String {
+    format!("---\nstatus: {status}\n{extra}---\n{text}\n")
+}
+
+impl Env {
+    /// The factory copy names the add-on folder `factory`, and the product commits one accepted
+    /// lesson, one accepted guide and one proposed lesson in it.
+    fn with_addons(name: &str) -> Env {
+        let env = Env::new(name);
+        let yaml = env.factory.join("factory.yaml");
+        let text = fs::read_to_string(&yaml).unwrap();
+        let version = "x-version: \"2.0.0\"\n";
+        assert!(text.contains(version));
+        let named = format!("{version}x-addons: {{ path: factory }}\n");
+        fs::write(&yaml, text.replacen(version, &named, 1)).unwrap();
+        env.commit_files(&[
+            (
+                ADDON_LESSON,
+                &addon(
+                    "accepted",
+                    "run: 20261201-090000\n",
+                    "Parse what the real tool writes.",
+                ),
+            ),
+            (
+                ADDON_GUIDE,
+                &addon("accepted", "", "Keep each change small."),
+            ),
+            (
+                "factory/stages/build/lesson-02-not-yet.md",
+                &addon("proposed", "run: 20261201-090000\n", "Not accepted yet."),
+            ),
+        ]);
+        env
+    }
+
+    fn commit_files(&self, files: &[(&str, &str)]) {
+        for (path, text) in files {
+            let path = self.repo.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", "add-ons"]);
+    }
+}
+
+#[test]
+fn start_reads_the_add_ons_of_its_commit_and_keeps_the_accepted_ones() {
+    let env = Env::with_addons("addons-start");
+    let factory = env.factory.to_str().unwrap();
+
+    // A committed break refuses the start, with every break listed.
+    env.commit_files(&[
+        ("factory/stages/build/note-01-mine.md", "A note.\n"),
+        (
+            "factory/stages/nowhere/guide-01-lost.md",
+            &addon("accepted", "", "Lost."),
+        ),
+    ]);
+    let refused = env.run(&["run", "start", factory, "--idea", "x"]);
+    assert_eq!(refused.code, 1, "{}", refused.stderr);
+    for expected in [
+        "the add-on folder `factory/` at ",
+        "breaks the rules of profile §9; fix and commit it, then start again",
+        "- factory/stages/build/note-01-mine.md: unknown kind `note`: the kinds are lesson, guide and example",
+        "- factory/stages/nowhere: a folder that names no stage of the factory",
+    ] {
+        assert!(
+            refused.stderr.contains(expected),
+            "{expected}\n{}",
+            refused.stderr
+        );
+    }
+    assert!(
+        !env.repo.join(".factory/runs").exists()
+            || fs::read_dir(env.repo.join(".factory/runs"))
+                .unwrap()
+                .next()
+                .is_none()
+    );
+    env.git(&[
+        "rm",
+        "-q",
+        "-r",
+        "factory/stages/build/note-01-mine.md",
+        "factory/stages/nowhere",
+    ]);
+    env.git(&["commit", "-q", "-m", "fix the add-ons"]);
+
+    // What isn't committed doesn't count.
+    fs::write(
+        env.repo.join("factory/stages/build/note-02-draft.md"),
+        "Draft.\n",
+    )
+    .unwrap();
+    let run = env.start(&[]);
+    let kept = env.run_dir(&run).join("addons");
+    assert_eq!(
+        fs::read_to_string(kept.join(ADDON_LESSON)).unwrap(),
+        addon(
+            "accepted",
+            "run: 20261201-090000\n",
+            "Parse what the real tool writes."
+        )
+    );
+    assert!(kept.join(ADDON_GUIDE).is_file());
+    assert!(
+        !kept
+            .join("factory/stages/build/lesson-02-not-yet.md")
+            .exists()
+    );
+    assert!(!kept.join("factory/stages/build/note-02-draft.md").exists());
+    fs::remove_file(env.repo.join("factory/stages/build/note-02-draft.md")).unwrap();
+
+    // Changed and added after the start, committed: the run goes on with what it started with.
+    env.commit_files(&[
+        (
+            ADDON_GUIDE,
+            &addon("accepted", "", "Make every change large."),
+        ),
+        (
+            "factory/stages/build/guide-01-later.md",
+            &addon("accepted", "", "Added after the start."),
+        ),
+    ]);
+    env.plays(deliver_plays());
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+    let build = env.calls("build");
+    let input = build[0]["input"].as_str().unwrap();
+    assert!(input.contains("## From the product: add-ons"), "{input}");
+    assert!(
+        input.contains(&format!(
+            "`{ADDON_GUIDE}`\nA guide.\n\nKeep each change small.\n"
+        )),
+        "{input}"
+    );
+    assert!(
+        input.contains(&format!(
+            "`{ADDON_LESSON}`\nA lesson from an earlier run.\n\nParse what the real tool writes.\n"
+        )),
+        "{input}"
+    );
+    assert!(!input.contains("Make every change large."), "{input}");
+    assert!(!input.contains("Added after the start."), "{input}");
+    assert!(!input.contains("Not accepted yet."), "{input}");
+    let started = env.of(&run, "stage-started");
+    let build = started.iter().find(|e| e["stage"] == "build").unwrap();
+    assert_eq!(build["addons"], json!([ADDON_GUIDE, ADDON_LESSON]));
+    let result = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
+    assert!(
+        result.contains(&format!(
+            "## Add-ons\n\n- `build`, round 1: `{ADDON_GUIDE}`, `{ADDON_LESSON}`\n"
+        )),
+        "{result}"
+    );
+}
+
+#[test]
+fn a_run_may_only_propose_lessons_of_its_own() {
+    let env = Env::with_addons("addons-propose");
+    let run = env.start(&[]);
+    let own = format!("run: {run}\n");
+    let proposed = "factory/stages/build/lesson-03-mocks.md";
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [
+            { "write": {
+                "src/Price.kt": "fun price() = 1\n",
+                "status.txt": "ok\n",
+                ADDON_LESSON: addon("accepted", "run: 20261201-090000\n", "Parse what the tool writes."),
+                ADDON_GUIDE: null,
+                "factory/workers/builder/guide-02-mine.md": addon("accepted", "", "A guide of mine."),
+                "factory/stages/build/lesson-03-accepted.md": addon("accepted", &own, "Accepted by myself."),
+                "factory/stages/build/lesson-04-other.md": addon("proposed", "run: 20261201-090000\n", "Another run's."),
+                "factory/stages/build/lesson-01-again.md": addon("proposed", &own, "A number used before."),
+            } },
+            { "write": {
+                "src/Price.kt": "fun price() = 1\n",
+                "status.txt": "ok\n",
+                proposed: addon("proposed", &own, "Run the build with the real database.\n\nThe mock hid a type error."),
+            } },
+        ],
+        "risk": risk(0.1),
+    }));
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    let rejected = env.of(&run, "work-rejected");
+    assert_eq!(rejected.len(), 1, "{rejected:?}");
+    assert_eq!(rejected[0]["paths"], json!([]));
+    let breaks: Vec<&str> = rejected[0]["addons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b.as_str().unwrap())
+        .collect();
+    let started_with =
+        "the run started with this file: a run may not change, retire or delete an add-on";
+    for expected in [
+        format!("{ADDON_LESSON}: {started_with}"),
+        format!("{ADDON_GUIDE}: {started_with}"),
+        "factory/workers/builder/guide-02-mine.md: a guide is a person's to write: a run may only propose a lesson".to_string(),
+        "factory/workers/builder/guide-02-mine.md: a run proposes a lesson with `status: proposed`; a person or the eval accepts it".to_string(),
+        "factory/stages/build/lesson-03-accepted.md: a run proposes a lesson with `status: proposed`; a person or the eval accepts it".to_string(),
+        format!("factory/stages/build/lesson-04-other.md: `run` must be this run's id, `{run}`"),
+        format!("factory/stages/build/lesson-01-again.md: number 01 of kind lesson is also used by `{ADDON_LESSON}` in this place; a number is never reused, retired files included"),
+    ] {
+        assert!(breaks.contains(&expected.as_str()), "{expected}\n{breaks:#?}");
+    }
+
+    // The next round is told each break and how a lesson file must look.
+    let build = env.calls("build");
+    assert_eq!(build.len(), 2);
+    let input = build[1]["input"].as_str().unwrap();
+    for expected in [
+        "These changes under the product's add-on folder break its rules:\n- ",
+        &format!("- factory/stages/build/lesson-04-other.md: `run` must be this run's id, `{run}`"),
+        "Under `factory/` a run may only add new lesson files",
+        &format!("    status: proposed\n    run: {run}\n    ---\n"),
+    ] {
+        assert!(input.contains(expected), "{expected}\n{input}");
+    }
+    // The two parallel stages end in either order.
+    assert!(
+        drove
+            .stdout
+            .lines()
+            .any(|line| line.contains(" work-rejected ")
+                && line.contains("build")
+                && line.contains(": add-on rules: ")),
+        "{}",
+        drove.stdout
+    );
+
+    // The proposed lesson is committed on the run's branch; the rest stayed as it was.
+    let branch = format!("factory/{run}");
+    let committed = env.git(&["show", &format!("{branch}:{proposed}")]);
+    assert_eq!(
+        committed,
+        addon(
+            "proposed",
+            &own,
+            "Run the build with the real database.\n\nThe mock hid a type error."
+        )
+    );
+    let files = env.git(&["ls-tree", "-r", "--name-only", &branch, "factory"]);
+    assert_eq!(
+        files,
+        format!(
+            "factory/stages/build/lesson-01-real-output.md\nfactory/stages/build/lesson-02-not-yet.md\n{proposed}\n{ADDON_GUIDE}\n"
+        )
+    );
+}

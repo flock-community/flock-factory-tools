@@ -401,8 +401,13 @@ fn start(
         (None, None) => return Err(Fail::usage("give --idea or --input")),
     };
     let synced = synced_for_start(&repo, &factory)?;
+    let seam = |e: runtime::SeamError| Fail::usage(e.to_string());
+    // The add-ons are read at the commit the branch is cut at, not from the working tree.
+    let commit = runtime::head_commit(&repo).map_err(seam)?;
+    let addons = start_addons(&repo, &commit, &factory)?;
     // DESIGN §3: after `run start` a run reads nothing that can change under it.
     let keep = runtime::Keep {
+        addons,
         factory: factory_dir.clone(),
         synced: if synced {
             let files =
@@ -412,7 +417,6 @@ fn start(
             None
         },
     };
-    let seam = |e: runtime::SeamError| Fail::usage(e.to_string());
     runtime::check_identity(&repo).map_err(seam)?;
     runtime::exclude_run_directory(&repo).map_err(seam)?;
 
@@ -457,7 +461,9 @@ fn start(
             Err(error) => return Err(error.into()),
         }
     };
-    if let Err(error) = GitWorkspace::create(&repo, &format!("factory/{id}"), &store.worktree()) {
+    if let Err(error) =
+        GitWorkspace::create_at(&repo, &format!("factory/{id}"), &store.worktree(), &commit)
+    {
         // A run without its worktree can't be driven; leave nothing that looks like one.
         let _ = fs::remove_dir_all(store.dir());
         return Err(Fail::usage(error.to_string()));
@@ -472,6 +478,32 @@ fn start(
         );
     }
     Ok(0)
+}
+
+/// Profile §9: the accepted add-ons at `commit`, or a refusal that lists every break. None
+/// without `x-addons` or without the folder.
+fn start_addons(
+    repo: &Path,
+    commit: &str,
+    factory: &Factory,
+) -> Result<Vec<(String, Vec<u8>)>, Fail> {
+    let Some(root) = factory.addons.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let mut paths = vec![root];
+    paths.extend(profile::CODEOWNERS);
+    let files = runtime::files_at(repo, commit, &paths).map_err(|e| Fail::usage(e.to_string()))?;
+    runtime::accepted_addons(factory, &files).map_err(|breaks| {
+        let list: Vec<String> = breaks.iter().map(|b| format!("- {b}")).collect();
+        Fail(
+            1,
+            format!(
+                "the add-on folder `{root}/` at {} breaks the rules of profile §9; fix and commit it, then start again (`factory doctor` lists the same):\n{}",
+                &commit[..commit.len().min(12)],
+                list.join("\n")
+            ),
+        )
+    })
 }
 
 /// DESIGN §4: when the repository was synced, a run starts only from what `sync` wrote, for
@@ -1240,10 +1272,19 @@ fn describe_with(record: &Record, went: Option<String>) -> String {
             stages,
             moved,
             paths,
+            addons,
         } => {
             let why = match moved {
                 Some(found) => format!("the head moved to {}", short(found)),
-                None => format!("not theirs to write: {}", paths.join(", ")),
+                None if addons.is_empty() => {
+                    format!("not theirs to write: {}", paths.join(", "))
+                }
+                None if paths.is_empty() => format!("add-on rules: {}", addons.join("; ")),
+                None => format!(
+                    "not theirs to write: {}; add-on rules: {}",
+                    paths.join(", "),
+                    addons.join("; ")
+                ),
             };
             format!("work-rejected {}: {why}", stages.join(", "))
         }

@@ -9,6 +9,7 @@ const GLOSSARY: &str = include_str!("../templates/GLOSSARY.md");
 const PRODUCT_BRIEF: &str = include_str!("../templates/product-brief.md");
 const AGENTS: &str = include_str!("../templates/AGENTS.md");
 const CODEOWNERS_HEAD: &str = include_str!("../templates/CODEOWNERS");
+const ADDONS_README: &str = include_str!("../templates/addons-README.md");
 
 /// What `init` did with one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,15 +21,26 @@ pub enum Written {
 }
 
 /// The text of each file `init` writes, by repository-relative path, in the order written.
-/// `protected` holds the paths the synced factory denies to every worker, when there is one.
-pub fn templates(protected: Option<&[String]>) -> Vec<(&'static str, String)> {
-    vec![
-        ("docs/adr/README.md", ADR_README.to_string()),
-        ("GLOSSARY.md", GLOSSARY.to_string()),
-        ("docs/product-brief.md", PRODUCT_BRIEF.to_string()),
-        ("AGENTS.md", AGENTS.to_string()),
-        (".github/CODEOWNERS", codeowners(protected)),
-    ]
+/// `protected` holds the paths the synced factory denies to every worker, when there is one,
+/// and `addons` its add-on folder (`x-addons.path`), when it has one.
+pub fn templates(protected: Option<&[String]>, addons: Option<&str>) -> Vec<(String, String)> {
+    let mut files = vec![
+        ("docs/adr/README.md".to_string(), ADR_README.to_string()),
+        ("GLOSSARY.md".to_string(), GLOSSARY.to_string()),
+        (
+            "docs/product-brief.md".to_string(),
+            PRODUCT_BRIEF.to_string(),
+        ),
+        ("AGENTS.md".to_string(), AGENTS.to_string()),
+        (
+            ".github/CODEOWNERS".to_string(),
+            codeowners(protected, addons),
+        ),
+    ];
+    if let Some(root) = addons {
+        files.push((format!("{root}/README.md"), ADDONS_README.to_string()));
+    }
+    files
 }
 
 /// The lines of a template a person must fill in: those with a `<…>` placeholder, outside
@@ -48,8 +60,15 @@ pub fn placeholders(template: &str) -> Vec<&str> {
         .collect()
 }
 
-fn codeowners(protected: Option<&[String]>) -> String {
+fn codeowners(protected: Option<&[String]>, addons: Option<&str>) -> String {
     let mut text = CODEOWNERS_HEAD.to_string();
+    if let Some(root) = addons {
+        // Profile §9: a review add-on decides what a review lets through.
+        text.push_str(&format!(
+            "#\n# The product's add-ons; a review place must have an owner:\n# {} @your-team\n",
+            owner_pattern(&format!("{root}/**"))
+        ));
+    }
     match protected {
         Some(paths) if !paths.is_empty() => {
             text.push_str(
@@ -59,9 +78,10 @@ fn codeowners(protected: Option<&[String]>) -> String {
                 text.push_str(&format!("# {} @your-team\n", owner_pattern(path)));
             }
         }
-        _ => {
+        _ if addons.is_none() => {
             text.push_str("#\n# For example:\n# /docs/adr/ @your-team\n");
         }
+        _ => {}
     }
     text
 }
@@ -79,10 +99,14 @@ fn owner_pattern(pattern: &str) -> String {
 }
 
 /// Writes every template whose file is missing; an existing file, also an empty one, is kept.
-pub fn init(repo: &Path, protected: Option<&[String]>) -> io::Result<Vec<Written>> {
+pub fn init(
+    repo: &Path,
+    protected: Option<&[String]>,
+    addons: Option<&str>,
+) -> io::Result<Vec<Written>> {
     let mut done = Vec::new();
-    for (relative, text) in templates(protected) {
-        let path = repo.join(relative);
+    for (relative, text) in templates(protected, addons) {
+        let path = repo.join(&relative);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -90,10 +114,10 @@ pub fn init(repo: &Path, protected: Option<&[String]>) -> io::Result<Vec<Written
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
                 file.write_all(text.as_bytes())?;
-                done.push(Written::Wrote(relative.to_string()));
+                done.push(Written::Wrote(relative));
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                done.push(Written::Kept(relative.to_string()));
+                done.push(Written::Kept(relative));
             }
             Err(error) => {
                 return Err(io::Error::new(
@@ -117,7 +141,7 @@ mod tests {
             ".github/**".to_string(),
             "secrets.txt".to_string(),
         ];
-        let text = codeowners(Some(&paths));
+        let text = codeowners(Some(&paths), None);
         assert!(text.contains("\n# /config/lint/** @your-team\n"));
         assert!(text.contains("\n# /.github/** @your-team\n"));
         assert!(text.contains("\n# secrets.txt @your-team\n"));
@@ -130,18 +154,18 @@ mod tests {
             "**/detekt.yml".to_string(),
             "**/src/main/resources/db/migration/**".to_string(),
         ];
-        let text = codeowners(Some(&paths));
+        let text = codeowners(Some(&paths), None);
         assert!(text.contains("\n# **/detekt.yml @your-team\n"), "{text}");
         assert!(text.contains("\n# **/src/main/resources/db/migration/** @your-team\n"));
         let text = text.replace("# **", "**");
         for path in &paths {
-            assert!(crate::codeowners::owns(&text, path, true), "{path}");
+            assert!(profile::owns(&text, path, true), "{path}");
         }
     }
 
     #[test]
     fn codeowners_without_a_factory_is_generic() {
-        let text = codeowners(None);
+        let text = codeowners(None, None);
         assert!(text.contains("# /docs/adr/ @your-team\n"));
         assert!(text.lines().all(|l| l.starts_with('#')), "{text}");
     }
@@ -149,9 +173,9 @@ mod tests {
     #[test]
     fn uncommented_example_lines_give_owners() {
         let paths = vec!["config/lint/**".to_string(), ".github/**".to_string()];
-        let text = codeowners(Some(&paths)).replace("# /", "/");
+        let text = codeowners(Some(&paths), None).replace("# /", "/");
         for path in &paths {
-            assert!(crate::codeowners::owns(&text, path, true), "{path}");
+            assert!(profile::owns(&text, path, true), "{path}");
         }
     }
 }

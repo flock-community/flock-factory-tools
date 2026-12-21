@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/flock-community/open-factory-profile/main/schema/addon.schema.json",
+  "title": "Header of a product add-on file — Open Factory Profile 0.1, section 9. The kind comes from the file name: a lesson validates against $defs/lesson, a guide or an example against $defs/standing.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/lesson"
+    },
+    {
+      "$ref": "#/$defs/standing"
+    }
+  ],
+  "$defs": {
+    "status": {
+      "enum": [
+        "proposed",
+        "accepted",
+        "retired"
+      ]
+    },
+    "lesson": {
+      "type": "object",
+      "required": [
+        "status",
+        "run"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "run": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The run the lesson came from"
+        },
+        "ticket": {
+          "type": "string",
+          "minLength": 1,
+          "description": "That run's ticket, when it had one"
+        }
+      }
+    },
+    "standing": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/status"
+        }
+      }
+    }
+  }
+}

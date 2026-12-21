@@ -6,15 +6,15 @@
 //! Not handled: `[...]` character classes, `\` escapes, and GitHub's rule that `dir/*` covers
 //! only the files directly in `dir`: here it also covers the directories in it.
 
-use claude_code::matches;
+use crate::pattern::{literal_path, matches};
 
 /// Where GitHub looks, in its order: the first file found is the one that counts.
-pub const LOCATIONS: [&str; 3] = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
+pub const CODEOWNERS: [&str; 3] = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
 
 /// Whether the file's text gives every path under `pattern`'s literal part an owner.
 /// `is_dir` says whether that literal part is a directory.
 pub fn owns(codeowners: &str, pattern: &str, is_dir: bool) -> bool {
-    let base = crate::rules::literal_path(pattern);
+    let base = literal_path(pattern);
     let mut owned = false;
     for line in codeowners.lines() {
         let line = line.trim();

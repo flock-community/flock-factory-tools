@@ -341,6 +341,7 @@ fn a_close_that_reaches_the_machine_after_the_run_ended_is_kept_until_it_is_publ
     let events = runtime::machine::handle(
         &factory,
         &state,
+        &[],
         runtime::machine::Fact::Closed(closed.clone()),
     )
     .unwrap();
@@ -349,8 +350,13 @@ fn a_close_that_reaches_the_machine_after_the_run_ended_is_kept_until_it_is_publ
     let mut published = state.clone();
     published.published = true;
     assert!(
-        runtime::machine::handle(&factory, &published, runtime::machine::Fact::Closed(closed))
-            .is_err()
+        runtime::machine::handle(
+            &factory,
+            &published,
+            &[],
+            runtime::machine::Fact::Closed(closed)
+        )
+        .is_err()
     );
 }
 

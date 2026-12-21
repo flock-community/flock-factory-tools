@@ -55,6 +55,8 @@ pub struct Factory {
     pub skill_sources: Option<Value>,
     /// `x-tags`, in the order written; empty when omitted.
     pub tags: Vec<TagDefinition>,
+    /// `x-addons.path`: the product's add-on folder, from its root; `None` without `x-addons`.
+    pub addons: Option<String>,
 }
 
 impl Factory {

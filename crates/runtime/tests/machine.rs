@@ -106,6 +106,7 @@ fn factory(start: Edges, stages: Vec<Stage>) -> Factory {
         learning: None,
         skill_sources: None,
         tags: Vec::new(),
+        addons: None,
     }
 }
 
@@ -191,7 +192,7 @@ impl Sim {
     }
 
     fn try_feed(&mut self, fact: Fact) -> Result<(), Refusal> {
-        for event in handle(&self.factory, &self.state, fact)? {
+        for event in handle(&self.factory, &self.state, &[], fact)? {
             self.state.apply(&event);
             self.events.push(event);
         }
@@ -208,7 +209,7 @@ impl Sim {
     /// the machine's own steps are done on the way.
     fn step(&mut self) -> Decision {
         loop {
-            match decide(&self.factory, &self.state) {
+            match decide(&self.factory, &self.state, &[]) {
                 Decision::Begin => self.feed(Fact::Began { head: "c0".into() }),
                 Decision::Commit { .. } => {
                     self.commits += 1;

@@ -9,9 +9,10 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use profile::{Check, Factory};
+use profile::{Addon, Check, Factory};
 use serde_json::{Value, json};
 
+use crate::addons::{kept_addons, proposal_breaks};
 use crate::error::Error;
 use crate::event::{CheckResult, Record};
 use crate::input::{hunks_input, review_input, run_context, since_verdict_input, stage_ending};
@@ -75,6 +76,8 @@ type Observer<'a> = Box<dyn FnMut(&Record) + 'a>;
 /// Drives one run.
 pub struct Driver<'a> {
     factory: &'a Factory,
+    /// The product's accepted add-ons, as the run kept them at `run start`.
+    addons: Vec<Addon>,
     store: Store,
     seams: Seams<'a>,
     state: RunState,
@@ -99,8 +102,10 @@ impl<'a> Driver<'a> {
                 given: format!("{} {}", factory.name, factory.version),
             });
         }
+        let addons = kept_addons(factory, &store.addons_copy())?;
         Ok(Driver {
             factory,
+            addons,
             store,
             seams,
             state,
@@ -232,7 +237,7 @@ impl<'a> Driver<'a> {
                 return Ok(Progress::Interrupted);
             }
             self.ingest()?;
-            match machine::decide(self.factory, &self.state) {
+            match machine::decide(self.factory, &self.state, &self.addons) {
                 Decision::Begin => {
                     let head = seams.workspace.head().map_err(seam("workspace"))?;
                     self.diff(&head, &head)?;
@@ -319,22 +324,26 @@ impl<'a> Driver<'a> {
             self.fact(Fact::Rejected {
                 moved: Some(found),
                 paths: Vec::new(),
+                addons: Vec::new(),
             })?;
             return Ok(());
         }
         let workers = machine::ended_workers(self.factory, &self.state);
         let rules = self.seams.write_rules;
-        let uncovered: Vec<String> = workspace
-            .changes()
-            .map_err(seam("workspace"))?
-            .into_iter()
+        let changes = workspace.changes().map_err(seam("workspace"))?;
+        let uncovered: Vec<String> = changes
+            .iter()
             .filter(|path| !workers.iter().any(|(_, w)| rules.covers(w, path)))
+            .cloned()
             .collect();
-        if !uncovered.is_empty() {
+        let addons = proposal_breaks(self.factory, &self.state, &changes, workspace)
+            .map_err(seam("workspace"))?;
+        if !uncovered.is_empty() || !addons.is_empty() {
             workspace.restore().map_err(seam("workspace"))?;
             self.fact(Fact::Rejected {
                 moved: None,
                 paths: uncovered,
+                addons,
             })?;
             return Ok(());
         }
@@ -388,7 +397,7 @@ impl<'a> Driver<'a> {
     /// Hands a fact to the machine and writes what follows from it: first the events, then
     /// the snapshot. Returns how many events that were.
     fn fact(&mut self, fact: Fact) -> Result<usize, Error> {
-        let events = machine::handle(self.factory, &self.state, fact)?;
+        let events = machine::handle(self.factory, &self.state, &self.addons, fact)?;
         if events.is_empty() {
             return Ok(0);
         }

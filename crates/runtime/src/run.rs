@@ -46,6 +46,9 @@ pub struct Keep {
     pub factory: PathBuf,
     /// A directory and paths relative to it, copied to the same paths under `synced/`.
     pub synced: Option<(PathBuf, Vec<String>)>,
+    /// The accepted add-ons of the commit the run starts from, by path from the product
+    /// repository's root, written to the same paths under `addons/`.
+    pub addons: Vec<(String, Vec<u8>)>,
 }
 
 /// Copies each of `paths`, relative to `from`, to the same path under `to`.
@@ -96,6 +99,13 @@ fn keep(store: &Store, keep: &Keep) -> Result<(), Error> {
     copy_tree(&keep.factory, &store.factory_copy())?;
     if let Some((root, paths)) = &keep.synced {
         keep_files(root, paths, &store.synced_copy())?;
+    }
+    for (relative, bytes) in &keep.addons {
+        let target = store.addons_copy().join(relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(io_at(parent))?;
+        }
+        fs::write(&target, bytes).map_err(io_at(&target))?;
     }
     Ok(())
 }

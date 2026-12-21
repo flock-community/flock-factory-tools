@@ -113,6 +113,9 @@ pub enum Event {
         session: String,
         /// Why it starts.
         mode: StartMode,
+        /// The add-ons the start was given, by path; absent in older runs and when none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        addons: Vec<String>,
     },
     /// A stage's worker has exited.
     WorkerExited {
@@ -191,6 +194,10 @@ pub enum Event {
         moved: Option<String>,
         /// Changed paths that no write rule of these stages covers.
         paths: Vec<String>,
+        /// What the changes under the add-on folder break, as `path: rule`; absent in older
+        /// runs.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        addons: Vec<String>,
     },
     /// The quiet point's commit.
     Committed {

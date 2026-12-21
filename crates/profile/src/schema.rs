@@ -41,6 +41,7 @@ const PROFILE_WORKER: &str = include_str!("../spec/open-factory-profile/schema/w
 const PROFILE_TASK: &str =
     include_str!("../spec/open-factory-profile/schema/benchmark-task.schema.json");
 const PROFILE_SKILL: &str = include_str!("../spec/open-factory-profile/schema/skill.schema.json");
+const PROFILE_ADDON: &str = include_str!("../spec/open-factory-profile/schema/addon.schema.json");
 
 /// One schema failure: where in the instance, and what failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +83,7 @@ fn registry() -> &'static Registry<'static> {
             ("worker.schema.json", PROFILE_WORKER),
             ("benchmark-task.schema.json", PROFILE_TASK),
             ("skill.schema.json", PROFILE_SKILL),
+            ("addon.schema.json", PROFILE_ADDON),
         ] {
             resources.push((format!("{PROFILE_BASE}{name}"), json(text)));
         }
@@ -110,6 +112,8 @@ struct Validators {
     worker: Validator,
     task: Validator,
     skill: Validator,
+    lesson: Validator,
+    standing: Validator,
 }
 
 fn validators() -> &'static Validators {
@@ -119,7 +123,15 @@ fn validators() -> &'static Validators {
         worker: compile(&json(PROFILE_WORKER)).expect("worker schema compiles"),
         task: compile(&json(PROFILE_TASK)).expect("benchmark task schema compiles"),
         skill: compile(&json(PROFILE_SKILL)).expect("skill schema compiles"),
+        lesson: compile(&addon_def("lesson")).expect("lesson header schema compiles"),
+        standing: compile(&addon_def("standing")).expect("guide header schema compiles"),
     })
+}
+
+/// The add-on schema's `oneOf` can't tell a lesson from a guide; the file name can, so each
+/// header is held to its own `$defs` entry.
+fn addon_def(name: &str) -> Value {
+    serde_json::json!({ "$ref": format!("{PROFILE_BASE}addon.schema.json#/$defs/{name}") })
 }
 
 /// Validate `factory.yaml` against the profile's factory schema.
@@ -140,6 +152,19 @@ pub(crate) fn validate_task(task: &Value) -> Vec<SchemaError> {
 /// Validate a `SKILL.md` frontmatter against the profile's skill schema.
 pub(crate) fn validate_skill(frontmatter: &Value) -> Vec<SchemaError> {
     run(&validators().skill, frontmatter)
+}
+
+/// Validate an add-on's header: a lesson's, or a guide's or an example's (`standing`).
+pub(crate) fn validate_addon(header: &Value, lesson: bool) -> Vec<SchemaError> {
+    let validators = validators();
+    run(
+        if lesson {
+            &validators.lesson
+        } else {
+            &validators.standing
+        },
+        header,
+    )
 }
 
 fn run(validator: &Validator, instance: &Value) -> Vec<SchemaError> {

@@ -102,6 +102,12 @@ impl Store {
         self.dir.join("synced")
     }
 
+    /// `addons/`: the accepted add-ons of the commit the run started from, at their paths in
+    /// the product repository.
+    pub fn addons_copy(&self) -> PathBuf {
+        self.dir.join("addons")
+    }
+
     /// Where the run's factory is loaded from: its own copy, or, for a run created before runs
     /// kept one, the directory recorded at `run start`, as it is now.
     pub fn factory_dir(&self, state: &RunState) -> PathBuf {

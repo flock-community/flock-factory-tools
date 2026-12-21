@@ -170,7 +170,37 @@ fn body(state: &RunState, records: &[Record], review: &str, published: bool) -> 
 
     body.push_str("\n## Review\n\n");
     body.push_str(&review_summary(review));
+    body.push_str(&addons_given(records));
     body
+}
+
+/// Profile §9: what each start was given, so the eval can tell which add-ons help.
+fn addons_given(records: &[Record]) -> String {
+    let mut text = String::from("\n## Add-ons\n\n");
+    let mut any = false;
+    for record in records {
+        if let Event::StageStarted {
+            stage,
+            round,
+            launch,
+            addons,
+            ..
+        } = &record.event
+            && !addons.is_empty()
+        {
+            any = true;
+            let mut what = format!("`{stage}`, round {round}");
+            if *launch > 1 {
+                let _ = write!(what, ", start {launch}");
+            }
+            let paths: Vec<String> = addons.iter().map(|path| format!("`{path}`")).collect();
+            let _ = writeln!(text, "- {what}: {}", paths.join(", "));
+        }
+    }
+    if !any {
+        text.push_str("None.\n");
+    }
+    text
 }
 
 /// What the last publication left on the remote, in words: the branch, the pull request and
