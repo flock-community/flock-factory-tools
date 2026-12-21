@@ -226,7 +226,7 @@ Claude Code gives a hook nothing a model couldn't set itself (`CLAUDECODE` is se
 - add-ons: with `x-addons`, the folder exists (the factory's write rule for proposing a lesson names it) and has no rule break, read from the working tree by the reader `run start` uses, review places without an owner included; without `x-addons` it passes with "none";
 - a lock file next to every dependency manifest it knows (Gradle, npm, Cargo, Go, Python);
 - no secrets in the history (`gitleaks git`; a fail lists each finding as file, line and rule, never the secret; not installed is a fail that says how to get it);
-- isolation: always passes, and says what keeps a worker from the rest of the machine (today: nothing; section 8).
+- isolation: always passes, and says what keeps a worker from the rest of the machine: the kind a run started here would get (section 8).
 
 `factory init [<repo>]` writes the files doctor misses from templates: `docs/adr/README.md`, `GLOSSARY.md`, `docs/product-brief.md`, `AGENTS.md`, `CODEOWNERS`, and for a synced factory with `x-addons`, `<path>/README.md` (what the folder is, the three levels, the three kinds, that only accepted files are loaded and that a person accepts a lesson by changing its status) with a `CODEOWNERS` line for `<path>/**`, in the form and for the owner of the protected paths. It never overwrites and says what it wrote and what it left. The Flock Kotlin stack (detekt rules, Byterails, Wirespec, KMapper) is **not** part of init: that's `flock-kotlin-conventions`.
 
@@ -305,13 +305,30 @@ An audit against OFS v0.2.0 and the profile (2026-12-21) found the run semantics
 
 **Isolation is not the tools' and not the factory's** (profile §12). An OFS runner names the environment a worker needs; `factory validate` checks the file and its schema, and nothing starts a container or a virtual machine. A run executes on the machine where `factory run drive` is called: that machine is the boundary to everything outside the run. `factory doctor` says so.
 
-**A worker is not yet isolated from the driver.** A worker's process and the checks run as the user who drives, with that user's environment and home. A command a worker may run that executes code (a build) can therefore read the user's credentials and write the run's own files, answers included, and the quiet point sees neither. Deny rules and the write check stop a worker that follows its tools; they do not stop code it runs. Until this is closed (open decision below) a run is only as safe as the machine it is on: drive on a throwaway machine with only the credentials a run needs.
+**A worker is confined by the runtime** (decided 2026-12-21 from experiments with Claude Code 2.1.353; not built yet). Until it is built a worker's process and the checks run as the user who drives, with that user's environment and home: a build a worker may run can read the user's credentials and write the run's own files, answers included. Deny rules and the write check stop a worker that follows its tools; they do not stop code it runs.
+
+Every worker process and every `run` check starts through one function, and that function puts it in the confinement the run was started with: `factory run start --isolation <kind>`, kept in the run's state, used by `drive`, `resume` and the eval, and named in `result.md`. Two kinds:
+
+- `bwrap`, on Linux, the default where bubblewrap is installed. The whole process tree runs in it. The machine is read-only. Writable are the run's worktree without its `.claude/`, a temporary folder of its own, Claude Code's session folder (a resumed session needs it) and each folder given with `--writable` (a build cache such as `~/.gradle`). The user's credential folders are empty there (`~/.ssh`, `~/.config/gh`, `~/.git-credentials`, `~/.aws` and the like). The environment is a list, not the driver's: a base the tools name, the secrets the factory names for that worker, and each name given with `--env`. The product's `.git` is read-only, so a worker cannot commit whatever its rules allow. The process tree gets its own process ids and ends with its start, so a build daemon does not outlive a stage.
+- `none`: as today. It must be asked for. Where bubblewrap is missing, `run start` without `--isolation none` refuses and says how to install it; the doctor's isolation item names the kind a run would get.
+
+**The review log is the driver's to write.** With a read-only `.git`, `factory review append` inside a worker cannot write the log's ref. Under confinement it puts the event in a folder only that start can write and waits for the answer; the driver checks and appends it as that stage's worker and writes the refusal or the acceptance back. Who wrote an event then follows from which start's folder it came through, not from a walk up the process tree, and a build that a worker runs can write events as that worker and as nobody else. Reading the log needs no driver.
+
+**What confinement does not do.** The network is the machine's: `networkPolicy` stays read and not enforced. The rest of the machine stays readable apart from the hidden folders. It is not a virtual machine: a kernel bug is not in its way. A container or a virtual machine per run is a third kind behind the same function, to build when a machine without bubblewrap (macOS) must drive; the factory and the specs know nothing of any kind.
+
+Rejected, each for what the experiments showed:
+
+- *Claude Code's own sandbox.* It confines the shell commands of a worker and nothing else: the checks the driver runs itself execute the same code outside it. Without bubblewrap it ran every command unconfined and exited 0, and in a cloud container its own "fail if unavailable" setting was overridden. It leaves the product's `.git` writable. `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, meant to hide credentials, switched the write limits off. Inside bubblewrap it starts and then fails every command with exit 0, so the runtime leaves it off.
+- *A second Unix user.* Needs root and set-up on every machine, and hides no file the first user can read.
+- *Making the log's storage writable for the worker* (the product's `.git`, or a repository of its own for the log). Git runs hooks and configured commands from a repository; the driver would run what a worker's build planted there.
 
 **Refused by `factory validate`, because the tools can't do them:** a nested scope, an imported scope, `blueprint.extends`; a `harness.type` other than `claude-code`; `reasoningLevel`; a hook source whose `repository` is not attached to the factory (OFS has no way to say which attached repository holds the factory, so the hook directory must also exist in the factory tree). `factory sync` refuses two skills of one name, a worker's and a factory-wide one included: OFS gives the worker's copy precedence, and one shared `.claude/skills/` cannot.
 
 **Validated, and not run:** automations, webhooks, scorers and runners are checked against their OFS schemas (duplicate keys included) and against the names they refer to. The tools start nothing from them, and `validate` says once which of these a factory has.
 
-**Read, and not enforced:** `secrets` (the doctor checks that each named one is set where the run is driven; nothing is injected or withheld), `harness.auth` (a worker's Claude Code uses the credentials of the environment it is driven in, whatever the source says), `networkPolicy`, `requiredRepos` beyond its names, hook `onAsk`. `strict` on a hook source: see the open decision.
+**Read, and not enforced:** `secrets` (the doctor checks that each named one is set where the run is driven; nothing is injected or withheld), `harness.auth` (a worker's Claude Code uses the credentials of the environment it is driven in, whatever the source says), `networkPolicy`, `requiredRepos` beyond its names.
+
+**`strict` on a hook source** (decided 2026-12-21; not built yet): `factory sync` writes `"onFailure": "block"` on every hook command of a source with `strict: true`. Seen on Claude Code 2.1.353: a hook that exits 1, whose command is missing or that runs past its timeout then denies the action; without the key each of the three let it through. A hook that exits 0 and prints something Claude Code cannot read is not a failure to it, so a strict hook must decide by its exit code. A source that cannot load already fails `sync`. `onAsk: deny` is what `dontAsk` does; `onAsk: fail_run` is refused by `factory validate`.
 
 ## Technology
 
@@ -323,10 +340,7 @@ M1 ORF → M2 thin profile → M3 runtime → M4 headless workers and control ro
 
 ## Open decisions
 
-Open:
-
-- How a worker is kept from the driver's files and the user's credentials (section 8). Candidates: Claude Code's own sandbox for shell commands, a second Unix user, a container or virtual machine per worker behind one seam. To decide after reading what Claude Code's sandbox covers.
-- `strict` on a hook source. OFS wants a hook that errors or times out to deny the action; Claude Code denies only on exit 2. Candidates: a wrapper that `factory sync` puts around every hook command and that turns any failure into a deny, or refusing `strict: true`.
+Worker isolation and hook `strict` are decided in section 8 and wait to be built.
 
 Settled:
 
