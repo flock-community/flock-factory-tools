@@ -275,10 +275,12 @@ It answers one question with numbers: is the factory at `head` worse than at `ba
 2. The product repository of the task's starting ref is cloned from the local path `--repo` gives for it, and the clone is put at the task's commit. Nothing is fetched from a network, and the clone has no remote, so a trial can't push. A task whose repository has no `--repo` fails the eval before any trial.
 3. `factory sync` of that factory into the clone, committed there. Then a run is created that enters at the suite's `stage` with the task's `prompt` as input, and driven with a publisher that does nothing.
 4. The run is driven until it is done, has failed, or waits for a person. Waiting ends the trial as `escalated`; nothing answers.
-5. For a run that is done: the task's `x-hidden-tests` are copied into the worktree, then its `x-check` runs there with the runtime's own check runner. The trial passed when every check passed.
+5. For a run that is done: the run's branch is checked out in the clone (the driver removes the worktree when a run ends), the task's `x-hidden-tests` are copied in, then its `x-check` runs there with the runtime's own check runner. The trial passed when every check passed.
 6. The trial's result is one JSON file: passed, how the run ended, restarts (starts of a stage after its first), escalations, cost, turns, minutes, the checks with their output on failure, the add-ons each start was given, and where the run's files are.
 
-**Results are kept and reused.** A trial is identified by the hash of the factory's tree, the task's file and hidden tests, the starting commit and its number (1 to `runs`). Under `--out` (default `.factory/eval/` where it is called) a finished trial of the same identity is not run again, so the base of yesterday's eval is today's for free, and an eval that was cut off goes on where it stopped. `--fresh` runs everything again. Trials run one at a time: each is already several workers and a Gradle build.
+**Both versions run the same tasks:** the suite, its tasks and their hidden tests are read from `head`. `x-learning.accept.suite` names a suite by its slug, the folder's name.
+
+**Results are kept and reused.** A trial is identified by the hash of what a run reads of the factory (its tree without `benchmarks/` and without the markdown files at its root), the task's file and hidden tests, the starting commit and its number (1 to `runs`). Under `--out` (default `.factory/eval/` where it is called) a finished trial of the same identity is not run again, so the base of yesterday's eval is today's for free, and an eval that was cut off goes on where it stopped. `--fresh` runs everything again. Trials run one at a time: each is already several workers and a Gradle build.
 
 **The report** is written as `report.json` and `report.md`, and the markdown goes to stdout: per task and per version the pass rate and the means of restarts, escalations, cost, turns and minutes; the trials that did not pass with their reason; and the verdict by the rule of `x-learning.accept`, as the profile defines worse (any drop of a task's pass rate). Exit 0 when the rule holds, 1 when it doesn't, 2 when the eval could not run.
 
@@ -295,6 +297,20 @@ It answers one question with numbers: is the factory at `head` worse than at `ba
 
 The eval is what accepts a promotion: a lesson that moves up from a product to the factory is a pull request there, and it merges on this report's verdict or a person's.
 
+## 8. What the tools do not do
+
+An audit against OFS v0.2.0 and the profile (2026-12-21) found the run semantics implemented and tested, and the gaps below. The rule for each: what a run depends on is done or refused loudly; nothing is accepted silently.
+
+**Isolation is not the tools' and not the factory's** (profile §12). An OFS runner names the environment a worker needs; `factory validate` checks the file and its schema, and nothing starts a container or a virtual machine. A run executes on the machine where `factory run drive` is called: that machine is the boundary to everything outside the run. `factory doctor` says so.
+
+**A worker is not yet isolated from the driver.** A worker's process and the checks run as the user who drives, with that user's environment and home. A command a worker may run that executes code (a build) can therefore read the user's credentials and write the run's own files, answers included, and the quiet point sees neither. Deny rules and the write check stop a worker that follows its tools; they do not stop code it runs. Until this is closed (open decision below) a run is only as safe as the machine it is on: drive on a throwaway machine with only the credentials a run needs.
+
+**Refused by `factory validate`, because the tools can't do them:** a nested scope, an imported scope, `blueprint.extends`; a `harness.type` other than `claude-code`; `reasoningLevel`; a hook source whose `repository` is not attached to the factory or is not the factory's own.
+
+**Validated, and not run:** automations, webhooks, scorers and runners are checked against their OFS schemas (duplicate keys included) and against the names they refer to. The tools start nothing from them, and `validate` says once which of these a factory has.
+
+**Read, and not enforced:** `secrets` (the doctor checks that each named one is set where the run is driven; nothing is injected or withheld), `networkPolicy`, `requiredRepos` beyond its names, hook `onAsk`. `strict` on a hook source: see the open decision.
+
 ## Technology
 
 Rust, stable toolchain pinned in `rust-toolchain.toml`, one Cargo workspace. One crate per component, plus `cli`; the ORF crates depend on no other crate in the workspace. JSON with `serde_json`, keeping key order and unknown `x_`/`x-` fields; YAML via a parser that keeps line numbers for error messages; JSON Schema 2020-12 validation with bundled schemas, no network. The CLI ships as one native binary, `factory`. The factories it runs build Kotlin products; nothing Kotlin-specific lives in the tools.
@@ -304,6 +320,11 @@ Rust, stable toolchain pinned in `rust-toolchain.toml`, one Cargo workspace. One
 M1 ORF → M2 thin profile → M3 runtime → M4 headless workers and control room → first real ticket → M5 validate/doctor/init → M6 ORF viewer and GitHub export → M7 eval. M7 was planned for after about 20 tickets and is built after 6: five versions of the factory had shipped with "Eval: not run", and three of three pull requests that got an independent review had a real bug the factory had approved. Without numbers nothing shows whether a change to the factory helps.
 
 ## Open decisions
+
+Open:
+
+- How a worker is kept from the driver's files and the user's credentials (section 8). Candidates: Claude Code's own sandbox for shell commands, a second Unix user, a container or virtual machine per worker behind one seam. To decide after reading what Claude Code's sandbox covers.
+- `strict` on a hook source. OFS wants a hook that errors or times out to deny the action; Claude Code denies only on exit 2. Candidates: a wrapper that `factory sync` puts around every hook command and that turns any failure into a deny, or refusing `strict: true`.
 
 Settled:
 
