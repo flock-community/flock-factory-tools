@@ -766,8 +766,20 @@ fn a_check_that_cannot_run_confined_fails_the_doctor_as_it_would_fail_a_run() {
         "{stdout}"
     );
 
+    // Private: the check's own empty folder, so what it writes there stays inside.
+    fs::remove_file(cache.join("ran")).unwrap();
+    let (code, stdout) = doctor(&["--private", writable, "--env", "DOCTOR_CHECK_NEEDS"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(!cache.join("ran").exists());
+    assert!(
+        line(&stdout, "isolation").is_some_and(|l| l.contains(&format!(
+            "write the worktree, each has an empty folder of its own at {writable}, and get a listed environment with DOCTOR_CHECK_NEEDS"
+        ))),
+        "{stdout}"
+    );
+
     // Unconfined, as `--isolation none` asks.
-    let (code, stdout) = doctor(&["--isolation", "none"]);
+    let (code, stdout) = doctor(&["--isolation", "none", "--private", writable]);
     assert_eq!(code, 0, "{stdout}");
     assert_eq!(
         line(&stdout, "isolation"),

@@ -123,7 +123,7 @@ fn run(
     Ok(None)
 }
 
-/// The kind, the writable folders and the variable names, as the eval was given them.
+/// The kind, the writable and private folders and the variable names, as the eval was given them.
 pub(crate) fn describe(isolation: &Isolation) -> String {
     let mut text = isolation.describe();
     if isolation.kind == runtime::IsolationKind::Bwrap && !isolation.env.is_empty() {
@@ -188,7 +188,15 @@ mod tests {
             env: vec!["CHROME_BIN".into()],
             ..bwrap.clone()
         };
+        let private = Isolation {
+            private: vec!["/root/.gradle/daemon".into()],
+            ..gradle.clone()
+        };
         let first = identity(b"task", "abc", &checks, &none);
+        assert_ne!(
+            identity(b"task", "abc", &checks, &private),
+            identity(b"task", "abc", &checks, &gradle)
+        );
         assert_eq!(first, identity(b"task", "abc", &checks, &none));
         for other in [
             identity(b"task", "abc", &checks, &bwrap),
@@ -202,10 +210,10 @@ mod tests {
         }
         assert_eq!(
             describe(&Isolation {
-                writable: vec!["/root/.gradle".into()],
-                ..chrome
+                env: chrome.env,
+                ..private
             }),
-            "bwrap, writable: /root/.gradle, env: CHROME_BIN"
+            "bwrap, writable: /root/.gradle, private: /root/.gradle/daemon, env: CHROME_BIN"
         );
     }
 
@@ -222,6 +230,7 @@ mod tests {
             kind: IsolationKind::Bwrap,
             writable: vec!["/root/.gradle".into()],
             env: vec!["CHROME_BIN".into()],
+            ..Isolation::default()
         };
         let text = failure(
             &task,

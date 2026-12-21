@@ -505,6 +505,8 @@ fn normal(isolation: &Isolation) -> Isolation {
     let mut normal = isolation.clone();
     normal.writable.sort();
     normal.writable.dedup();
+    normal.private.sort();
+    normal.private.dedup();
     normal.env.sort();
     normal.env.dedup();
     normal

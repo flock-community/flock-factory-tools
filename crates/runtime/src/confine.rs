@@ -53,6 +53,11 @@ pub struct Isolation {
     /// Folders a worker and a check may write besides the worktree, canonical.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writable: Vec<PathBuf>,
+    /// Folders each confined process has empty and to itself, canonical. A writable folder is
+    /// shared with the machine, and with it whatever a process outside registers there, such
+    /// as a daemon's address: work handed to that daemon is done outside the confinement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub private: Vec<PathBuf>,
     /// Names of the driver's environment variables passed in besides the base.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<String>,
@@ -62,13 +67,17 @@ impl Isolation {
     /// One line for `result.md` and the doctor.
     pub fn describe(&self) -> String {
         let mut text = self.kind.word().to_string();
-        if self.kind == IsolationKind::Bwrap && !self.writable.is_empty() {
-            let folders: Vec<String> = self
-                .writable
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect();
-            text.push_str(&format!(", writable: {}", folders.join(", ")));
+        if self.kind == IsolationKind::None {
+            return text;
+        }
+        for (name, paths) in [("writable", &self.writable), ("private", &self.private)] {
+            if !paths.is_empty() {
+                let folders: Vec<String> = paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect();
+                text.push_str(&format!(", {name}: {}", folders.join(", ")));
+            }
         }
         text
     }
@@ -289,6 +298,10 @@ pub fn plan(
     }
     for path in &confinement.isolation.writable {
         push(&bind("--bind", path));
+    }
+    // Last: a writable folder bound over it would share it again.
+    for path in &confinement.isolation.private {
+        push(&[OsStr::new("--tmpfs"), path.as_os_str()]);
     }
     push(&[
         OsStr::new("--chdir"),
@@ -539,6 +552,7 @@ mod tests {
                 kind: IsolationKind::Bwrap,
                 writable: writable.iter().map(PathBuf::from).collect(),
                 env: env.iter().map(|s| s.to_string()).collect(),
+                ..Isolation::default()
             },
             repo: Some("/tmp/product".into()),
             run_dir: Some("/tmp/product/.factory/runs/r1".into()),
@@ -675,6 +689,111 @@ mod tests {
             plan.var(RUN_DIR),
             Some(OsStr::new("/tmp/product/.factory/runs/r1"))
         );
+    }
+
+    #[test]
+    fn private_folders_are_mounted_after_the_writable_ones() {
+        let kind = machine(PRESENT);
+        let env = vars(&[("HOME", HOME)]);
+        let host = Host {
+            vars: &env,
+            kind: &kind,
+            empty: Path::new(EMPTY),
+        };
+        let mut confinement = confinement(&["/home/ann/.gradle", "/tmp/cache"], &[]);
+        confinement.isolation.private =
+            vec!["/home/ann/.gradle/daemon".into(), "/srv/registry".into()];
+        let pass = Vec::new();
+        for process in [check(), worker(&pass, None)] {
+            let plan = plan(&confinement, &process, &[], &host);
+            let last = position(&plan, &["--bind", "/tmp/cache", "/tmp/cache"]);
+            for path in ["/home/ann/.gradle/daemon", "/srv/registry"] {
+                assert!(position(&plan, &["--tmpfs", path]) > last, "{path}");
+            }
+        }
+    }
+
+    /// With real bubblewrap: neither side sees what the other puts in a private folder, and
+    /// the rest of the writable folder around it stays shared.
+    #[test]
+    fn a_private_folder_is_empty_for_every_process_and_nothing_in_it_gets_out() {
+        if find_bwrap().is_none() {
+            eprintln!(
+                "skipped a_private_folder_is_empty_for_every_process_and_nothing_in_it_gets_out: `bwrap` is not on the PATH"
+            );
+            return;
+        }
+        // Outside `/tmp`, which is a fresh one inside whatever the flags say.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/confine-tests")
+            .join(format!("private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["worktree", "run", "cache/registry", "alone"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let cache = root.join("cache");
+        let registry = cache.join("registry");
+        // In no writable folder: private is enough to write there.
+        let alone = root.join("alone");
+        for file in [
+            cache.join("jar"),
+            registry.join("outside"),
+            alone.join("outside"),
+        ] {
+            std::fs::write(file, "outside").unwrap();
+        }
+        let confinement = Confinement {
+            isolation: Isolation {
+                kind: IsolationKind::Bwrap,
+                writable: vec![cache.clone()],
+                private: vec![registry.clone(), alone.clone()],
+                ..Isolation::default()
+            },
+            repo: None,
+            run_dir: Some(root.join("run")),
+        };
+        let vars = vars(&[("HOME", root.to_str().unwrap()), ("PATH", "/usr/bin:/bin")]);
+        let worktree = root.join("worktree");
+        let script = r#"for dir in ../cache/registry ../alone; do
+  echo "found $(ls -A $dir | wc -l)"
+  echo inside > $dir/inside && cat $dir/inside
+done
+cat ../cache/jar && echo && echo built >> ../cache/built
+"#;
+        // The second process is the next check: it finds nothing of the first one's.
+        for _ in 0..2 {
+            let mut command = Command::new("sh");
+            command.arg("-c").arg(script);
+            let process = Process {
+                worktree: &worktree,
+                worker: None,
+            };
+            let output = confined_with(&command, &confinement, &process, &vars)
+                .unwrap()
+                .output()
+                .unwrap();
+            let seen = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                seen.lines().collect::<Vec<_>>(),
+                ["found 0", "inside", "found 0", "inside", "outside"],
+                "{seen}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        for dir in [&registry, &alone] {
+            assert!(!dir.join("inside").exists(), "{}", dir.display());
+            assert_eq!(
+                std::fs::read_to_string(dir.join("outside")).unwrap(),
+                "outside"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(cache.join("built")).unwrap(),
+            "built\nbuilt\n",
+            "the folder around it is still shared"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -866,9 +985,25 @@ if (: > "$HOME/.npmrc") 2>/dev/null; then echo "npmrc written"; else echo "npmrc
         let isolation = Isolation {
             kind: IsolationKind::Bwrap,
             writable: vec!["/home/ann/.gradle".into()],
-            env: Vec::new(),
+            ..Isolation::default()
         };
         assert_eq!(isolation.describe(), "bwrap, writable: /home/ann/.gradle");
+        let private = Isolation {
+            private: vec!["/home/ann/.gradle/daemon".into(), "/srv/registry".into()],
+            ..isolation
+        };
+        assert_eq!(
+            private.describe(),
+            "bwrap, writable: /home/ann/.gradle, private: /home/ann/.gradle/daemon, /srv/registry"
+        );
+        let kept = serde_json::to_string(&private).unwrap();
+        assert_eq!(serde_json::from_str::<Isolation>(&kept).unwrap(), private);
+        // Neither does anything without a confinement, so neither is named.
+        let unconfined = Isolation {
+            kind: IsolationKind::None,
+            ..private
+        };
+        assert_eq!(unconfined.describe(), "none");
         assert_eq!(Isolation::default().describe(), "none");
     }
 
@@ -879,5 +1014,14 @@ if (: > "$HOME/.npmrc") 2>/dev/null; then echo "npmrc written"; else echo "npmrc
         let state = crate::rebuild([&created]).unwrap();
         assert_eq!(state.isolation, Isolation::default());
         assert_eq!(state.isolation.kind, IsolationKind::None);
+    }
+
+    #[test]
+    fn a_run_from_before_private_folders_reads_as_having_none() {
+        let line = r#"{"type":"run-created","id":"r","factory":{"ref":"f","name":"f","version":"1.0.0"},"ticket":null,"branch":"factory/r","input":"An idea.","isolation":{"kind":"bwrap","writable":["/home/ann/.gradle"]}}"#;
+        let created: crate::Event = serde_json::from_str(line).unwrap();
+        let state = crate::rebuild([&created]).unwrap();
+        assert_eq!(state.isolation.writable, [Path::new("/home/ann/.gradle")]);
+        assert!(state.isolation.private.is_empty());
     }
 }

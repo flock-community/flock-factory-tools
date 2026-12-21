@@ -2894,6 +2894,119 @@ fn a_confined_worker_and_check_write_only_the_worktree_and_the_writable_folder()
 }
 
 #[test]
+fn a_private_folder_is_shared_with_no_other_process_of_the_run_nor_with_the_machine() {
+    if !can_confine(
+        "a_private_folder_is_shared_with_no_other_process_of_the_run_nor_with_the_machine",
+    ) {
+        return;
+    }
+    let env = Env::confined("private");
+    let shared = env.shared();
+    let registry = shared.join("registry");
+    fs::create_dir_all(&registry).unwrap();
+    fs::write(registry.join("outside"), "").unwrap();
+    // Each leaves a file and would find the other's, or the one from outside.
+    let look = r#"echo "found $(ls -A "$SHARED/registry" | wc -l)"; touch "$SHARED/registry/$$" && echo written"#;
+    fs::write(shared.join("check.sh"), format!("{look}\n{CHECK}\n")).unwrap();
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [{ "write": { "src/Price.kt": "fun price() = 1\n", "status.txt": "ok\n" },
+                    "shell": look }],
+        "risk": risk(0.8),
+    }));
+    let run = env.start(&[
+        "--isolation",
+        "bwrap",
+        "--writable",
+        shared.to_str().unwrap(),
+        "--private",
+        registry.to_str().unwrap(),
+        "--env",
+        "FACTORY_TEST_WORKER_SCRIPT",
+        "--env",
+        "SHARED",
+    ]);
+    assert_eq!(env.state(&run)["isolation"]["private"], json!([registry]));
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    let shell = &env.calls("shell:build")[0];
+    assert_eq!(shell["stdout"], "found 0\nwritten\n", "{shell}");
+    let log = fs::read_to_string(env.run_dir(&run).join("checks/verify-build-1.log")).unwrap();
+    assert_eq!(lines(&log)[1..3], ["found 0", "written"], "{log}");
+    let left: Vec<_> = fs::read_dir(&registry)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["outside"]);
+
+    let result = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
+    assert!(
+        result.contains(&format!(
+            "\nIsolation: bwrap, writable: {}, private: {}\n",
+            shared.display(),
+            registry.display()
+        )),
+        "{result}"
+    );
+}
+
+#[test]
+fn run_start_refuses_a_private_folder_that_cannot_be_one() {
+    let env = Env::new("private-refused");
+    let factory = env.factory.to_str().unwrap();
+    let cache = env.root.join("cache");
+    fs::create_dir_all(cache.join("registry")).unwrap();
+    fs::write(cache.join("file"), "").unwrap();
+    let cache = cache.to_str().unwrap();
+    let missing = format!("{cache}/missing");
+    let file = format!("{cache}/file");
+    let registry = format!("{cache}/registry");
+    let repo = env.repo.to_str().unwrap();
+    let mut cases = vec![
+        (
+            vec!["--isolation", "none", "--private", &missing],
+            "it must exist, create it first",
+        ),
+        (
+            vec!["--isolation", "none", "--private", &file],
+            "not a folder",
+        ),
+        (
+            vec![
+                "--isolation",
+                "none",
+                "--writable",
+                &registry,
+                "--private",
+                cache,
+            ],
+            "would hide `--writable",
+        ),
+    ];
+    if can_confine("run_start_refuses_a_private_folder_that_cannot_be_one (the repository)") {
+        cases.push((
+            vec!["--isolation", "bwrap", "--private", repo],
+            "would hide the repository",
+        ));
+    }
+    for (extra, expected) in cases {
+        let output = env
+            .command(env!("CARGO_BIN_EXE_factory"), &env.repo)
+            .args(["run", "start", factory, "--idea", "Add a price endpoint."])
+            .args(&extra)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{extra:?}: {stderr}");
+        assert!(
+            stderr.contains("--private") && stderr.contains(expected),
+            "{extra:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn a_confined_worker_appends_to_the_review_through_the_driver_as_its_stage() {
     if !can_confine("a_confined_worker_appends_to_the_review_through_the_driver_as_its_stage") {
         return;

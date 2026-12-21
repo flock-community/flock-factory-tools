@@ -212,6 +212,17 @@ fn isolation(isolation: &Isolation) -> Item {
             for folder in &isolation.writable {
                 writes.push_str(&format!(", {}", folder.display()));
             }
+            if !isolation.private.is_empty() {
+                let folders: Vec<String> = isolation
+                    .private
+                    .iter()
+                    .map(|folder| folder.display().to_string())
+                    .collect();
+                writes.push_str(&format!(
+                    ", each has an empty folder of its own at {}",
+                    folders.join(", ")
+                ));
+            }
             let mut env = "a listed environment".to_string();
             if !isolation.env.is_empty() {
                 env.push_str(&format!(" with {}", isolation.env.join(", ")));

@@ -124,6 +124,10 @@ pub struct IsolationArgs {
     /// A folder workers and checks may also write, such as a build cache (`~/.gradle`).
     #[arg(long = "writable", value_name = "PATH")]
     writable: Vec<PathBuf>,
+    /// A folder every worker and check gets empty and to itself, also inside a `--writable`
+    /// one: where daemons register, so that none outside is found and does the work there.
+    #[arg(long = "private", value_name = "PATH")]
+    private: Vec<PathBuf>,
     /// An environment variable passed in besides the base list, by name.
     #[arg(long = "env", value_name = "NAME")]
     env: Vec<String>,
@@ -149,21 +153,16 @@ impl IsolationArgs {
         if kind == IsolationKind::Bwrap && runtime::find_bwrap().is_none() {
             return Err(Fail::usage(runtime::NO_BWRAP));
         }
-        let mut writable = Vec::new();
-        for path in &self.writable {
-            let found = fs::canonicalize(path).map_err(|e| {
-                Fail::usage(format!(
-                    "--writable {}: {e}; it must exist, create it first",
-                    path.display()
-                ))
-            })?;
-            if !found.is_dir() {
+        let writable = folders("--writable", &self.writable)?;
+        let private = folders("--private", &self.private)?;
+        for path in &private {
+            if let Some(hidden) = writable.iter().find(|folder| folder.starts_with(path)) {
                 return Err(Fail::usage(format!(
-                    "--writable {}: not a folder",
-                    path.display()
+                    "--private {}: it is empty inside, which would hide `--writable {}`; give the folder within it that must not be shared",
+                    path.display(),
+                    hidden.display()
                 )));
             }
-            writable.push(found);
         }
         for name in &self.env {
             let mut chars = name.chars();
@@ -179,9 +178,33 @@ impl IsolationArgs {
         Ok(Isolation {
             kind,
             writable,
+            private,
             env: self.env.clone(),
         })
     }
+}
+
+/// The folders given with `flag`, canonical. Each must be there: a confined process has a
+/// read-only machine to mount it on.
+fn folders(flag: &str, given: &[PathBuf]) -> Result<Vec<PathBuf>, Fail> {
+    given
+        .iter()
+        .map(|path| {
+            let found = fs::canonicalize(path).map_err(|e| {
+                Fail::usage(format!(
+                    "{flag} {}: {e}; it must exist, create it first",
+                    path.display()
+                ))
+            })?;
+            if !found.is_dir() {
+                return Err(Fail::usage(format!(
+                    "{flag} {}: not a folder",
+                    path.display()
+                )));
+            }
+            Ok(found)
+        })
+        .collect()
 }
 
 /// How `run close` ends a thread: ORF's statuses that close one.
@@ -532,6 +555,15 @@ pub(crate) fn create_run(repo: &Path, s: &Starting<'_>) -> Result<(String, bool)
         return Err(Fail::usage(format!(
             "{} sets `sandbox.enabled: true`, and Claude Code's own sandbox cannot be combined with `--isolation bwrap`: inside bubblewrap it starts and then fails every command with exit 0. Remove the key or set it to false, or start the run with `--isolation none`",
             file.display()
+        )));
+    }
+    if s.isolation.kind == IsolationKind::Bwrap
+        && let Some(path) = s.isolation.private.iter().find(|p| repo.starts_with(p))
+    {
+        return Err(Fail::usage(format!(
+            "--private {}: it is empty inside, which would hide the repository {}",
+            path.display(),
+            repo.display()
         )));
     }
     let synced = synced_for_start(repo, s.factory)?;

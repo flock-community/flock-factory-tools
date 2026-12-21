@@ -803,16 +803,36 @@ fn an_eval_confines_its_trials_and_its_hidden_check_as_told() {
     ok(&eval(&reordered, &[]));
     assert_eq!(env.starts("builder"), 1);
 
+    // One option more is another confinement; kept again under that one.
+    let registry = shared.join("registry");
+    fs::create_dir_all(&registry).unwrap();
+    let private = registry.to_str().unwrap();
+    let mut with_private = confined.to_vec();
+    with_private.extend(["--private", private]);
+    let ran = eval(&with_private, &[]);
+    ok(&ran);
+    assert_eq!(env.starts("builder"), 2);
+    assert!(
+        ran.2.contains(&format!(
+            "base one #1: kept from another confinement (bwrap, writable: {writable}, env: FACTORY_TEST_WORKER_SCRIPT), run again"
+        )),
+        "{}",
+        ran.2
+    );
+    assert_eq!(env.results()[0]["isolation"]["private"], json!([private]));
+    ok(&eval(&with_private, &[]));
+    assert_eq!(env.starts("builder"), 2);
+
     // The same check, unconfined, sees the token: another confinement runs again, no --fresh.
     let (code, stdout, stderr) = eval(
         &["--isolation", "none", "--env", "FACTORY_TEST_WORKER_SCRIPT"],
         &[],
     );
     assert_eq!(code, 0, "{stdout}\n{stderr}");
-    assert_eq!(env.starts("builder"), 2);
+    assert_eq!(env.starts("builder"), 3);
     assert!(
         stderr.contains(&format!(
-            "base one #1: kept from another confinement (bwrap, writable: {writable}, env: FACTORY_TEST_WORKER_SCRIPT), run again"
+            "base one #1: kept from another confinement (bwrap, writable: {writable}, private: {private}, env: FACTORY_TEST_WORKER_SCRIPT), run again"
         )),
         "{stderr}"
     );
