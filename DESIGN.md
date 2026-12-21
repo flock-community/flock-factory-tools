@@ -265,14 +265,33 @@ Every word on the page comes from the log: tag ids, band meanings, kinds. The to
 
 ## 7. Eval
 
-`factory eval <factory> --base <ref> --head <ref> --suite core --runs 5`:
+`factory eval <factory> --base <ref> --head <ref> [--suite <slug>] [--runs <n>] [--task <slug>…] --repo <owner>/<name>=<path>… [--out <dir>] [--fresh]`
 
-1. For each task: a worktree of the product repo at `startingRepoRefs`.
-2. Run the factory at each ref, entering at the suite's `stage`, with the task's `prompt` as input.
-3. After the worker finishes: copy `x-hidden-tests`, run the task's `x-check`.
-4. Report per task and per ref: pass rate, rework rounds, escalations, cost, time. Verdict per `x-learning.accept.rule`.
+It answers one question with numbers: is the factory at `head` worse than at `base` on its own benchmark suite (profile §8 `accept`, §11)? The suite and the number of runs default to `x-learning.accept`. A ref is a commit of the factory repository, or `WORKTREE` for its files as they are.
 
-Runs on every pull request to the factory repo, posting the report as a comment.
+**A trial** is one run on one task with one version of the factory (profile §11):
+
+1. The factory's tree at the ref is written out with `git archive`, loaded and validated. A version that doesn't load fails the eval before any trial.
+2. The product repository of the task's starting ref is cloned from the local path `--repo` gives for it, and the clone is put at the task's commit. Nothing is fetched from a network, and the clone has no remote, so a trial can't push. A task whose repository has no `--repo` fails the eval before any trial.
+3. `factory sync` of that factory into the clone, committed there. Then a run is created that enters at the suite's `stage` with the task's `prompt` as input, and driven with a publisher that does nothing.
+4. The run is driven until it is done, has failed, or waits for a person. Waiting ends the trial as `escalated`; nothing answers.
+5. For a run that is done: the task's `x-hidden-tests` are copied into the worktree, then its `x-check` runs there with the runtime's own check runner. The trial passed when every check passed.
+6. The trial's result is one JSON file: passed, how the run ended, restarts (starts of a stage after its first), escalations, cost, turns, minutes, the checks with their output on failure, the add-ons each start was given, and where the run's files are.
+
+**Results are kept and reused.** A trial is identified by the hash of the factory's tree, the task's file and hidden tests, the starting commit and its number (1 to `runs`). Under `--out` (default `.factory/eval/` where it is called) a finished trial of the same identity is not run again, so the base of yesterday's eval is today's for free, and an eval that was cut off goes on where it stopped. `--fresh` runs everything again. Trials run one at a time: each is already several workers and a Gradle build.
+
+**The report** is written as `report.json` and `report.md`, and the markdown goes to stdout: per task and per version the pass rate and the means of restarts, escalations, cost, turns and minutes; the trials that did not pass with their reason; and the verdict by the rule of `x-learning.accept`, as the profile defines worse (any drop of a task's pass rate). Exit 0 when the rule holds, 1 when it doesn't, 2 when the eval could not run.
+
+**What the runtime gets for it**, each usable without the eval:
+
+- a run may enter at a named stage instead of `blueprint.start` (OFS lets a benchmark do that); the stage must exist;
+- a run may start at a named commit instead of `HEAD`;
+- a publisher that does nothing, chosen in code, never by a flag of `factory run`;
+- one function that gives a run's numbers from its events and state (restarts, escalations, cost, turns, minutes, add-ons), which `result.md` and the eval both use.
+
+**What the profile crate gets:** suites and tasks as data (the starting refs of both lists, the hidden tests, the task's checks, `x-learning.accept`), `suite.yaml` checked against the OFS suite schema, and a task file that its suite doesn't list reported.
+
+**Not in this milestone:** running on every pull request to the factory repo and posting the report as a comment (it needs a CI runner with Claude Code, which is wiring, not this tool); suites that target one `worker` or `scopeMode: task`; `configurations`; OFS scorers.
 
 The eval is what accepts a promotion: a lesson that moves up from a product to the factory is a pull request there, and it merges on this report's verdict or a person's.
 
@@ -282,7 +301,7 @@ Rust, stable toolchain pinned in `rust-toolchain.toml`, one Cargo workspace. One
 
 ## Build order
 
-M1 ORF → M2 thin profile → M3 runtime → M4 headless workers and control room → first real ticket → M5 validate/doctor/init → M6 ORF viewer and GitHub export → M7 eval (after about 20 tickets).
+M1 ORF → M2 thin profile → M3 runtime → M4 headless workers and control room → first real ticket → M5 validate/doctor/init → M6 ORF viewer and GitHub export → M7 eval. M7 was planned for after about 20 tickets and is built after 6: five versions of the factory had shipped with "Eval: not run", and three of three pull requests that got an independent review had a real bug the factory had approved. Without numbers nothing shows whether a change to the factory helps.
 
 ## Open decisions
 
