@@ -50,6 +50,7 @@ The output of a failed `run` check (last 200 lines) and the failing ORF threads 
 | `x-questions` | `true`: the stage's worker may end with [questions](#questions) for a human instead of its outputs |
 | `x-review` | `true`: the stage's worker MUST leave a [review](#review-stages) in the run's ORF log before it ends |
 | `x-analyse` | `{ analysers: [<id>, …], require?: { checks: [<check>, …], onFail?: <stage> } }`. Before the worker starts, the runtime runs these [analysers](#13-analysers) on every hunk and evaluates `require`; a failure fails the stage as a failed `x-check` does, and the worker is not started. See [section 13](#stage-key-x-analyse) |
+| `x-classify` | `true`: the stage's worker MUST say of every fixed finding of the run what could have caught it. See [section 14](#14-classifying-findings) |
 
 Every stage is one run of its worker, started by the runtime. That also holds for a stage whose worker is the blueprint's `worker`: OFS would run it inside that worker's session, but under this profile a session never spans stages, so the flow between stages stays with the runtime.
 
@@ -304,9 +305,11 @@ A trial is one run of the factory on one task, and nobody watches it:
 - It starts from the task's commit, enters at the suite's `stage` (or runs the suite's `worker` alone) with the task's `prompt` as input, and publishes nothing: no branch, no pull request, no review.
 - A trial whose run waits for a person (a gate, a question, an escalation) ends there as `escalated`. Nothing answers for the person.
 - A trial passes when its run ended `done` and, with the hidden tests copied in, every check of `x-check` passes. An `escalated` or failed run has not passed; its checks are not run.
-- A trial's result says, besides passed or not: how the run ended, how often a stage started again after its first start, the escalations, the cost, the turns, the time, and the [add-ons](#9-product-add-ons) each start was given.
+- A trial's result says, besides passed or not: how the run ended, how often a stage started again after its first start, the escalations, the cost, the turns, the time, the [add-ons](#9-product-add-ons) each start was given, how many findings were raised, fixed and left open, and the fixed ones by [catcher](#14-classifying-findings).
 
 A suite's result for one version of the factory is, per task, the share of its trials that passed (the pass rate) and the means of the other numbers.
+
+Over all its trials it also is the fixed findings by catcher and the **checkable share**: of the fixed findings that have a catcher, the share whose catcher is one of the four [checkers](#12-stacks-and-their-gate). The share decides nothing in `accept`. It is read before a reviewer is changed: a high share says the defects are a check's to catch.
 
 ## 12. Stacks and their gate
 
@@ -392,7 +395,43 @@ risk:
 
 Example: with a coverage analyser that writes `untested` on every hunk and on the diff, valued as the share of the hunk's added lines its report counts that no test ran, the stage above starts its worker only when no hunk has half or more of those lines untested. Tags of an earlier head are stale and don't count, so after a fix only the new head's facts decide.
 
-## 14. Out of scope
+## 14. Classifying findings
+
+A defect a check could have caught is no reason to change a reviewer. So a factory may have every fixed finding of a run say what could have caught it.
+
+- A **finding** of a run is a thread in its ORF log whose root was written by the worker of a stage with `x-review`, or by an actor of type `human`.
+- It is **fixed** when its status is `resolved`, and **open** as ORF defines it. A thread closed as `wontfix` is neither.
+
+### Stage key `x-classify`
+
+```yaml
+retro:
+  worker: retro
+  prompt: { file: stages/retro.md }
+  x-classify: true
+```
+
+- At the stage's start the runtime gives its worker every fixed finding: the root, its replies, and the change between the head it was raised at and the head it was resolved at. A worker's own fix is committed only when it ends: a finding it resolved itself counts as resolved at the head of that commit. Where the changes together are too long for one input, whole files may be left out of them, each named.
+- Before it ends, the worker MUST leave exactly one of these tags on the root of each fixed finding, the first in this order that would have caught the defect:
+
+| Tag | It would have been caught by | The tag's `reason` says |
+|---|---|---|
+| `catcher/lint`, `catcher/static-analysis`, `catcher/architecture-test`, `catcher/coverage` | the checker of that [kind](#12-stacks-and-their-gate), with no input chosen for the defect | what the rule would have seen |
+| `catcher/test` | a test with an input chosen for the defect | the input |
+| `catcher/review` | a reader only | why no check could |
+
+- A checker's tag MUST have `x_rule`: `{ rule, file }`, the rule by its id where the tool has one, and the path in the product of the file it goes in.
+- A worker that ends with a fixed finding that has none of these tags of its own or more than one, one without a `reason`, or a checker's tag without `x_rule`, has failed the stage, like a review stage without a review. The runtime checks this before the stage's checks.
+- Without a fixed finding the stage's worker is not started, nothing of the stage is evaluated, and the stage counts as finished: its edges are followed. It is a start all the same for `x-max-rounds`, so a loop over such a stage ends too.
+- A stage with `x-classify` MUST NOT have `x-review` or a gate: its worker judges findings and not the change, and a stage that may be passed over is no place to ask a person.
+
+`catcher/*` is reserved. The runtime writes the six definitions to the log before such a stage starts and refuses these tags from a worker of any other stage. A factory MUST NOT define them in `x-tags` or give them to an analyser.
+
+The worker MUST NOT change a file; when it did, its stage has failed and the change is not kept, whatever its write rules allow. When a run has more than one such stage, the tag of the last worker that judged a finding counts.
+
+When the run is published, the runtime lists the checks proposed (kind, rule, file, and the finding each would have caught) where the person who decides about the change reads them: a product's checks are a person's.
+
+## 15. Out of scope
 
 Run state, evidence storage, the controller's API, and the GitHub or Jira wiring are runtime concerns. This profile defines files, not tooling.
 

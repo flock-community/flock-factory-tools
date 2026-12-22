@@ -238,6 +238,53 @@ impl Checker {
     }
 }
 
+/// What could have caught a fixed finding (profile §14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Catcher {
+    /// One of the four checkers.
+    Checker(Checker),
+    /// A test with an input chosen for the defect.
+    Test,
+    /// A reader only.
+    Review,
+}
+
+impl Catcher {
+    /// The namespace of the six tags. All of it is reserved.
+    pub const NAMESPACE: &'static str = "catcher/";
+
+    /// All six, in the profile's order: the first that would have caught a defect is its
+    /// catcher.
+    pub const ALL: [Catcher; 6] = [
+        Catcher::Checker(Checker::Lint),
+        Catcher::Checker(Checker::StaticAnalysis),
+        Catcher::Checker(Checker::ArchitectureTest),
+        Catcher::Checker(Checker::Coverage),
+        Catcher::Test,
+        Catcher::Review,
+    ];
+
+    /// The tag's id without the namespace.
+    pub fn word(self) -> &'static str {
+        match self {
+            Catcher::Checker(kind) => kind.word(),
+            Catcher::Test => "test",
+            Catcher::Review => "review",
+        }
+    }
+
+    /// The tag's id.
+    pub fn tag(self) -> String {
+        format!("{}{}", Catcher::NAMESPACE, self.word())
+    }
+
+    /// The catcher whose tag `id` is.
+    pub fn from_tag(id: &str) -> Option<Catcher> {
+        let word = id.strip_prefix(Catcher::NAMESPACE)?;
+        Catcher::ALL.into_iter().find(|c| c.word() == word)
+    }
+}
+
 /// One band of a [`TagDefinition`]: `min` inclusive, `max` exclusive, except 1 in the last.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Band {
@@ -353,6 +400,9 @@ pub struct Stage {
     pub review: bool,
     /// `x-analyse`: what runs before the worker starts.
     pub analyse: Option<Analyse>,
+    /// `x-classify`: the worker must say of every fixed finding what could have caught it
+    /// (default false).
+    pub classify: bool,
     /// The stage as written.
     pub raw: Value,
 }

@@ -8,9 +8,9 @@ use std::path::{Component, Path};
 use serde_json::{Map, Value};
 
 use crate::model::{
-    Accept, AcceptRule, Analyse, Analyser, Band, Blueprint, Check, Checker, Edge, Edges, Factory,
-    Gate, Harness, HiddenTests, HookDir, Loaded, NotRun, RepoRef, Requirement, Stack, Stage,
-    StageCheck, Suite, SuiteTarget, TagDefinition, Target, Task, When, Worker,
+    Accept, AcceptRule, Analyse, Analyser, Band, Blueprint, Catcher, Check, Checker, Edge, Edges,
+    Factory, Gate, Harness, HiddenTests, HookDir, Loaded, NotRun, RepoRef, Requirement, Stack,
+    Stage, StageCheck, Suite, SuiteTarget, TagDefinition, Target, Task, When, Worker,
 };
 use crate::rule::{self, Diagnostic, Rule};
 use crate::schema;
@@ -372,6 +372,10 @@ impl Cx<'_> {
             }
             let entries = strings(written.get("tags"));
             for (k, entry) in entries.iter().enumerate() {
+                if entry.starts_with(Catcher::NAMESPACE) {
+                    self.reserved_tag(source, &format!("/x-analysers/{i}/tags/{k}"), entry);
+                    continue;
+                }
                 let problem = match entry.strip_suffix("/*") {
                     Some(namespace) => (!tags
                         .iter()
@@ -400,6 +404,21 @@ impl Cx<'_> {
         analysers
     }
 
+    /// Profile §14: `catcher/*` is written by the worker of a stage with `x-classify` and
+    /// defined by the runtime.
+    fn reserved_tag(&mut self, source: &Source<'_>, pointer: &str, tag: &str) {
+        self.at(
+            Rule::ReservedTag,
+            source,
+            pointer,
+            format!(
+                "`{tag}` is reserved: the runtime defines `{}*`, and only the worker of a stage \
+                 with x-classify writes it",
+                Catcher::NAMESPACE
+            ),
+        );
+    }
+
     /// `x-tags`, judged by the ORF module's own view rules, so a definition the run's log would
     /// refuse is refused here, before any run starts.
     fn tags(&mut self, source: &Source<'_>) -> Vec<TagDefinition> {
@@ -422,6 +441,9 @@ impl Cx<'_> {
         let mut first: BTreeMap<&str, usize> = BTreeMap::new();
         for &i in &kept {
             let id = written[i]["id"].as_str().unwrap_or_default();
+            if id.starts_with(Catcher::NAMESPACE) {
+                self.reserved_tag(source, &format!("/x-tags/{i}/id"), id);
+            }
             if let Some(earlier) = first.get(id) {
                 self.at(
                     Rule::TagDefinedTwice,
@@ -1011,6 +1033,28 @@ impl Cx<'_> {
             }
         });
 
+        let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let (review, classify) = (flag("x-review"), flag("x-classify"));
+        if classify && (review || !gates.is_empty()) {
+            let (what, why) = if review {
+                (
+                    "x-review",
+                    "its worker judges the findings and not the change",
+                )
+            } else {
+                (
+                    "a gate",
+                    "the stage is passed over when nothing was fixed, so nobody might be asked",
+                )
+            };
+            self.at(
+                Rule::ClassifyWithJudgement,
+                source,
+                &format!("{base}/x-classify"),
+                format!("stage `{name}` has x-classify and {what}: {why}"),
+            );
+        }
+
         let join = strings(value.get("x-join"));
         for (i, joined) in join.iter().enumerate() {
             let problem = if joined == name {
@@ -1049,20 +1093,12 @@ impl Cx<'_> {
                 .get("x-max-rounds")
                 .and_then(Value::as_u64)
                 .unwrap_or(DEFAULT_MAX_ROUNDS),
-            parallel: value
-                .get("x-parallel")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            parallel: flag("x-parallel"),
             join,
-            questions: value
-                .get("x-questions")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            review: value
-                .get("x-review")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            questions: flag("x-questions"),
+            review,
             analyse,
+            classify,
             raw: value.clone(),
         })
     }

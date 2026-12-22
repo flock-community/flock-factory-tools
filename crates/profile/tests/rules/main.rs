@@ -527,6 +527,24 @@ fn case(rule: Rule) -> Case {
             );
             ("factory.yaml", Some(8))
         }
+        Rule::ReservedTag => {
+            with_tags(
+                &dir,
+                "x-tags:
+  - { id: catcher/lint, description: Ours. }
+",
+            );
+            ("factory.yaml", Some(8))
+        }
+        Rule::ClassifyWithJudgement => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "      prompt: { file: stages/risk.md }\n",
+                "      prompt: { file: stages/risk.md }\n      x-classify: true\n      x-review: true\n",
+            );
+            ("factory.yaml", Some(128))
+        }
     };
     let loaded = profile::load(&dir);
     assert!(
@@ -634,4 +652,6 @@ rule_tests! {
     analyser_named_twice => AnalyserNamedTwice,
     unknown_analyser => UnknownAnalyser,
     analyser_tag_undefined => AnalyserTagUndefined,
+    reserved_tag => ReservedTag,
+    classify_with_judgement => ClassifyWithJudgement,
 }

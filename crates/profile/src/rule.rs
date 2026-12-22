@@ -192,6 +192,12 @@ rules! {
     /// `analyser-tag-undefined`: an entry of an analyser's `tags` is neither a core ORF tag nor
     /// defined in `x-tags`, or an `ns/*` entry covers no id `x-tags` defines (profile §13).
     AnalyserTagUndefined => "analyser-tag-undefined", Error;
+    /// `reserved-tag`: `x-tags` defines a tag under `catcher/`, or an analyser declares one:
+    /// only the worker of a stage with `x-classify` writes them (profile §14).
+    ReservedTag => "reserved-tag", Error;
+    /// `classify-with-judgement`: a stage with `x-classify` also has `x-review` or a gate
+    /// (profile §14).
+    ClassifyWithJudgement => "classify-with-judgement", Error;
 }
 
 /// One finding: which rule, where, and a one-sentence explanation.

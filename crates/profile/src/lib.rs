@@ -14,9 +14,9 @@ pub use addons::{Addon, Break};
 pub use codeowners::{CODEOWNERS, owns};
 pub use load::load;
 pub use model::{
-    Accept, AcceptRule, Analyse, Analyser, Band, Blueprint, Check, Checker, Edge, Edges, Factory,
-    Gate, Harness, HiddenTests, HookDir, Loaded, NotRun, RepoRef, Requirement, Stack, Stage,
-    StageCheck, Suite, SuiteTarget, TagDefinition, Target, Task, When, Worker,
+    Accept, AcceptRule, Analyse, Analyser, Band, Blueprint, Catcher, Check, Checker, Edge, Edges,
+    Factory, Gate, Harness, HiddenTests, HookDir, Loaded, NotRun, RepoRef, Requirement, Stack,
+    Stage, StageCheck, Suite, SuiteTarget, TagDefinition, Target, Task, When, Worker,
 };
 pub use pattern::{literal_path, matches};
 pub use rule::{Diagnostic, Rule, Severity};

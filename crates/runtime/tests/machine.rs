@@ -55,6 +55,7 @@ fn stage(name: &str, to: Edges) -> Stage {
         questions: false,
         review: false,
         analyse: None,
+        classify: false,
         raw: Value::Null,
     }
 }

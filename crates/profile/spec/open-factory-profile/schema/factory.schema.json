@@ -112,7 +112,7 @@
       "type": "object",
       "propertyNames": {
         "not": {
-          "pattern": "^x-(?!(check|max-rounds|parallel|join|questions|review|analyse|warp)$)"
+          "pattern": "^x-(?!(check|max-rounds|parallel|join|questions|review|analyse|classify|warp)$)"
         }
       },
       "properties": {
@@ -136,6 +136,9 @@
         },
         "x-analyse": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-analyse"
+        },
+        "x-classify": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-classify"
         },
         "prompt": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/no-extension-keys"

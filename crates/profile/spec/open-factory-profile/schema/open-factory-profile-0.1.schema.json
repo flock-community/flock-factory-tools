@@ -279,6 +279,13 @@
       "description": "The stage's worker must append an ORF review (a verdict) to the run's log before it ends; a REJECT needs an open blocking thread by that worker. Otherwise the worker has failed the stage.",
       "type": "boolean"
     },
+    "x-classify": {
+      "appliesTo": [
+        "blueprint stage"
+      ],
+      "description": "The stage's worker says of every fixed finding of the run what could have caught it (section 14).",
+      "type": "boolean"
+    },
     "x-analyse": {
       "appliesTo": [
         "blueprint stage"
