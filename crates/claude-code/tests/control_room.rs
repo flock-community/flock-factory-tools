@@ -98,9 +98,9 @@ fn a_fresh_repository_gets_the_hooks_and_both_commands() {
     assert!(factory.contains("`run_in_background: true`"));
     let gate = read(&repo, ".claude/commands/gate.md");
     assert!(gate.starts_with("---\ndisable-model-invocation: true\n"));
-    // The hook answers `/gate` and blocks the prompt; the command only exists for its hint.
+    // The hook answers `/gate`; the command is for its hint and for the turn after the last answer.
     assert!(gate.contains("argument-hint: \"<id> <answer> [notes]\""));
-    assert!(gate.contains("the factory's `UserPromptSubmit` hook did not run"));
+    assert!(gate.contains("Without that line the hook did not run"));
     assert!(gate.contains("`factory sync`"));
     assert!(gate.contains("`factory run answer $ARGUMENTS` in a terminal"));
     assert!(gate.contains("Never run `factory run answer` yourself"));

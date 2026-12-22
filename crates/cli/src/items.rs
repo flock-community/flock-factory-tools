@@ -85,6 +85,22 @@ pub fn answer(
     runtime::answer(&store_of(repo, id)?, id, answer, notes, source)
 }
 
+/// Answers every open question of a run that carries a suggestion with it. Returns those, and
+/// what still waits.
+pub fn answer_suggested(
+    store: &Store,
+    source: &AnswerSource,
+) -> Result<(Vec<Item>, Vec<Item>), Error> {
+    let (suggested, rest): (Vec<Item>, Vec<Item>) = runtime::questions(store)?
+        .into_iter()
+        .partition(|item| item.suggested.is_some());
+    for item in &suggested {
+        let given = item.suggested.as_deref().unwrap_or_default();
+        runtime::answer(store, &item.id, given, Some(SUGGESTED), source)?;
+    }
+    Ok((suggested, rest))
+}
+
 /// Answers with what a person typed in the control room: a gate's answer is one word with notes
 /// after it; a question's answer is all of `typed`. Returns the two as recorded.
 pub fn answer_typed<'a>(

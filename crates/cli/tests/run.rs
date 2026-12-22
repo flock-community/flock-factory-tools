@@ -3822,7 +3822,7 @@ fn until_waiting_exits_for_what_needs_a_person_and_says_nothing_before() {
 
     let driver = env.spawn("drive", &run, &[]);
     let waiting = watch.wait();
-    assert_eq!(waiting.code, 4, "{}", waiting.stderr);
+    assert_eq!(waiting.code, 0, "{}", waiting.stderr);
     assert_eq!(waiting.stderr, "");
     let (one, two) = (format!("{run}.1"), format!("{run}.2"));
     assert!(
@@ -3850,14 +3850,14 @@ fn until_waiting_exits_for_what_needs_a_person_and_says_nothing_before() {
 
     // What is put off is passed over, what is not is reported.
     let rest = env.run(&["watch", &run, "--until-waiting", "--skip", &one]);
-    assert_eq!(rest.code, 4);
+    assert_eq!(rest.code, 0);
     assert!(!rest.stdout.contains("Which stores?"), "{}", rest.stdout);
     let mut patient = env.watch(&[&run, "--until-waiting", "--skip", &one, &two]);
     sleep(Duration::from_millis(1500));
     assert!(patient.child.try_wait().unwrap().is_none());
     driver.kill();
     let gone = patient.wait();
-    assert_eq!(gone.code, 3, "{}", gone.stdout);
+    assert_eq!(gone.code, 0, "{}", gone.stdout);
     for expected in [
         format!("`factory run resume {run}` in a terminal"),
         format!("`factory watch {run} --until-waiting --skip {one} {two}`"),
@@ -3874,7 +3874,7 @@ fn until_waiting_exits_for_what_needs_a_person_and_says_nothing_before() {
     let resumed = env.spawn("resume", &run, &[]);
     let gate = env.wait_item(&run, "gate", "ticket");
     let watch = env.watch(&[&run, "--until-waiting"]).wait();
-    assert_eq!(watch.code, 4);
+    assert_eq!(watch.code, 0);
     env.answer(gate["id"].as_str().unwrap(), "approved", None);
     let ended = env.watch(&[&run, "--until-waiting"]).wait();
     assert_eq!(ended.code, 0, "{}", ended.stdout);
@@ -3895,7 +3895,7 @@ fn until_waiting_tells_a_failed_run_and_puts_what_waits_first() {
     assert_eq!(env.drive("drive", &run, &["--no-wait"]).code, 4);
     let other = asked(&env, json!(["Which stores?"]));
     let both = env.run(&["watch", "--until-waiting"]);
-    assert_eq!(both.code, 4, "{}", both.stdout);
+    assert_eq!(both.code, 0, "{}", both.stdout);
     for id in [&run, &other] {
         assert!(
             both.stdout.contains(&format!("{id}.1  ")),
@@ -3906,12 +3906,12 @@ fn until_waiting_tells_a_failed_run_and_puts_what_waits_first() {
     env.answer(&format!("{run}.1"), "stop", None);
     assert_eq!(env.drive("resume", &run, &[]).code, 1);
     let failed = env.run(&["watch", &run, "--until-waiting"]);
-    assert_eq!(failed.code, 1, "{}", failed.stdout);
+    assert_eq!(failed.code, 0, "{}", failed.stdout);
     assert!(failed.stdout.contains("failure: "), "{}", failed.stdout);
     assert!(failed.stdout.contains("result.md"), "{}", failed.stdout);
     // A run that was over before the watch is none of the runs here.
     let left = env.run(&["watch", "--until-waiting"]);
-    assert_eq!(left.code, 4);
+    assert_eq!(left.code, 0);
     assert!(!left.stdout.contains(&run), "{}", left.stdout);
 }
 

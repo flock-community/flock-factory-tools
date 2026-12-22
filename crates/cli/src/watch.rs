@@ -21,11 +21,6 @@ const DRIVER_EVERY: u64 = 5;
 /// Characters of a question in a notification.
 const NOTICE_CHARS: usize = 120;
 
-const DONE: u8 = 0;
-const FAILED: u8 = 1;
-const NO_DRIVER: u8 = 3;
-const WAITING: u8 = 4;
-
 #[derive(Args, Debug)]
 pub struct WatchArgs {
     /// The run [default: every unfinished run here].
@@ -135,13 +130,6 @@ impl Seen {
         let never = run.status == Status::Created && run.options.is_none();
         !run.status.finished() && !never && self.undriven()
     }
-
-    fn code(&self) -> u8 {
-        match self.look.run.status {
-            Status::Done => DONE,
-            _ => FAILED,
-        }
-    }
 }
 
 impl Runs {
@@ -200,7 +188,6 @@ fn until_waiting(runs: &mut Runs, skip: &BTreeSet<String>) -> Result<u8, Fail> {
             ));
         }
         let mut out = String::new();
-        let mut codes = BTreeSet::new();
         let mut open: Vec<Item> = Vec::new();
         for run in &seen {
             let waiting: Vec<Item> = run
@@ -211,10 +198,8 @@ fn until_waiting(runs: &mut Runs, skip: &BTreeSet<String>) -> Result<u8, Fail> {
                 .cloned()
                 .collect();
             if run.ended() {
-                codes.insert(run.code());
                 out.push_str(&ending(run));
             } else if !waiting.is_empty() {
-                codes.insert(WAITING);
                 let driver = run.store.driver(&PsProcesses)?;
                 out.push_str(&headline(&run.look.run, Some(driver)));
                 for item in &waiting {
@@ -223,7 +208,6 @@ fn until_waiting(runs: &mut Runs, skip: &BTreeSet<String>) -> Result<u8, Fail> {
                 out.push('\n');
                 open.extend(waiting);
             } else if run.abandoned() {
-                codes.insert(NO_DRIVER);
                 let mine: BTreeSet<String> = skip
                     .iter()
                     .filter(|id| items::run_of(id) == run.id())
@@ -238,16 +222,14 @@ fn until_waiting(runs: &mut Runs, skip: &BTreeSet<String>) -> Result<u8, Fail> {
                 ));
             }
         }
-        // What waits for a person goes first, then a failure.
-        if let Some(code) = [WAITING, FAILED, DONE, NO_DRIVER]
-            .into_iter()
-            .find(|code| codes.contains(code))
-        {
+        // One exit code for all of these: Claude Code tells its session that a background command
+        // with any other "failed".
+        if !out.is_empty() {
             if !open.is_empty() {
                 out.push_str(&ask::how_to_ask(&open));
             }
             print!("{}", printable(&out));
-            return Ok(code);
+            return Ok(0);
         }
         sleep(POLL);
     }
@@ -342,13 +324,13 @@ fn follow(runs: &mut Runs) -> Result<u8, Fail> {
                 news.push(format!("run {id} waits for you: {line}{more}"));
             }
             if run.ended() {
-                let how = if run.code() == DONE {
+                let how = if run.look.run.status == Status::Done {
                     "is done"
                 } else {
                     "failed"
                 };
                 news.push(format!("run {id} {how}"));
-                ended = Some(run.code());
+                ended = Some(u8::from(run.look.run.status != Status::Done));
                 runs.over.insert(id);
             }
         }

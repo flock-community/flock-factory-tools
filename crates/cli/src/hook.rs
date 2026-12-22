@@ -16,7 +16,7 @@ use runtime::{Error, Event, Item, ItemKind, PsProcesses, Record, RunState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{ask, items};
+use crate::{ask, items, watch};
 
 /// Lines `user-prompt` adds to a message at most.
 const MAX_LINES: usize = 60;
@@ -176,12 +176,25 @@ fn user_prompt(input: &Input) -> Result<Verdict, String> {
         // A session that begins with `/gate` hears next what the answer led to. Failing that
         // costs the session a summary, not the answer.
         let _ = begin_session(&repo, &input.session);
-        // Blocked: the person reads the outcome, and no model turn sees or relays the answer.
-        return Ok(Verdict::Block(gate(
-            &repo,
-            rest.trim_start(),
-            &input.session,
-        )));
+        let before = items::open(&repo);
+        let outcome = gate(&repo, rest.trim_start(), &input.session);
+        // Blocked, so the person reads the outcome and types on without a model turn, until
+        // nothing is left to type: then the session must watch again, or nobody hears what the
+        // answers led to.
+        let after = items::open(&repo);
+        let answered = before
+            .iter()
+            .find(|item| !after.iter().any(|open| open.id == item.id));
+        return Ok(match answered.map(|item| items::run_of(&item.id)) {
+            Some(run) if !after.iter().any(|item| items::run_of(&item.id) == run) => {
+                Verdict::Say(format!(
+                    "{outcome}Tell the person that in one line. Then, unless a watch of this run \
+                     is still running, start it in the background and end your turn:\n  {}\n",
+                    watch::command(run, &BTreeSet::new())
+                ))
+            }
+            _ => Verdict::Block(outcome),
+        });
     }
     news(&repo, &input.session)
 }
@@ -198,9 +211,13 @@ fn from_claude_code_hook() -> bool {
 
 fn gate(repo: &Path, args: &str, session: &str) -> String {
     let (id, rest) = items::word(args);
+    if id == "suggested" {
+        return gate_suggested(repo, rest.trim(), session);
+    }
     if id.is_empty() || rest.trim().is_empty() {
         return format!(
-            "factory: /gate needs an id and an answer: /gate <id> <answer> [notes]\n{}",
+            "factory: /gate needs an id and an answer: /gate <id> <answer> [notes], or \
+             `/gate suggested` to take every suggestion\n{}",
             waiting_block(repo)
         );
     }
@@ -218,6 +235,44 @@ fn gate(repo: &Path, args: &str, session: &str) -> String {
             let mut out = format!("factory: /gate refused: {error}\n");
             if matches!(error, Error::UnknownItem { .. }) {
                 out.push_str(&waiting_block(repo));
+            }
+            out
+        }
+    }
+}
+
+/// `/gate suggested [<run>]`: every open question that carries a suggestion is answered with it.
+fn gate_suggested(repo: &Path, run: &str, session: &str) -> String {
+    let open = items::open(repo);
+    let runs: BTreeSet<&str> = open
+        .iter()
+        .map(|item| items::run_of(&item.id))
+        .filter(|id| run.is_empty() || *id == run)
+        .collect();
+    let refused = |why: String| format!("factory: /gate refused: {why}\n{}", waiting_block(repo));
+    let (Some(id), 1) = (runs.first(), runs.len()) else {
+        return refused(if runs.is_empty() {
+            "no such run waits for an answer".to_string()
+        } else {
+            "more than one run waits; name one: `/gate suggested <run>`".to_string()
+        });
+    };
+    let answered = items::store_of(repo, &format!("{id}.0"))
+        .and_then(|store| items::answer_suggested(&store, &items::control_room(session)));
+    match answered {
+        Err(error) => refused(error.to_string()),
+        Ok((taken, _)) if taken.is_empty() => {
+            refused("no open question carries a suggestion".to_string())
+        }
+        Ok((taken, rest)) => {
+            let mut out = format!("factory: accepted {} suggestions:\n", taken.len());
+            for item in &taken {
+                let answer = item.suggested.as_deref().unwrap_or_default();
+                let _ = writeln!(out, "  {}: {answer}", item.id);
+            }
+            if !rest.is_empty() {
+                let ids: Vec<&str> = rest.iter().map(|item| item.id.as_str()).collect();
+                let _ = writeln!(out, "still waiting for you: {}", ids.join(", "));
             }
             out
         }
@@ -327,15 +382,22 @@ fn news(repo: &Path, session: &str) -> Result<Verdict, String> {
         shown.insert(id.clone(), events.len());
     }
     if !lines.is_empty() && !open.is_empty() {
-        lines.push("waiting for you:".to_string());
-        lines.extend(open.iter().flat_map(item_lines));
+        lines.push("waiting for the person:".to_string());
+        lines.extend(open.iter().flat_map(|item| item_lines(item, "")));
     }
+    let ask: Vec<Item> = open
+        .into_iter()
+        .filter(|item| !put_off.contains(&item.id))
+        .collect();
     let shown = Some(shown);
     Control { shown, put_off }.save(&path)?;
-    if lines.is_empty() {
+    if lines.is_empty() && ask.is_empty() {
         return Ok(Verdict::Silent);
     }
     let heading = match seen {
+        // Said at every message while something waits: asked in words of its own, a question
+        // looks answered to the person and is recorded nowhere.
+        _ if lines.is_empty() => "factory: a run waits for the person",
         None => "factory: unfinished runs in this repository",
         Some(_) => "factory: what happened since your last message",
     };
@@ -347,6 +409,11 @@ fn news(repo: &Path, session: &str) -> Result<Verdict, String> {
     }
     if more > 0 {
         let _ = writeln!(out, "… {more} more, see `factory run status`");
+    }
+    // After the cut: a session that reads only this must still know how a person answers.
+    if !ask.is_empty() {
+        out.push_str("When this message asks for something else, do that first.\n");
+        out.push_str(&ask::how_to_ask(&ask));
     }
     Ok(Verdict::Say(out))
 }
@@ -371,27 +438,27 @@ fn waiting_block(repo: &Path) -> String {
         return "nothing waits for an answer\n".to_string();
     }
     let mut out = "waiting for you:\n".to_string();
-    for line in open.iter().flat_map(item_lines) {
+    for line in open.iter().flat_map(|item| {
+        let how = if item.answers.is_empty() {
+            format!(": answer with /gate {} <answer>", item.id)
+        } else {
+            let answers = item.answers.join("|");
+            format!(": answer with /gate {} <{answers}> [notes]", item.id)
+        };
+        item_lines(item, &how)
+    }) {
         let _ = writeln!(out, "{line}");
     }
     out
 }
 
-fn item_lines(item: &Item) -> Vec<String> {
+fn item_lines(item: &Item, how: &str) -> Vec<String> {
     let stage = item.stage.as_deref().unwrap_or("start");
     let what = match (&item.kind, &item.gate) {
         (ItemKind::Gate, Some(gate)) => format!("gate {gate} of {stage}"),
         (kind, _) => format!("{} of {stage}", word_of(kind)),
     };
-    let how = if item.answers.is_empty() {
-        format!("/gate {} <answer>", item.id)
-    } else {
-        format!("/gate {} <{}> [notes]", item.id, item.answers.join("|"))
-    };
-    let mut lines = vec![format!(
-        "  {}  {what}, round {}: answer with {how}",
-        item.id, item.round
-    )];
+    let mut lines = vec![format!("  {}  {what}, round {}{how}", item.id, item.round)];
     lines.extend(item.prompt.lines().map(|line| format!("    {line}")));
     if let Some(suggested) = &item.suggested {
         lines.push(format!("    suggested: {}", suggested.replace('\n', " / ")));
@@ -443,6 +510,7 @@ fn pre_tool(input: &Input) -> Result<Verdict, String> {
                 Some(found) => Verdict::Block(format!(
                     "factory: `{found}` is for a person in a terminal (or `/gate` in this session), never a tool call"
                 )),
+                None if only_looks(command) => looks(input),
                 None => Verdict::Silent,
             })
         }
@@ -479,6 +547,35 @@ fn pre_tool(input: &Input) -> Result<Verdict, String> {
     }
 }
 
+/// Whether a command is one of the three that only read a run, and nothing more: plain words, so
+/// no part of it can be another command.
+fn only_looks(command: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-');
+    let words: Vec<&str> = command.split(' ').filter(|w| !w.is_empty()).collect();
+    command.chars().all(plain)
+        && matches!(
+            words[..],
+            ["factory", "watch", ..] | ["factory", "run", "status" | "questions", ..]
+        )
+}
+
+/// Allowed without asking the person: the way to a question must not begin with a question. Not
+/// an allow rule in the project's settings, which every worker loads too.
+fn looks(input: &Input) -> Verdict {
+    let worker = product(&input.cwd).and_then(|repo| in_worker(&repo, &input.session));
+    if worker != Ok(false) {
+        return Verdict::Silent;
+    }
+    Verdict::Say(
+        json!({ "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "permissionDecisionReason": "factory: this only reads a run",
+        } })
+        .to_string(),
+    )
+}
+
 /// A call about what waits in a run is written by the runtime or denied, also when finding out
 /// fails: the box must never show a run's question in a model's words.
 fn before_question(input: &Input) -> Verdict {
@@ -508,13 +605,44 @@ fn before_question(input: &Input) -> Verdict {
 
 // ---- post-tool
 
+/// After a box of the session's own, while a run waits: whether it was about the run nobody can
+/// tell, so the session hears that the run got no answer from it.
+fn own_question(input: &Input) -> Verdict {
+    let Ok(repo) = product(&input.cwd) else {
+        return Verdict::Silent;
+    };
+    let open = items::open(&repo);
+    if open.is_empty() || in_worker(&repo, &input.session).unwrap_or(true) {
+        return Verdict::Silent;
+    }
+    said(&format!(
+        "factory: this box held no id of a run's question, so no run got an answer from it. If it \
+         was about one, tell the person that nothing was recorded, and ask again as follows.\n{}",
+        ask::how_to_ask(&open)
+    ))
+}
+
+/// What a `PostToolUse` hook tells the session.
+fn said(text: &str) -> Verdict {
+    Verdict::Say(
+        json!({ "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": text,
+        } })
+        .to_string(),
+    )
+}
+
 /// Records the answers of a question box that asked what waits in a run. An error means that
 /// nothing was recorded; one question's own refusal is part of what is said.
 fn post_tool(input: &Input) -> Result<Verdict, String> {
     let (call, response) = (&input.raw["tool_input"], &input.raw["tool_response"]);
     let ours = ask::mentions_item(&call["questions"]) || ask::mentions_item(&response["questions"]);
-    if input.raw["tool_name"] != ask::TOOL || !ours {
+    if input.raw["tool_name"] != ask::TOOL {
         return Ok(Verdict::Silent);
+    }
+    if !ours {
+        return Ok(own_question(input));
     }
     if !from_claude_code_hook() {
         return Err("this is not a hook Claude Code started".to_string());
@@ -527,17 +655,11 @@ fn post_tool(input: &Input) -> Result<Verdict, String> {
     let path = control_file(&repo, &input.session);
     let _ = begin_session(&repo, &input.session);
     let mut control = path.as_deref().map(Control::read).unwrap_or_default();
-    let said = ask::record(&repo, response, &input.session, &mut control.put_off)?;
+    let told = ask::record(&repo, response, &input.session, &mut control.put_off)?;
     if let Ok(path) = &path {
         let _ = control.save(path);
     }
-    Ok(Verdict::Say(
-        json!({ "hookSpecificOutput": {
-            "hookEventName": "PostToolUse",
-            "additionalContext": said,
-        } })
-        .to_string(),
-    ))
+    Ok(said(&told))
 }
 
 /// The path's components below the main checkout's `.factory/`, if it is there, also through

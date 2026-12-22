@@ -1089,14 +1089,10 @@ fn answer_refused(error: Error) -> Fail {
 fn answer_suggested(run: Option<String>) -> Result<u8, Fail> {
     let repo = product()?;
     let store = resolve(&repo, run)?;
-    let (suggested, rest): (Vec<Item>, Vec<Item>) = runtime::questions(&store)?
-        .into_iter()
-        .partition(|item| item.suggested.is_some());
+    let (suggested, rest) =
+        items::answer_suggested(&store, &AnswerSource::Terminal).map_err(answer_refused)?;
     for item in &suggested {
         let answer = item.suggested.as_deref().unwrap_or_default();
-        let notes = Some(items::SUGGESTED);
-        runtime::answer(&store, &item.id, answer, notes, &AnswerSource::Terminal)
-            .map_err(answer_refused)?;
         println!("{}: {answer} ({})", item.id, items::SUGGESTED);
     }
     if !rest.is_empty() {

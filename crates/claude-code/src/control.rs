@@ -54,7 +54,9 @@ disable-model-invocation: true
 description: Answer a gate or a question of a factory run
 argument-hint: "<id> <answer> [notes]"
 ---
-If you see this, the factory's `UserPromptSubmit` hook did not run: it answers `/gate` and stops the message before it reaches you. Tell the user that nothing was answered, to run `factory sync` in this repository and commit `.claude/`, and to answer now with `factory run answer $ARGUMENTS` in a terminal of their own.
+The factory's `UserPromptSubmit` hook answers `/gate`, not you. When its line "factory: accepted …" is with this message, do what it says and nothing else.
+
+Without that line the hook did not run. Tell the user that nothing was answered, to run `factory sync` in this repository and commit `.claude/`, and to answer now with `factory run answer $ARGUMENTS` in a terminal of their own.
 
 Never run `factory run answer` yourself, also not to help: only a person answers.
 "#;

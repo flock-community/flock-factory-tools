@@ -71,8 +71,7 @@ enum Command {
     /// terminal with a bell and, where the system has it, a notification. It ends with the named
     /// run, or on Ctrl-C. Exit codes: 0 the run is done; 1 it failed; 2 another error, also
     /// inside a worker. With `--until-waiting`, for an agent, it prints nothing until something
-    /// waits, a run ends or its driver is gone: 4 something waits for a person; 0 done; 1 failed;
-    /// 3 a run has no driver; 2 another error.
+    /// waits, a run ends or its driver is gone, says which, and exits 0; 2 is an error.
     Watch(watch::WatchArgs),
     /// Write the workers' files, skills and control room into a product repository.
     ///

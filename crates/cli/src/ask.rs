@@ -33,11 +33,15 @@ pub fn how_to_ask(open: &[Item]) -> String {
     let (now, later) = askable.split_at(askable.len().min(MAX_QUESTIONS));
     if !now.is_empty() {
         let questions: Vec<Value> = now.iter().map(|item| placeholder(&item.id)).collect();
+        if now.iter().any(|item| !item.evidence.trim().is_empty()) {
+            out.push_str(
+                "First show the person, in your own message, what the evidence says \
+                 (`factory run questions` prints it) and the change or text a gate is about.\n",
+            );
+        }
         let _ = writeln!(
             out,
-            "Show the person, in your own message, what each rests on: its evidence above, and \
-             for a gate the change or text it is about. Then call AskUserQuestion once with \
-             exactly this input. An id is all it takes: the factory's hook writes the question \
+            "Call AskUserQuestion once with exactly this input. An id is all it takes: the factory's hook writes the question \
              and its options in, and records what the person chooses.\n{}",
             json!({ "questions": questions })
         );
@@ -52,6 +56,12 @@ pub fn how_to_ask(open: &[Item]) -> String {
             "{} has more answers than the box holds: ask the person to type `/gate {0} <{}>`.",
             item.id,
             item.answers.join("|")
+        );
+    }
+    if open.iter().filter(|item| item.suggested.is_some()).count() > 1 {
+        out.push_str(
+            "Mention that typing `/gate suggested` takes every suggestion at once, also after a \
+             few answers of their own.\n",
         );
     }
     out.push_str("Without that tool: the person types `/gate <id> <answer>`.\n");
@@ -183,10 +193,13 @@ fn question_of(item: &Item) -> Result<Value, String> {
     if options.len() < MAX_OPTIONS {
         options.push(option(NOT_NOW, "Nothing is recorded; it stays open."));
     }
-    let header = item.gate.as_ref().or(item.stage.as_ref());
+    let what = item.gate.as_ref().or(item.stage.as_ref());
+    // The number first: four questions of one stage must not have four equal tabs.
+    let number = item.id.rsplit('.').next().unwrap_or_default();
+    let header = format!("{number} {}", what.map_or("start", String::as_str));
     Ok(json!({
         "question": format!("[{}] {}", item.id, item.prompt.trim()),
-        "header": header.map_or("start", String::as_str).chars().take(HEADER_CHARS).collect::<String>(),
+        "header": header.chars().take(HEADER_CHARS).collect::<String>(),
         "multiSelect": false,
         "options": options,
     }))

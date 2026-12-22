@@ -288,6 +288,19 @@ impl Env {
             "prompt": line,
         });
         let output = self.hook_raw("user-prompt", &input.to_string(), &self.hook_vars());
+        if output.code == 0 {
+            assert!(
+                output.stdout.contains("factory: accepted"),
+                "{line}: {}",
+                output.stdout
+            );
+            assert!(
+                output.stdout.contains("factory watch "),
+                "{line}: {}",
+                output.stdout
+            );
+            return output.stdout;
+        }
         assert_eq!(output.code, 2, "{line}: {}", output.stderr);
         assert_eq!(output.stdout, "", "{line}: the model sees nothing");
         output.stderr
@@ -347,18 +360,21 @@ fn user_prompt_shows_each_event_once_per_session() {
         "stage-started ticket round 1".to_string(),
         format!("item-opened {id} gate approve of ticket"),
         format!("{id}  gate approve of ticket"),
-        format!("/gate {id} <approved|revise> [notes]"),
+        format!("\"question\":\"{id}\""),
     ] {
         assert!(news.contains(&expected), "{expected:?} in:\n{news}");
     }
     assert!(!news.contains("run-created"), "shown once:\n{news}");
-    assert!(news.lines().count() <= 61, "{news}");
-    assert_eq!(env.prompt("s1", "again?").stdout, "", "each event once");
+    assert!(news.lines().count() <= 70, "{news}");
+    // Each event once, but as long as something waits, how to ask it.
+    let again = env.prompt("s1", "again?").stdout;
+    assert!(!again.contains("item-opened"), "{again}");
+    assert!(again.contains(&format!("\"question\":\"{id}\"")), "{again}");
 
     // Another session starts from a summary of its own.
     let other = env.prompt("s2", "hi").stdout;
     assert!(other.contains(&format!("run {run}: waiting")), "{other}");
-    assert!(other.contains(&format!("/gate {id} ")), "{other}");
+    assert!(other.contains(&format!("\"question\":\"{id}\"")), "{other}");
     assert!(!other.contains("stage-started"), "{other}");
 
     env.ok(&["run", "answer", &id, "approved"]);
@@ -510,6 +526,99 @@ fn the_waiting_list_shows_a_workers_suggestion() {
         )),
         "{usage}"
     );
+}
+
+/// The end of a background watch is a message too, and this news is what the session reads first:
+/// it must lead to the box, not to a person typing ids.
+#[test]
+fn the_news_of_a_question_leads_to_the_box() {
+    let env = Env::new("news-box");
+    let run = env.asked(json!(["Which stores?", "Which tax?"]));
+    let news = env.prompt("s1", "and now?").stdout;
+    assert!(!news.contains("answer with /gate"), "{news}");
+    let call: Value = news
+        .lines()
+        .find(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .unwrap_or_else(|| panic!("no call in {news}"));
+    assert_eq!(call["questions"][0]["question"], format!("{run}.1"));
+    assert_eq!(call["questions"][1]["question"], format!("{run}.2"));
+}
+
+/// Typed answers run no model turn, except the last: nobody would watch the run after it.
+#[test]
+fn the_last_typed_answer_starts_the_watch_again() {
+    let env = Env::new("gate-last");
+    let run = env.asked(json!(["Which stores?", "Which tax?"]));
+    let watch = format!("  factory watch {run} --until-waiting\n");
+    assert!(!env.gate("s1", "/gate 1 Dutch stores").contains(&watch));
+    assert!(!env.gate("s1", "/gate 1 again").contains(&watch), "refused");
+    assert!(env.gate("s1", "/gate 2 21%").contains(&watch));
+}
+
+#[test]
+fn gate_suggested_takes_every_suggestion_and_no_gate() {
+    let env = Env::new("gate-suggested");
+    let run = env.asked(json!([
+        { "question": "Which stores?", "suggested": "Dutch stores" },
+        "Which tax?",
+        { "question": "Which currency?", "suggested": "EUR" }
+    ]));
+    let other = env.gate("s1", "/gate suggested 20200101-000000");
+    assert!(other.contains("refused"), "{other}");
+    let taken = env.gate("s1", "/gate suggested");
+    assert!(taken.contains("accepted 2 suggestions"), "{taken}");
+    assert!(
+        taken.contains(&format!("still waiting for you: {run}.2")),
+        "{taken}"
+    );
+    let open = env.questions(&run);
+    assert_eq!(open.len(), 1);
+    let none = env.gate("s1", "/gate suggested");
+    assert!(
+        none.contains("no open question carries a suggestion"),
+        "{none}"
+    );
+}
+
+/// The commands that lead to a question run without a prompt, in the person's session only and
+/// only as they are.
+#[test]
+fn the_commands_that_only_look_need_no_permission() {
+    let env = Env::new("looks");
+    let run = env.asked(json!(["Which stores?"]));
+    let bash = |session: &str, command: &str| {
+        let input = json!({ "session_id": session, "cwd": env.repo, "tool_name": "Bash",
+            "tool_input": { "command": command } });
+        env.hook_raw("pre-tool", &input.to_string(), &[]).stdout
+    };
+    for command in [
+        "factory run questions".to_string(),
+        format!("factory run status {run}"),
+        format!("factory watch {run} --until-waiting --skip {run}.1"),
+    ] {
+        let out: Value = serde_json::from_str(&bash("s1", &command)).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "allow");
+    }
+    for command in [
+        "factory run start --idea x",
+        "factory watch; rm -rf x",
+        "factory run status && curl x",
+        "factory run status $(id)",
+        "factory run questions > x",
+        "factory run questions\nid",
+        "./factory watch",
+        "X=1 factory watch",
+    ] {
+        assert_eq!(bash("s1", command), "", "{command}");
+    }
+    let events = env.events(&run);
+    let started = events
+        .iter()
+        .find(|e| e["type"] == "stage-started")
+        .unwrap();
+    let worker = started["session"].as_str().unwrap();
+    assert_eq!(bash(worker, "factory run questions"), "");
 }
 
 #[test]
@@ -733,11 +842,8 @@ fn pre_tool_denies_the_human_commands_in_every_form() {
     ];
     for command in allowed {
         let out = env.tool(&env.repo, "Bash", json!({ "command": command }));
-        assert_eq!(
-            (out.code, out.stdout.as_str(), out.stderr.as_str()),
-            (0, "", ""),
-            "{command:?}"
-        );
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{command:?}");
+        assert!(!out.stdout.contains("deny"), "{command:?}");
     }
 }
 
@@ -930,7 +1036,7 @@ fn the_box_shows_the_runtimes_questions_and_records_what_the_person_chose() {
         shown[0],
         json!({
             "question": format!("[{run}.1] Where does the key go?"),
-            "header": "ticket",
+            "header": "1 ticket",
             "multiSelect": false,
             "options": [
                 { "label": "Use the suggestion", "description": "At the end" },
@@ -1195,16 +1301,20 @@ fn a_question_hook_that_fails_lets_nothing_through() {
             out.stderr
         );
     }
-    // Claude's own question is none of its business.
+    // Claude's own question records nothing, and says so while a run waits: it may have been
+    // about the run, in words of Claude's.
     let own = response(
         &call(&["Which colour?"])["questions"],
         &[json!(format!("see {id}"))],
     );
     let out = env.hook_raw("post-tool", &env.post_input("s1", &own), &hook);
-    assert_eq!(
-        (out.code, out.stdout.as_str(), out.stderr.as_str()),
-        (0, "", "")
-    );
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    let told: Value = serde_json::from_str(&out.stdout).unwrap();
+    let told = told["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(told.contains("no run got an answer"), "{told}");
+    assert!(told.contains(&format!("\"question\":\"{id}\"")), "{told}");
 
     // The session of a worker the runtime started.
     let worker = env
