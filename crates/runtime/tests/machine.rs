@@ -113,6 +113,8 @@ fn factory(start: Edges, stages: Vec<Stage>) -> Factory {
         skill_sources: None,
         tags: Vec::new(),
         addons: None,
+        shared_guides: Vec::new(),
+        documents: Vec::new(),
         stacks: None,
         analysers: Vec::new(),
         not_run: Default::default(),

@@ -6,12 +6,13 @@
 //! another effect.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use profile::{Addon, Check, Edges, Factory, Stage, Target, When};
 
 use crate::addons::lesson_shape;
+use crate::documents::{Handout, StartDocuments};
 use crate::event::{AnalyserRan, CheckPurpose, CheckResult, Event, StartMode, WaitingAt};
 use crate::input::{addon_paths, answers_input, choice_input, render_causes, stage_input_with};
 use crate::markdown::demote;
@@ -112,6 +113,9 @@ pub struct Launch {
     pub input: String,
     /// The product's add-ons the start is given, by path, in the order given.
     pub addons: Vec<String>,
+    /// The product's documents the start is given and those left out; `None` without
+    /// `x-documents`.
+    pub documents: Option<StartDocuments>,
 }
 
 /// One question to the foreman.
@@ -319,7 +323,7 @@ pub fn ended_workers(factory: &Factory, state: &RunState) -> Vec<(String, String
         .collect()
 }
 
-/// What the product repository gives the run's workers (profile §9).
+/// What the product repository gives the run's workers (profile §9 and §15).
 #[derive(Debug, Clone, Default)]
 pub struct Product {
     /// The accepted add-ons, as the run kept them at `run start`.
@@ -327,6 +331,9 @@ pub struct Product {
     /// The stages whose worker may write a lesson file under the add-on folder: the write rules
     /// are a seam, so the driver asks them and the machine only reads the answer.
     pub proposers: BTreeSet<String>,
+    /// What each worker is given of the product's documents, as the run kept it at `run start`;
+    /// empty without `x-documents`.
+    pub documents: BTreeMap<String, Handout>,
 }
 
 /// The effect the run needs next.
@@ -597,7 +604,14 @@ fn plan(factory: &Factory, state: &RunState, product: &Product) -> (Vec<Launch>,
             .workers
             .get(&stage.worker)
             .map_or("custom", |worker| worker.role.as_str());
-        let given = profile::addons::for_start(&product.addons, role, &stage.worker, &stage.name);
+        let given = profile::addons::for_start(
+            &product.addons,
+            &factory.shared_guides,
+            role,
+            &stage.worker,
+            &stage.name,
+        );
+        let documents = product.documents.get(&stage.worker);
         let shape = (factory.addons.is_some() && product.proposers.contains(&stage.name))
             .then(|| lesson_shape(factory, state));
         let paths: Vec<String> = given.iter().map(|addon| addon.path.clone()).collect();
@@ -623,8 +637,14 @@ fn plan(factory: &Factory, state: &RunState, product: &Product) -> (Vec<Launch>,
                         &node.causes,
                         &given,
                         shape.as_deref(),
+                        documents,
                     ),
                 },
+                // It has the documents too: profile §15 gives it none again.
+                documents: documents.map(|handout| match &resume {
+                    Some(_) => StartDocuments::default(),
+                    None => handout.names(),
+                }),
                 resume,
                 addons: paths.clone(),
             }
@@ -652,8 +672,10 @@ fn plan(factory: &Factory, state: &RunState, product: &Product) -> (Vec<Launch>,
                             causes,
                             &given,
                             shape.as_deref(),
+                            documents,
                         ),
                         addons: paths.clone(),
+                        documents: documents.map(Handout::names),
                     });
                 }
             }
@@ -951,6 +973,7 @@ impl Turn<'_> {
                         session: start.session,
                         mode: launch.mode,
                         addons: launch.addons,
+                        documents: launch.documents,
                     });
                 }
             }

@@ -1,5 +1,6 @@
 //! What the command line calls besides driving: create a run, list what waits, answer, status.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ use profile::Factory;
 
 use crate::addons::accepted_addons;
 use crate::confine::Isolation;
+use crate::documents::{Handout, documents_at};
 use crate::error::Error;
 use crate::event::{Event, Record};
 use crate::findings::Findings;
@@ -58,6 +60,9 @@ pub struct Keep {
     /// The accepted add-ons of the commit the run starts from, by path from the product
     /// repository's root, written to the same paths under `addons/`.
     pub addons: Vec<(String, Vec<u8>)>,
+    /// What each worker is given of the product's documents at that commit, written to
+    /// `documents.json`; empty without `x-documents`.
+    pub documents: BTreeMap<String, Handout>,
 }
 
 /// Copies each of `paths`, relative to `from`, to the same path under `to`.
@@ -115,6 +120,9 @@ fn keep(store: &Store, keep: &Keep) -> Result<(), Error> {
             fs::create_dir_all(parent).map_err(io_at(parent))?;
         }
         fs::write(&target, bytes).map_err(io_at(&target))?;
+    }
+    if !keep.documents.is_empty() {
+        store.write_documents(&keep.documents)?;
     }
     Ok(())
 }
@@ -277,9 +285,9 @@ pub fn addons_at(
 }
 
 /// [`create`], with the run's branch and worktree cut at `commit` of `repo` and, when the run
-/// keeps its factory, the add-ons accepted at that commit kept with it: whatever the working
-/// tree or HEAD hold, the run starts from that commit. A run without its worktree can't be
-/// driven, so a failure leaves no run directory.
+/// keeps its factory, the add-ons accepted and the documents at that commit kept with it:
+/// whatever the working tree or HEAD hold, the run starts from that commit. A run without its
+/// worktree can't be driven, so a failure leaves no run directory.
 pub fn start(
     runs: &Path,
     new: &NewRun<'_>,
@@ -290,6 +298,7 @@ pub fn start(
     let kept = match new.keep {
         Some(keep) => Some(Keep {
             addons: addons_at(repo, commit, new.factory)?,
+            documents: documents_at(repo, commit, new.factory, new.input)?,
             ..keep.clone()
         }),
         None => None,

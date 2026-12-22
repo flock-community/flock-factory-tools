@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::confine::Isolation;
+use crate::documents::StartDocuments;
 use crate::seam::{Denial, Publication};
 use crate::state::{
     AnswerSource, Cause, ClosedThread, DriveOptions, FactoryRef, Item, ItemKind, Outcome,
@@ -180,6 +181,10 @@ pub enum Event {
         /// The add-ons the start was given, by path; absent in older runs and when none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         addons: Vec<String>,
+        /// The documents the start was given and those left out; absent in older runs and in a
+        /// factory without `x-documents`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        documents: Option<StartDocuments>,
     },
     /// A stage's worker has exited.
     WorkerExited {

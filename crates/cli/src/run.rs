@@ -592,9 +592,9 @@ pub(crate) fn create_run(repo: &Path, s: &Starting<'_>) -> Result<(String, bool)
     let commit = runtime::start_commit(repo, None).map_err(start_failed)?;
     // Refused before anything is written; `runtime::start` reads them again at the same commit.
     runtime::addons_at(repo, &commit, s.factory).map_err(start_failed)?;
+    runtime::documents_at(repo, &commit, s.factory, s.input).map_err(start_failed)?;
     // DESIGN §3: after `run start` a run reads nothing that can change under it.
     let keep = runtime::Keep {
-        addons: Vec::new(),
         factory: s.factory_dir.to_path_buf(),
         synced: if synced {
             let files =
@@ -603,6 +603,7 @@ pub(crate) fn create_run(repo: &Path, s: &Starting<'_>) -> Result<(String, bool)
         } else {
             None
         },
+        ..runtime::Keep::default()
     };
     runtime::check_identity(repo).map_err(seam)?;
     runtime::exclude_run_directory(repo).map_err(seam)?;

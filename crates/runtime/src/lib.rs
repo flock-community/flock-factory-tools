@@ -10,6 +10,7 @@
 mod addons;
 mod analyse;
 mod confine;
+mod documents;
 mod driver;
 mod error;
 mod event;
@@ -34,6 +35,10 @@ pub use confine::{
     NO_BWRAP, OUTBOX, Outbox, Plan, Process, ROUND, RUN_DIR, STAGE, Worker, find_bwrap, plan,
     spawn_confined,
 };
+pub use documents::{
+    DOCUMENT_CHARS, DOCUMENTS_CHARS, DocumentText, Handout, StartDocuments, documents_at,
+    missing_documents, tracked_at,
+};
 pub use driver::{Driver, Progress, REPLY, REQUEST, Seams};
 pub use error::Error;
 pub use event::{AnalyserRan, CheckPurpose, CheckResult, Event, Record, StartMode, WaitingAt};
@@ -43,9 +48,9 @@ pub use git::{
     other_checkout, product_repo,
 };
 pub use input::{
-    ADDONS, CHANGE_CHARS, REVIEW_BODY_CHARS, REVIEW_THREADS, answers_input, choice_input,
-    render_causes, review_input, run_context, stage_ending, stage_input, stage_input_with,
-    tag_text,
+    ADDONS, CHANGE_CHARS, DOCUMENTS, REVIEW_BODY_CHARS, REVIEW_THREADS, answers_input,
+    choice_input, render_causes, review_input, run_context, stage_ending, stage_input,
+    stage_input_with, tag_text,
 };
 pub use markdown::{code, harmless};
 pub use program::{

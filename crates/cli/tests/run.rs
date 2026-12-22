@@ -2675,6 +2675,79 @@ impl Env {
     }
 }
 
+// ---- the product's documents (profile §15)
+
+#[test]
+fn a_run_gives_the_documents_of_the_commit_it_started_from() {
+    let env = Env::new("documents-start");
+    let yaml = env.factory.join("factory.yaml");
+    let text = fs::read_to_string(&yaml).unwrap();
+    let keys = "x-version: \"2.0.0\"
+x-documents:
+  - { file: GLOSSARY.md, given: always, workers: [builder] }
+  - { file: \"docs/**\", given: linked, workers: [builder] }
+";
+    assert!(text.contains("x-version: \"2.0.0\"\n"));
+    fs::write(&yaml, text.replacen("x-version: \"2.0.0\"\n", keys, 1)).unwrap();
+    let factory = env.factory.to_str().unwrap();
+    let idea = "Build [the endpoint](../spec.md#prices).";
+
+    // In the working tree only: refused, and nothing is written.
+    fs::write(env.repo.join("GLOSSARY.md"), "Store: a shop.\n").unwrap();
+    let refused = env.run(&["run", "start", factory, "--idea", idea]);
+    assert_eq!(refused.code, 1, "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains(
+            "the factory gives its workers `GLOSSARY.md` at every start (x-documents, profile §15), and commit "
+        ),
+        "{}",
+        refused.stderr
+    );
+    assert!(!env.repo.join(".factory/runs").exists());
+
+    env.commit_files(&[
+        ("GLOSSARY.md", "Store: a shop.\n"),
+        (
+            "docs/spec.md",
+            "# Spec\n\n## Prices\n\nIn cents: [why](adr/1.md).\n\n## Stores\n",
+        ),
+        ("docs/adr/1.md", "No rounding.\n"),
+        ("docs/adr/2.md", "Nobody links here.\n"),
+    ]);
+    let started = env.run(&["run", "start", factory, "--idea", idea, "--ticket", "SR-9"]);
+    assert_eq!(started.code, 0, "{}", started.stderr);
+    let run = started.stdout.trim().to_string();
+    env.commit_files(&[("GLOSSARY.md", "Store: a website.\n")]);
+    env.plays(deliver_plays());
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    let build = env.calls("build");
+    let input = build[0]["input"].as_str().unwrap();
+    assert!(
+        input.contains(
+            "`GLOSSARY.md`\n\n```\nStore: a shop.\n```\n\n`docs/spec.md#prices`\n\n```\n## Prices\n\nIn cents: [why](adr/1.md).\n\n```\n\n`docs/adr/1.md`\n\n```\nNo rounding.\n```\n"
+        ),
+        "{input}"
+    );
+    let started = env.of(&run, "stage-started");
+    let build = started.iter().find(|e| e["stage"] == "build").unwrap();
+    assert_eq!(
+        build["documents"],
+        json!({
+            "given": ["GLOSSARY.md", "docs/spec.md#prices", "docs/adr/1.md"],
+            "left_out": [],
+        })
+    );
+    let result = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
+    assert!(
+        result.contains(
+            "\n## Documents\n\n- `build`, round 1: `GLOSSARY.md`, `docs/spec.md#prices`, `docs/adr/1.md`\n"
+        ),
+        "{result}"
+    );
+}
+
 #[test]
 fn start_reads_the_add_ons_of_its_commit_and_keeps_the_accepted_ones() {
     let env = Env::with_addons("addons-start");

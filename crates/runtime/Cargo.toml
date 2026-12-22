@@ -12,6 +12,8 @@ orf.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
+pulldown-cmark.workspace = true
+percent-encoding.workspace = true
 
 [lints]
 workspace = true

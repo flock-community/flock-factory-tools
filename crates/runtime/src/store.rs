@@ -1,12 +1,14 @@
 //! The run directory of DESIGN §3, as files. The driver is the only writer of everything in it
 //! except `answers/`.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::documents::Handout;
 use crate::error::Error;
 use crate::event::Record;
 use crate::seam::{CommandResult, Processes};
@@ -106,6 +108,34 @@ impl Store {
     /// the product repository.
     pub fn addons_copy(&self) -> PathBuf {
         self.dir.join("addons")
+    }
+
+    fn documents_file(&self) -> PathBuf {
+        self.dir.join("documents.json")
+    }
+
+    /// `documents.json`: what each worker is given of the product's documents, as they are at
+    /// the commit the run started from. Empty for a run of a factory without `x-documents`.
+    pub(crate) fn documents(&self) -> Result<BTreeMap<String, Handout>, Error> {
+        let path = self.documents_file();
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(error) => return Err(io_error(&path)(error)),
+        };
+        serde_json::from_str(&text).map_err(|error| Error::Corrupt {
+            path,
+            message: error.to_string(),
+        })
+    }
+
+    pub(crate) fn write_documents(
+        &self,
+        documents: &BTreeMap<String, Handout>,
+    ) -> Result<(), Error> {
+        let path = self.documents_file();
+        let text = serde_json::to_string_pretty(documents).map_err(io::Error::from);
+        self.write(&path, &(text.map_err(io_error(&path))? + "\n"))
     }
 
     /// Where the run's factory is loaded from: its own copy, or, for a run created before runs

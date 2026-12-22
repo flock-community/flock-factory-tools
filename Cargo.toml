@@ -17,6 +17,9 @@ jsonschema = { version = "=0.66.1", default-features = false, features = ["arbit
 time = { version = "=0.3.55", features = ["parsing"] }
 clap = { version = "=4.6.10", features = ["derive"] }
 saphyr-parser = "=0.4.1"
+# Markdown as GitHub reads it: which links and headings a product's documents have.
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+percent-encoding = "=2.3.2"
 sha2 = { version = "=0.11.3", default-features = false }
 quick-xml = { version = "=0.43.0", default-features = false }
 ctrlc = { version = "=3.5.4", features = ["termination"] }

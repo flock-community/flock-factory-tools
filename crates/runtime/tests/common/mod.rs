@@ -779,8 +779,27 @@ impl World {
                 .iter()
                 .map(|(path, text)| (path.to_string(), text.as_bytes().to_vec()))
                 .collect(),
+            ..runtime::Keep::default()
         };
         World::kept(temp(name).join("runs"), factory, ticket, Some(&keep))
+    }
+
+    /// A run of the fixture factory that kept these documents for `worker` at its start, and
+    /// none for the others.
+    pub fn with_documents(name: &str, worker: &str, handout: runtime::Handout) -> World {
+        let factory = fixture();
+        let mut documents: std::collections::BTreeMap<_, _> = factory
+            .workers
+            .keys()
+            .map(|worker| (worker.clone(), runtime::Handout::default()))
+            .collect();
+        documents.insert(worker.into(), handout);
+        let keep = runtime::Keep {
+            factory: factory.root.clone(),
+            documents,
+            ..runtime::Keep::default()
+        };
+        World::kept(temp(name).join("runs"), factory, None, Some(&keep))
     }
 
     /// A run that enters the blueprint at `entry`, as a trial of the eval does.

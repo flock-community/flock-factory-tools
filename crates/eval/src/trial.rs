@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use profile::{Check, Factory, HiddenTests};
 use runtime::{
-    CommandRequest, Commands, Ending, Findings, Isolation, ItemKind, RefReview, Review, Store,
+    CommandRequest, Commands, Ending, Findings, Isolation, ItemKind, RefReview, Review,
+    StartDocuments, Store,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -97,6 +98,10 @@ pub struct StartAddons {
     pub round: u64,
     pub launch: u64,
     pub addons: Vec<String>,
+    /// The product's documents. None in a factory without `x-documents`, and in a result from
+    /// before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents: Option<StartDocuments>,
 }
 
 impl TrialResult {
@@ -221,6 +226,7 @@ pub(crate) fn read_run(
                     round: a.round,
                     launch: a.launch,
                     addons: a.addons,
+                    documents: a.documents,
                 })
                 .collect(),
             findings: None,
@@ -403,6 +409,18 @@ mod tests {
         assert_eq!(result.factory, "eval-factory 1.0.0");
         assert_eq!(branch, None, "no checks for a run that failed");
         fs::remove_dir_all(&runs).unwrap();
+    }
+
+    #[test]
+    fn what_a_start_was_given_reads_with_and_without_documents() {
+        let old = r#"{"stage":"build","round":1,"launch":1,"addons":["factory/a.md"]}"#;
+        let start: StartAddons = serde_json::from_str(old).unwrap();
+        assert_eq!(start.documents, None);
+        assert_eq!(serde_json::to_string(&start).unwrap(), old);
+        let new = r#"{"stage":"build","round":1,"launch":1,"addons":[],"documents":{"given":["GLOSSARY.md"],"left_out":["docs/long.md"]}}"#;
+        let start: StartAddons = serde_json::from_str(new).unwrap();
+        assert_eq!(start.documents.as_ref().unwrap().given, ["GLOSSARY.md"]);
+        assert_eq!(serde_json::to_string(&start).unwrap(), new);
     }
 
     #[test]

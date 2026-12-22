@@ -10,6 +10,7 @@ A profile of the [Open Factory Spec](https://github.com/warpdotdev/open-factory-
 - versions for the factory, its workers and its skills, and a changelog;
 - a learning loop: lessons become pull requests on the factory, accepted only when the eval holds;
 - product add-ons: text a product adds to the factory's prompts, loaded by the runtime;
+- documents: the product's decisions, glossary and specifications in a worker's context, whole, put there by the runtime;
 - stacks: the checks a product on a stack must have, verified by the runtime;
 - analysers: commands without a model that state facts about each hunk before a stage's worker starts, and checks on those facts;
 - a `claude-code` hook format.
@@ -22,7 +23,7 @@ Everything is an OFS `x-` extension, so a factory using this profile is still a 
 
 `factory.yaml` declares `x-profile: "open-factory-profile@0.1"`.
 
-A runtime that implements this profile MUST enforce every profile key that governs a run (checks, stage, gate and edge keys, analysers, skill sources, add-ons, hooks), or reject the run before any worker starts. `x-learning` and the benchmark keys govern how the factory changes, not a run; `x-stacks` governs a product repository, not a run. A runtime that doesn't implement it will ignore the `x-` keys (OFS lets it), so authors SHOULD back their most important checks with [hooks](#10-hook-format-claude-code) as well, which OFS runtimes must enforce or reject.
+A runtime that implements this profile MUST enforce every profile key that governs a run (checks, stage, gate and edge keys, analysers, skill sources, add-ons, documents, hooks), or reject the run before any worker starts. `x-learning` and the benchmark keys govern how the factory changes, not a run; `x-stacks` governs a product repository, not a run. A runtime that doesn't implement it will ignore the `x-` keys (OFS lets it), so authors SHOULD back their most important checks with [hooks](#10-hook-format-claude-code) as well, which OFS runtimes must enforce or reject.
 
 ## 2. Checks
 
@@ -206,9 +207,13 @@ A product can add text to the factory's prompts: what its reviewers must weigh, 
 ```yaml
 x-addons:
   path: factory        # a folder in the product repository
+  guides:              # who is also given the guides of a role that is not its own
+    review: [builder, qa]
 ```
 
 `path` is relative to the root of the product repository: it doesn't start with `/` or `~`, has no `..`, and is not inside `.git`, `.claude` or `.factory`. A factory without `x-addons` has no add-ons; a product without the folder has none either.
+
+`guides` is optional: a map from a role to workers of another role. Each of them is given the accepted guides of `roles/<role>/` too, after those of its own places. So who builds knows what the review weighs, from the one file the product keeps. Lessons and examples are not shared: they say how to do that role's work.
 
 ### Places
 
@@ -447,7 +452,35 @@ The worker MUST NOT change a file; when it did, its stage has failed and the cha
 
 When the run is published, the runtime lists the checks proposed (kind, rule, file, and the finding each would have caught) where the person who decides about the change reads them: a product's checks are a person's.
 
-## 15. Out of scope
+## 15. Documents
+
+What a product has decided is in its decision records, its glossary and its specifications. A worker that is told to read them opens them, or does not; one that gets them retold by another worker gets that worker's reading. So the runtime gives them, word for word.
+
+```yaml
+x-documents:
+  - { file: GLOSSARY.md, given: always, workers: [builder, reviewer] }
+  - { file: "docs/adr/*.md", given: linked, workers: [builder, qa, reviewer, verifier] }
+```
+
+- `file`: a path pattern relative to the product repository's root, read as `when` of a [stack](#12-stacks-and-their-gate).
+- `given`: `always`, or `linked`: only a document the run's input links to, or a document given to that worker because it is linked links to.
+- `workers`: the workers of the factory that are given it.
+
+**A link** is a Markdown link to a file of the repository. In a document it is relative to that document. In the run's input, which may come from outside the repository, leading `./` and `../` are dropped and it names the one tracked file whose path is that or ends with `/` and that; a link that fits no file or several gives nothing. A link with a `#fragment` gives only the section under that heading, up to the next heading of the same or a higher level; a fragment that names no heading gives the whole document. A document linked both ways is given whole.
+
+At every start of a stage the runtime gives its worker the documents that are for it:
+
+- as they are at the commit the run started from, so every round gets the same ones and a run cannot rewrite what it is held to;
+- whole and unchanged, each once, with its path, after the add-ons and before the run's input, under one heading that says they need not be opened;
+- those given `always` first, in the order of the list and then of their paths, then the linked ones in the order they are linked.
+
+A document (or section) of more than 40,000 characters is not given, nor one that would bring a start over 120,000 in total; the input names each of those with the words that the worker has to open it. A start that only chooses an edge, or that goes on in a session that has them, is given none again.
+
+The run's record and its result list for every start the documents it was given, by path and fragment, and those left out: what a worker had in front of it is then a fact, not a guess.
+
+A runtime MUST refuse to start a run, naming the file, when a `file` without a wildcard that is given `always` is not in the start commit. A doctor reports it before.
+
+## 16. Out of scope
 
 Run state, evidence storage, the controller's API, and the GitHub or Jira wiring are runtime concerns. This profile defines files, not tooling.
 

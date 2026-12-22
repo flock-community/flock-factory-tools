@@ -164,12 +164,26 @@ pub fn read_kept(factory: &Factory, files: &[(String, Vec<u8>)]) -> Result<Vec<A
 
 /// The accepted add-ons a start of `stage`, run by `worker` with `role`, is given: its role's,
 /// the worker's, then the stage's; in each place guides, lessons, then examples, by number.
-pub fn for_start<'a>(addons: &'a [Addon], role: &str, worker: &str, stage: &str) -> Vec<&'a Addon> {
-    let places = [
+/// After those the guides of the other roles `shared` names the worker for (`x-addons.guides`).
+pub fn for_start<'a>(
+    addons: &'a [Addon],
+    shared: &[(String, Vec<String>)],
+    role: &str,
+    worker: &str,
+    stage: &str,
+) -> Vec<&'a Addon> {
+    let mut places = vec![
         Place::Role(role.to_string()),
         Place::Worker(worker.to_string()),
         Place::Stage(stage.to_string()),
     ];
+    let own = places.len();
+    places.extend(
+        shared
+            .iter()
+            .filter(|(_, workers)| workers.iter().any(|w| w == worker))
+            .map(|(role, _)| Place::Role(role.clone())),
+    );
     let mut given: Vec<(usize, &Addon)> = addons
         .iter()
         .filter(|addon| addon.status == Status::Accepted)
@@ -177,6 +191,7 @@ pub fn for_start<'a>(addons: &'a [Addon], role: &str, worker: &str, stage: &str)
             places
                 .iter()
                 .position(|place| *place == addon.place)
+                .filter(|at| *at < own || addon.kind == Kind::Guide)
                 .map(|at| (at, addon))
         })
         .collect();

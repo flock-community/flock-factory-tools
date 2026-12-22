@@ -1392,6 +1392,41 @@ fn addon_factory(env: &Env) -> PathBuf {
     dir
 }
 
+#[test]
+fn a_document_that_is_always_given_must_be_committed() {
+    let env = Env::empty("documents");
+    env.write("README.md", "A price service.\n");
+    env.commit("first");
+    let dir = env.root.join("documents-factory");
+    copy_dir(&fixture(), &dir);
+    let yaml = dir.join("factory.yaml");
+    let text = fs::read_to_string(&yaml).unwrap();
+    let keys = "x-version: \"1.0.0\"
+x-documents:
+  - { file: GLOSSARY.md, given: always, workers: [qa] }
+  - { file: \"docs/adr/*.md\", given: linked, workers: [qa] }
+";
+    fs::write(&yaml, text.replacen("x-version: \"1.0.0\"\n", keys, 1)).unwrap();
+    env.ok(&["sync", dir.to_str().unwrap()]);
+    env.ok(&["init"]);
+    // Written, not committed: a run would not have it.
+    let (code, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert_eq!(
+        block(&stdout, "documents"),
+        "FAIL documents: not in HEAD: `GLOSSARY.md`, which the factory gives its workers at every start (x-documents); a run doesn't start without\n     fix: write each and commit it; `factory init` has a template for `GLOSSARY.md`, `docs/product-brief.md` and `AGENTS.md`"
+    );
+    env.commit("documents");
+    let (_, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(
+        line(&stdout, "documents"),
+        Some(
+            "ok   documents: given, with the files in HEAD: `GLOSSARY.md` always (1), `docs/adr/*.md` when linked (1)"
+        ),
+        "{stdout}"
+    );
+}
+
 /// The doctor factory naming `DOCTOR_TEST_TOKEN` for every worker, `DOCTOR_QA_TOKEN` for qa and
 /// `DOCTOR_WATCHER_TOKEN` for a worker no stage names.
 fn secrets_factory(env: &Env) -> PathBuf {

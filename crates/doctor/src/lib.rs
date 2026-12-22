@@ -15,7 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use profile::{Check, Edges, Factory};
+use profile::{Check, Edges, Factory, Given};
 use runtime::{CommandRequest, Commands, ConfinedCommands, Confinement, Isolation, IsolationKind};
 use serde_json::Value;
 
@@ -187,6 +187,9 @@ pub fn doctor(
     gate::gate(factory, repo, options, &mut emit);
     emit(write_folders(factory, repo));
     emit(addons(factory, repo));
+    if !factory.documents.is_empty() {
+        emit(documents(factory, repo));
+    }
     let protected = protected_paths(factory);
     emit(denied(factory, repo, &protected));
     emit(owned(repo, &protected));
@@ -620,6 +623,58 @@ fn addons(factory: &Factory, repo: &Path) -> Item {
         )
         .with_lines(breaks.iter().map(ToString::to_string).collect()),
     }
+}
+
+/// Profile §15: the documents the factory gives its workers, read from the commit a run would
+/// start from: `run start` refuses without one that is always given.
+fn documents(factory: &Factory, repo: &Path) -> Item {
+    const NAME: &str = "documents";
+    let tracked = match runtime::tracked_at(repo, "HEAD") {
+        Ok(tracked) => tracked,
+        Err(error) => {
+            return Item::fail(
+                NAME,
+                format!(
+                    "cannot list the files of HEAD: {}",
+                    one_line(&error.to_string())
+                ),
+                "commit the repository's files: a run starts from HEAD",
+            );
+        }
+    };
+    let quoted = |files: Vec<&str>| {
+        let files: Vec<String> = files.iter().map(|file| format!("`{file}`")).collect();
+        files.join(", ")
+    };
+    let missing = runtime::missing_documents(factory, &tracked);
+    if !missing.is_empty() {
+        return Item::fail(
+            NAME,
+            format!(
+                "not in HEAD: {}, which the factory gives its workers at every start (x-documents); a run doesn't start without",
+                quoted(missing)
+            ),
+            "write each and commit it; `factory init` has a template for `GLOSSARY.md`, `docs/product-brief.md` and `AGENTS.md`",
+        );
+    }
+    let of: Vec<String> = factory
+        .documents
+        .iter()
+        .map(|document| {
+            let files = tracked
+                .iter()
+                .filter(|f| profile::matches(&document.file, f));
+            let given = match document.given {
+                Given::Always => "always",
+                Given::Linked => "when linked",
+            };
+            format!("`{}` {given} ({})", document.file, files.count())
+        })
+        .collect();
+    Item::note(
+        NAME,
+        format!("given, with the files in HEAD: {}", of.join(", ")),
+    )
 }
 
 const SETTINGS: &str = ".claude/settings.json";

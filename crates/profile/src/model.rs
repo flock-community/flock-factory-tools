@@ -61,12 +61,37 @@ pub struct Factory {
     pub tags: Vec<TagDefinition>,
     /// `x-addons.path`: the product's add-on folder, from its root; `None` without `x-addons`.
     pub addons: Option<String>,
+    /// `x-addons.guides`, in the order written: a role, and the workers of another role that
+    /// are given its guides too.
+    pub shared_guides: Vec<(String, Vec<String>)>,
+    /// `x-documents`, in the order written; empty when omitted.
+    pub documents: Vec<Document>,
     /// `x-stacks`, in the order written; `None` without `x-stacks`.
     pub stacks: Option<Vec<Stack>>,
     /// `x-analysers`, in the order written; empty when omitted.
     pub analysers: Vec<Analyser>,
     /// What the tree declares that these tools check and never start.
     pub not_run: NotRun,
+}
+
+/// One entry of `x-documents` (profile §15).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Document {
+    /// `file`: a path pattern, read as [`crate::matches`] does.
+    pub file: String,
+    /// `given`.
+    pub given: Given,
+    /// `workers`: who is given it.
+    pub workers: Vec<String>,
+}
+
+/// When a worker is given a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Given {
+    /// At every start.
+    Always,
+    /// When the run's input, or a document given because it is linked, links to it.
+    Linked,
 }
 
 impl Factory {

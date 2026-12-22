@@ -75,8 +75,8 @@ rules! {
     /// `reasoningLevel`, a hook directory outside the factory's tree.
     UnsupportedFeature => "unsupported-feature", Error;
     /// `missing-worker`: a stage, the blueprint, an automation, a benchmark suite or one of its
-    /// configurations, a scorer, a `spawnableBy` list or `x-learning.proposer` names a worker
-    /// without `workers/<name>/worker.md`.
+    /// configurations, a scorer, a `spawnableBy` list, `x-learning.proposer`, `x-addons.guides`
+    /// or `x-documents` names a worker without `workers/<name>/worker.md`.
     MissingWorker => "missing-worker", Error;
     /// `missing-prompt-file`: a stage's prompt file does not exist or cannot be read.
     MissingPromptFile => "missing-prompt-file", Error;

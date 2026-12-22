@@ -117,6 +117,7 @@ impl<'a> Driver<'a> {
             });
         }
         let addons = kept_addons(factory, &store.addons_copy())?;
+        let documents = store.documents()?;
         // One path stands for every lesson the stage could propose: a write rule is a glob or
         // a prefix, so the stage's own place is the one a rule for lessons must cover.
         let proposers = match &factory.addons {
@@ -135,7 +136,11 @@ impl<'a> Driver<'a> {
         };
         Ok(Driver {
             factory,
-            product: Product { addons, proposers },
+            product: Product {
+                addons,
+                proposers,
+                documents,
+            },
             store,
             seams,
             state,

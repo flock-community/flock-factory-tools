@@ -151,6 +151,7 @@ fn numbers_of_a_run_that_waits_at_a_gate_then_is_done() {
             round: 1,
             launch: 1,
             addons: Vec::new(),
+            documents: None,
         }
     );
 

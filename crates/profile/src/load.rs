@@ -8,9 +8,10 @@ use std::path::{Component, Path};
 use serde_json::{Map, Value};
 
 use crate::model::{
-    Accept, AcceptRule, Analyse, Analyser, Band, Blueprint, Catcher, Check, Edge, Edges, Factory,
-    Gate, Harness, HiddenTests, HookDir, Kind, Loaded, NotRun, RepoRef, Requirement, Stack, Stage,
-    StageCheck, Suite, SuiteTarget, TagDefinition, Target, Task, When, Worker,
+    self, Accept, AcceptRule, Analyse, Analyser, Band, Blueprint, Catcher, Check, Edge, Edges,
+    Factory, Gate, Given, Harness, HiddenTests, HookDir, Kind, Loaded, NotRun, RepoRef,
+    Requirement, Stack, Stage, StageCheck, Suite, SuiteTarget, TagDefinition, Target, Task, When,
+    Worker,
 };
 use crate::rule::{self, Diagnostic, Rule};
 use crate::schema;
@@ -143,6 +144,14 @@ impl Cx<'_> {
         };
         let defaults = value.get("workerDefaults").cloned().unwrap_or(Value::Null);
         let (workers, present) = self.workers(valid.then_some((&defaults, &default_hooks)));
+        let (shared_guides, documents) = if valid {
+            (
+                self.shared_guides(&source, &present),
+                self.documents(&source, &present),
+            )
+        } else {
+            Default::default()
+        };
         let (entries, suites, not_run) = if valid {
             self.files(&source, &workers, &present)
         } else {
@@ -196,6 +205,8 @@ impl Cx<'_> {
                 .pointer("/x-addons/path")
                 .and_then(Value::as_str)
                 .map(|path| path.trim_end_matches('/').to_string()),
+            shared_guides,
+            documents,
             stacks,
             analysers,
             not_run,
@@ -307,6 +318,57 @@ impl Cx<'_> {
                 "`reasoningLevel` is not supported; these tools pass no reasoning level to Claude Code".into(),
             );
         }
+    }
+
+    /// `x-addons.guides`, after the schema: the workers must exist.
+    fn shared_guides(
+        &mut self,
+        source: &Source<'_>,
+        present: &BTreeSet<String>,
+    ) -> Vec<(String, Vec<String>)> {
+        let written = source.doc.value.pointer("/x-addons/guides");
+        let mut guides = Vec::new();
+        for (role, workers) in written.and_then(Value::as_object).into_iter().flatten() {
+            let workers = strings(Some(workers));
+            for (i, worker) in workers.iter().enumerate() {
+                let pointer = format!("/x-addons/guides/{role}/{i}");
+                self.worker_ref(source, &pointer, worker, present);
+            }
+            guides.push((role.clone(), workers));
+        }
+        guides
+    }
+
+    /// `x-documents`, after the schema: the workers must exist.
+    fn documents(
+        &mut self,
+        source: &Source<'_>,
+        present: &BTreeSet<String>,
+    ) -> Vec<model::Document> {
+        let written = source.doc.value.get("x-documents");
+        let mut documents = Vec::new();
+        for (i, document) in written
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let workers = strings(document.get("workers"));
+            for (j, worker) in workers.iter().enumerate() {
+                let pointer = format!("/x-documents/{i}/workers/{j}");
+                self.worker_ref(source, &pointer, worker, present);
+            }
+            documents.push(model::Document {
+                file: str_at(document, "/file"),
+                given: if document["given"] == "always" {
+                    Given::Always
+                } else {
+                    Given::Linked
+                },
+                workers,
+            });
+        }
+        documents
     }
 
     /// `x-stacks`, after the schema: what it cannot say is a name used twice in one gate.

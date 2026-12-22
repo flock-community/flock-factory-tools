@@ -173,6 +173,31 @@ fn a_start_gets_its_role_worker_and_stage_add_ons_after_the_stage_block() {
 }
 
 #[test]
+fn the_guides_a_role_shares_come_after_the_starts_own_add_ons() {
+    let mut factory = factory();
+    factory.shared_guides = vec![("review".into(), vec!["builder".into()])];
+    let files = kept();
+    let list: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let w = World::with_addons("addons-shared", factory, None, &list);
+    w.deliver(0.1);
+    w.drive();
+    assert_eq!(
+        section(
+            &w.launcher.stage("build")[0].input,
+            "From the product: add-ons"
+        ),
+        format!(
+            "{FIRST_START}\n`factory/roles/review/guide-01-review.md`\nA guide.\n\nWeigh the risk first.\n"
+        )
+    );
+    let started = w.of("stage-started");
+    let build = started.iter().find(|e| e["stage"] == "build").unwrap();
+    let paths = build["addons"].as_array().unwrap();
+    assert_eq!(paths.len(), 7);
+    assert_eq!(paths[6], "factory/roles/review/guide-01-review.md");
+}
+
+#[test]
 fn every_round_of_a_run_is_given_the_same_add_ons() {
     let w = world("addons-rounds");
     w.deliver(0.1);
@@ -276,10 +301,14 @@ fn an_older_run_reads_as_given_none() {
     // A `stage-started` line from before the field: the result reads it as none.
     let line = r#"{"at":"2026-12-20T10:00:00Z","type":"stage-started","stage":"build","worker":"builder","round":1,"launch":1,"session":"s-1","mode":"start"}"#;
     let record: runtime::Record = serde_json::from_str(line).unwrap();
-    let runtime::Event::StageStarted { addons, .. } = &record.event else {
+    let runtime::Event::StageStarted {
+        addons, documents, ..
+    } = &record.event
+    else {
         panic!("{record:?}");
     };
     assert!(addons.is_empty());
+    assert_eq!(*documents, None);
     let w = World::new("addons-old");
     let state = w.state();
     let result = runtime::result(&state, &[record], "", None);

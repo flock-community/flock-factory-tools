@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::documents::StartDocuments;
 use crate::event::{AnalyserRan, CheckPurpose, CheckResult, Event, Record};
 use crate::findings::{FindingAt, Findings};
 use crate::git::git;
@@ -196,6 +197,7 @@ fn body(
     body.push_str("\n## Review\n\n");
     body.push_str(&review_summary(review));
     body.push_str(&addons_given(&numbers.addons));
+    body.push_str(&documents_given(&numbers.addons));
     body
 }
 
@@ -335,21 +337,45 @@ fn addons_given(starts: &[StartAddons]) -> String {
     let mut any = false;
     for start in starts.iter().filter(|start| !start.addons.is_empty()) {
         any = true;
-        let mut what = format!("`{}`, round {}", start.stage, start.round);
-        if start.launch > 1 {
-            let _ = write!(what, ", start {}", start.launch);
-        }
-        let paths: Vec<String> = start
-            .addons
-            .iter()
-            .map(|path| format!("`{path}`"))
-            .collect();
-        let _ = writeln!(text, "- {what}: {}", paths.join(", "));
+        let _ = writeln!(text, "- {}: {}", start.what(), quoted(&start.addons));
     }
     if !any {
         text.push_str("None.\n");
     }
     text
+}
+
+/// Profile §15: what each start had in front of it. Nothing for a factory without `x-documents`,
+/// and for a run from before it was recorded.
+fn documents_given(starts: &[StartAddons]) -> String {
+    if starts.iter().all(|start| start.documents.is_none()) {
+        return String::new();
+    }
+    let mut lines = String::new();
+    for start in starts {
+        let Some(documents) = &start.documents else {
+            continue;
+        };
+        let mut parts = Vec::new();
+        if !documents.given.is_empty() {
+            parts.push(quoted(&documents.given));
+        }
+        if !documents.left_out.is_empty() {
+            parts.push(format!("left out: {}", quoted(&documents.left_out)));
+        }
+        if !parts.is_empty() {
+            let _ = writeln!(lines, "- {}: {}", start.what(), parts.join("; "));
+        }
+    }
+    if lines.is_empty() {
+        lines.push_str("None.\n");
+    }
+    format!("\n## Documents\n\n{lines}")
+}
+
+fn quoted(names: &[String]) -> String {
+    let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    names.join(", ")
 }
 
 /// What the last publication left on the remote, in words: the branch, the pull request and
@@ -673,7 +699,7 @@ pub enum Ending {
     Running,
 }
 
-/// The add-ons one stage start was given (profile §9).
+/// The add-ons and documents one stage start was given (profile §9 and §15).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartAddons {
     /// The stage.
@@ -684,6 +710,19 @@ pub struct StartAddons {
     pub launch: u64,
     /// The add-ons' paths; empty when it was given none.
     pub addons: Vec<String>,
+    /// The documents it was given and those left out; `None` in a factory without
+    /// `x-documents`.
+    pub documents: Option<StartDocuments>,
+}
+
+impl StartAddons {
+    fn what(&self) -> String {
+        let mut what = format!("`{}`, round {}", self.stage, self.round);
+        if self.launch > 1 {
+            let _ = write!(what, ", start {}", self.launch);
+        }
+        what
+    }
 }
 
 /// A run's numbers, from its events and state: what `result.md` shows and a trial of the eval
@@ -727,6 +766,7 @@ pub fn numbers(state: &RunState, records: &[Record]) -> RunNumbers {
                 round,
                 launch,
                 addons: given,
+                documents,
                 ..
             } => {
                 if !started.insert(stage) {
@@ -737,6 +777,7 @@ pub fn numbers(state: &RunState, records: &[Record]) -> RunNumbers {
                     round: *round,
                     launch: *launch,
                     addons: given.clone(),
+                    documents: documents.clone(),
                 });
             }
             Event::ItemOpened(item) if item.kind == ItemKind::Escalation => escalations += 1,

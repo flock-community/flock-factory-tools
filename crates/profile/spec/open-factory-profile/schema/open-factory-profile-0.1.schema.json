@@ -539,6 +539,69 @@
           "minLength": 1,
           "pattern": "^(?![/~])(?!\\.git(/|$))(?!\\.claude(/|$))(?!\\.factory(/|$))(?!.*(^|/)\\.\\.(/|$))[^\\s]+$",
           "description": "Folder in the product repository that holds its add-ons, relative to the repository root"
+        },
+        "guides": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "enum": [
+              "foreman",
+              "triage",
+              "spec",
+              "implement",
+              "review",
+              "verify",
+              "custom"
+            ]
+          },
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+            }
+          },
+          "description": "A role, and the workers of another role that are given its accepted guides too"
+        }
+      }
+    },
+    "x-documents": {
+      "appliesTo": [
+        "factory.yaml"
+      ],
+      "description": "Documents of the product the runtime puts in a worker's context, word for word",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "file",
+          "given",
+          "workers"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "type": "string",
+            "pattern": "^(?![/~])(?!.*(^|/)\\.\\.(/|$))(?!.*//)(?!.*/$).+$"
+          },
+          "given": {
+            "enum": [
+              "always",
+              "linked"
+            ]
+          },
+          "workers": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+            }
+          }
         }
       }
     },

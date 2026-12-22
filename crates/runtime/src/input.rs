@@ -6,6 +6,7 @@ use profile::addons::Kind;
 use profile::{Addon, Edges, Factory, Stage};
 use serde_json::Value;
 
+use crate::documents::Handout;
 use crate::event::CheckPurpose;
 use crate::findings::{Finding, how_to_tag};
 use crate::machine::{review_command, target_name};
@@ -17,12 +18,13 @@ use crate::state::{Cause, ItemKind, Route, RunState, Went};
 /// A stage worker's input: the stage prompt, the run's input, the summaries of the stages
 /// before it, and what sent the run here.
 pub fn stage_input(state: &RunState, stage: &Stage, round: u64, causes: &[Cause]) -> String {
-    stage_input_with(state, stage, round, causes, &[], None)
+    stage_input_with(state, stage, round, causes, &[], None, None)
 }
 
 /// [`stage_input`] with the product's add-ons this start is given, right after the stage's own
 /// block: what the product adds comes after what the factory says, and before the run. A worker
-/// that may propose a lesson gets `lesson_shape` next, so its first proposal can be right.
+/// that may propose a lesson gets `lesson_shape` next, so its first proposal can be right. The
+/// product's documents come last of these.
 pub fn stage_input_with(
     state: &RunState,
     stage: &Stage,
@@ -30,6 +32,7 @@ pub fn stage_input_with(
     causes: &[Cause],
     addons: &[&Addon],
     lesson_shape: Option<&str>,
+    documents: Option<&Handout>,
 ) -> String {
     let mut text = format!(
         "# Stage `{}`, round {round}\n\n{}\n",
@@ -45,6 +48,9 @@ pub fn stage_input_with(
     addons_given(&mut text, addons);
     if let Some(shape) = lesson_shape {
         section(&mut text, PROPOSING, shape);
+    }
+    if let Some(handout) = documents {
+        documents_given(&mut text, handout);
     }
     context(&mut text, state);
     // DESIGN §3 rule 3: a stage started before a failed check runs again gets its output too,
@@ -92,6 +98,49 @@ fn addons_given(text: &mut String, addons: &[&Addon]) {
         );
     }
     section(text, ADDONS, &body);
+}
+
+/// The heading the product's documents are given under (profile §15).
+pub const DOCUMENTS: &str = "From the product: documents";
+
+/// Profile §15: the documents word for word, each with its path. In a fence, since moving their
+/// headings below this one would change them.
+fn documents_given(text: &mut String, handout: &Handout) {
+    let mut body = String::new();
+    if !handout.documents.is_empty() {
+        body.push_str(
+            "The product's own documents, word for word, as they are in the commit the run \
+             started from. You have them here in full: you need not open them.\n",
+        );
+    }
+    for document in &handout.documents {
+        let fence = fence(&document.text, 3);
+        let end = if document.text.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        let _ = write!(
+            body,
+            "\n`{}`\n\n{fence}\n{}{end}{fence}\n",
+            document.name, document.text
+        );
+    }
+    if !handout.left_out.is_empty() {
+        let list: String = handout
+            .left_out
+            .iter()
+            .map(|name| format!("- `{name}`\n"))
+            .collect();
+        let _ = write!(
+            body,
+            "\nThese are for you too, but too long to give here or not text. You have to open \
+             them yourself:\n\n{list}"
+        );
+    }
+    if !body.is_empty() {
+        section(text, DOCUMENTS, body.trim_start());
+    }
 }
 
 /// A resumed session was given its add-ons in full at its start: only their paths again.

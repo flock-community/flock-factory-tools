@@ -102,7 +102,7 @@ fn a_tree_loads_in_role_worker_stage_order_and_by_kind_then_number() {
         ],
         Some("/factory/** @owners\n"),
     );
-    let given: Vec<&str> = addons::for_start(&found, "implement", "builder", "build")
+    let given: Vec<&str> = addons::for_start(&found, &[], "implement", "builder", "build")
         .iter()
         .map(|a| a.path.as_str())
         .collect();
@@ -128,6 +128,58 @@ fn a_tree_loads_in_role_worker_stage_order_and_by_kind_then_number() {
     assert_eq!(worker.run.as_deref(), Some("20261221-092625"));
     assert_eq!(worker.ticket.as_deref(), Some("SR-1b"));
     assert_eq!(worker.text, "Parse what the real tool writes.");
+}
+
+#[test]
+fn the_guides_of_a_shared_role_come_after_the_workers_own_places() {
+    let found = reads(
+        &[
+            (
+                "factory/roles/review/guide-01-weigh.md",
+                &accepted("Weigh the risk."),
+            ),
+            (
+                "factory/roles/review/guide-02-retired.md",
+                "---\nstatus: retired\n---\nNo longer.\n",
+            ),
+            (
+                "factory/roles/review/lesson-01-how.md",
+                &lesson("accepted", "How a reviewer works."),
+            ),
+            (
+                "factory/roles/review/example-01-shown.md",
+                &accepted("A review."),
+            ),
+            (
+                "factory/stages/build/guide-01-stage.md",
+                &accepted("The stage's."),
+            ),
+        ],
+        Some("/factory/** @owners\n"),
+    );
+    let given = |guides: &[(String, Vec<String>)], role: &str, worker: &str, stage: &str| {
+        addons::for_start(&found, guides, role, worker, stage)
+            .iter()
+            .map(|a| a.path.clone())
+            .collect::<Vec<_>>()
+    };
+    let guides = [(
+        "review".to_string(),
+        vec!["builder".to_string(), "reviewer".to_string()],
+    )];
+    assert_eq!(
+        given(&guides, "implement", "builder", "build"),
+        [
+            "factory/stages/build/guide-01-stage.md",
+            "factory/roles/review/guide-01-weigh.md",
+        ]
+    );
+    // Not named there; and its own role's come once, where they always did.
+    assert!(given(&guides, "implement", "qa", "qa-run").is_empty());
+    assert_eq!(
+        given(&guides, "review", "reviewer", "review-full"),
+        given(&[], "review", "reviewer", "review-full")
+    );
 }
 
 #[test]
