@@ -154,6 +154,29 @@ impl Env {
             .to_string()
     }
 
+    /// A run whose ticket worker asked `questions`, with its driver gone again.
+    fn asked(&self, questions: Value) -> String {
+        self.plays(json!({
+            "choice:start": choice("ticket"),
+            "ticket": [
+                { "result": { "structured_output": { "status": "questions", "questions": questions } } },
+                {}
+            ],
+        }));
+        // Each run plays the script from its first play.
+        let _ = fs::remove_file(&self.calls);
+        let run = self.start();
+        assert_eq!(self.drive_to_wait("drive", &run), 4);
+        run
+    }
+
+    /// `drive` or `resume` until the run waits or ends.
+    fn drive_to_wait(&self, command: &str, run: &str) -> i32 {
+        let worker = env!("CARGO_BIN_EXE_factory-test-worker");
+        self.factory(&["run", command, run, "--no-wait", "--launcher", worker])
+            .code
+    }
+
     fn spawn_drive(&self, run: &str) -> common::Spawned {
         common::Spawned(
             self.command(env!("CARGO_BIN_EXE_factory"), &self.repo)
@@ -473,6 +496,20 @@ fn gate_answers_an_open_gate_and_reports_a_refusal_with_the_allowed_answers() {
     let again = env.gate("s1", &format!("/gate {id} approved"));
     assert!(again.contains("refused"), "{again}");
     assert!(again.contains("already answered"), "{again}");
+}
+
+#[test]
+fn the_waiting_list_shows_a_workers_suggestion() {
+    let env = Env::new("suggested");
+    let run = env.asked(json!([{ "question": "Which stores?", "suggested": "Dutch stores" }]));
+    let usage = env.gate("s1", "/gate");
+    assert!(
+        usage.contains(&format!(
+            "  {run}.1  question of ticket, round 1: answer with /gate {run}.1 <answer>\n    \
+             Which stores?\n    suggested: Dutch stores\n"
+        )),
+        "{usage}"
+    );
 }
 
 /// DESIGN §4: nothing proves a person typed `/gate`, so the answer keeps the session it came

@@ -113,7 +113,18 @@ impl LaunchRequest {
                     },
                     "questions": {
                         "type": "array",
-                        "items": { "type": "string", "minLength": 1 },
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "question": { "type": "string", "minLength": 1 },
+                                "suggested": {
+                                    "type": "string",
+                                    "description": "The answer you would take yourself. Leave it out when you have no ground for one.",
+                                },
+                            },
+                            "required": ["question"],
+                            "additionalProperties": false,
+                        },
                         "minItems": 1,
                         "description": "With `questions`: what you need a person to answer.",
                     },

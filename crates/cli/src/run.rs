@@ -1391,6 +1391,9 @@ fn show_item(item: &Item) -> String {
     for line in item.prompt.lines() {
         let _ = writeln!(out, "  {line}");
     }
+    if let Some(suggested) = &item.suggested {
+        let _ = writeln!(out, "  suggested: {}", suggested.replace('\n', "\n    "));
+    }
     if item.answers.is_empty() {
         let _ = writeln!(out, "  answer: any text");
     } else {

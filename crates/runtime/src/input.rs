@@ -130,7 +130,9 @@ pub fn stage_ending(stage: &Stage, round: u64, launch: u64, shell: bool) -> Stri
     });
     if stage.questions {
         end.push_str(
-            " Or, when you can't go on without a person: `status: questions` with your questions.",
+            " Or, when you can't go on without a person: `status: questions` with your questions, \
+             each with the answer you would take as `suggested`; leave that out when you have no \
+             ground for one.",
         );
     }
     end.push_str(" Never commit, push or open a pull request: the runtime commits your work.");

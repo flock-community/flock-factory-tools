@@ -380,7 +380,7 @@ pub enum Outcome {
     /// `{ "status": "questions", "questions": […] }` in a stage with `x-questions`.
     Questions {
         /// The questions.
-        questions: Vec<String>,
+        questions: Vec<Question>,
     },
     /// The worker failed the stage.
     Failed {
@@ -389,6 +389,56 @@ pub enum Outcome {
     },
     /// Exit code 143.
     Interrupted,
+}
+
+/// A worker's question.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(from = "QuestionForm", into = "QuestionForm")]
+pub struct Question {
+    /// The question.
+    pub question: String,
+    /// The answer the worker would take; `None` when it gave none.
+    pub suggested: Option<String>,
+}
+
+/// As a worker's result and `events.jsonl` spell a [`Question`]: a bare text has no suggestion,
+/// which is also how every question was written before there were suggestions.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum QuestionForm {
+    Text(String),
+    Full {
+        question: String,
+        suggested: Option<String>,
+    },
+}
+
+impl From<QuestionForm> for Question {
+    fn from(form: QuestionForm) -> Question {
+        let (question, suggested) = match form {
+            QuestionForm::Text(question) => (question, None),
+            QuestionForm::Full {
+                question,
+                suggested,
+            } => (question, suggested),
+        };
+        Question {
+            question,
+            suggested: suggested.filter(|s| !s.trim().is_empty()),
+        }
+    }
+}
+
+impl From<Question> for QuestionForm {
+    fn from(asked: Question) -> QuestionForm {
+        match asked.suggested {
+            None => QuestionForm::Text(asked.question),
+            suggested => QuestionForm::Full {
+                question: asked.question,
+                suggested,
+            },
+        }
+    }
 }
 
 /// What a human can answer.
@@ -422,6 +472,9 @@ pub struct Item {
     pub prompt: String,
     /// The only answers accepted; empty for a question, which takes free text.
     pub answers: Vec<String>,
+    /// For a question: the answer its worker would take, if it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested: Option<String>,
     /// What the human can judge it by.
     pub evidence: String,
     /// The answer, once given.

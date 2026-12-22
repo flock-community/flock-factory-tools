@@ -17,8 +17,8 @@ use crate::input::{addon_paths, answers_input, choice_input, render_causes, stag
 use crate::markdown::demote;
 use crate::seam::{LaunchResult, Publication, Resume, WorkerProgram};
 use crate::state::{
-    AnswerSource, Cause, ClosedThread, DriveOptions, END, Item, ItemKind, Outcome, Phase, RunState,
-    Status,
+    AnswerSource, Cause, ClosedThread, DriveOptions, END, Item, ItemKind, Outcome, Phase, Question,
+    RunState, Status,
 };
 
 /// DESIGN §3 rule 5: the foreman is asked three times at most.
@@ -421,7 +421,7 @@ enum Next {
     /// The worker failed its stage.
     Fail(String, String),
     /// The worker ended with questions.
-    Ask(String, Vec<String>),
+    Ask(String, Vec<Question>),
     /// The checks passed and the stage has gates.
     Gates(String),
     /// The edges need no check to be evaluated.
@@ -765,14 +765,9 @@ fn classify(stage: &Stage, result: &LaunchResult) -> Outcome {
             None => malformed("`done` without a `summary` text"),
         },
         Some("questions") => {
-            let questions: Option<Vec<String>> = output
+            let questions: Option<Vec<Question>> = output
                 .get("questions")
-                .and_then(|questions| questions.as_array())
-                .and_then(|list| {
-                    list.iter()
-                        .map(|question| question.as_str().map(str::to_string))
-                        .collect()
-                });
+                .and_then(|questions| serde_json::from_value(questions.clone()).ok());
             match questions {
                 Some(questions) if !questions.is_empty() => {
                     if stage.questions {
@@ -1134,7 +1129,7 @@ impl Turn<'_> {
                 }
                 Next::Ask(stage, questions) => {
                     for question in questions {
-                        self.open(&Some(stage.clone()), ItemKind::Question, None, question);
+                        self.ask(&stage, question);
                     }
                 }
                 Next::Gates(stage) => self.open_gates(&stage),
@@ -1368,38 +1363,33 @@ impl Turn<'_> {
         });
     }
 
-    fn open(
-        &mut self,
-        origin: &Option<String>,
-        kind: ItemKind,
-        gate: Option<&str>,
-        prompt: String,
-    ) {
-        self.open_with(origin, kind, gate, prompt, Vec::new(), String::new());
+    fn ask(&mut self, stage: &str, asked: Question) {
+        self.open(Item {
+            suggested: asked.suggested,
+            ..self.item(&Some(stage.to_string()), ItemKind::Question, asked.question)
+        });
     }
 
-    fn open_with(
-        &mut self,
-        origin: &Option<String>,
-        kind: ItemKind,
-        gate: Option<&str>,
-        prompt: String,
-        answers: Vec<String>,
-        evidence: String,
-    ) {
+    /// The next item of `origin`, without anything a kind of its own adds.
+    fn item(&self, origin: &Option<String>, kind: ItemKind, prompt: String) -> Item {
         let node = self.state.node(origin);
-        self.emit(Event::ItemOpened(Item {
+        Item {
             id: format!("{}.{}", self.state.id, self.state.items.len() + 1),
             kind,
             stage: origin.clone(),
             round: node.round,
             launch: node.launches,
-            gate: gate.map(str::to_string),
+            gate: None,
             prompt,
-            answers,
-            evidence,
+            answers: Vec::new(),
+            suggested: None,
+            evidence: String::new(),
             answer: None,
-        }));
+        }
+    }
+
+    fn open(&mut self, item: Item) {
+        self.emit(Event::ItemOpened(item));
     }
 
     fn open_gates(&mut self, stage: &str) {
@@ -1418,14 +1408,12 @@ impl Turn<'_> {
             self.state.head.as_deref().unwrap_or("?"),
         );
         for gate in gates {
-            self.open_with(
-                &Some(stage.to_string()),
-                ItemKind::Gate,
-                Some(&gate.name),
-                gate.prompt,
-                gate.answers,
-                evidence.clone(),
-            );
+            self.open(Item {
+                gate: Some(gate.name),
+                answers: gate.answers,
+                evidence: evidence.clone(),
+                ..self.item(&Some(stage.to_string()), ItemKind::Gate, gate.prompt)
+            });
         }
     }
 
@@ -1601,14 +1589,11 @@ impl Turn<'_> {
              note as input) or `stop` (end the run as failed)."
         );
         let answers = ESCALATION_ANSWERS.map(str::to_string).to_vec();
-        self.open_with(
-            origin,
-            ItemKind::Escalation,
-            None,
-            prompt,
+        self.open(Item {
             answers,
             evidence,
-        );
+            ..self.item(origin, ItemKind::Escalation, prompt)
+        });
     }
 
     fn answered(

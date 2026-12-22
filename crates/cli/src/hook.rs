@@ -389,6 +389,9 @@ fn item_lines(item: &Item) -> Vec<String> {
         item.id, item.round
     )];
     lines.extend(item.prompt.lines().map(|line| format!("    {line}")));
+    if let Some(suggested) = &item.suggested {
+        lines.push(format!("    suggested: {}", suggested.replace('\n', " / ")));
+    }
     lines
 }
 

@@ -845,6 +845,35 @@ fn define_asks_questions_resumes_the_session_and_loops_on_revise() {
     );
 }
 
+fn asks(questions: Value) -> Value {
+    json!({ "result": { "structured_output": { "status": "questions", "questions": questions } } })
+}
+
+#[test]
+fn a_suggested_answer_is_shown_wherever_the_question_is() {
+    let env = Env::new("suggested");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [asks(json!([
+            { "question": "Which stores?", "suggested": "Dutch stores\nand Belgian ones" }, "Which tax?"
+        ]))],
+    }));
+    let run = env.start(&[]);
+    let drove = env.drive("drive", &run, &["--no-wait"]);
+    assert_eq!(drove.code, 4, "{}", drove.stderr);
+    let shown = format!(
+        "{run}.1  question of ticket, round 1\n  Which stores?\n  suggested: Dutch stores\n    \
+         and Belgian ones\n  answer: any text\n{run}.2  question of ticket, round 1\n  Which tax?\n  \
+         answer: any text\n"
+    );
+    assert_eq!(env.ok(&["run", "questions"]), shown);
+    let status = env.ok(&["run", "status"]);
+    assert!(status.contains("  suggested: Dutch stores\n"), "{status}");
+    let json = env.questions(&run);
+    assert_eq!(json[0]["suggested"], "Dutch stores\nand Belgian ones");
+    assert_eq!(json[1].get("suggested"), None);
+}
+
 // ---- interruptions and limits
 
 #[test]

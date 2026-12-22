@@ -335,6 +335,11 @@ fn every_kind_of_worker_failure_starts_the_stage_again() {
             "malformed",
         ),
         (
+            "no-question-text",
+            output(json!({ "status": "questions", "questions": [{ "suggested": "x" }] })),
+            "malformed",
+        ),
+        (
             // Stopped by the runtime for running too long: failed, even with SIGTERM's code.
             "timed-out",
             LaunchResult {
@@ -1332,6 +1337,83 @@ fn questions_pause_the_run_and_the_same_session_goes_on_with_the_answers() {
     assert_eq!(w.drive(), Progress::Done);
 }
 
+/// DESIGN §3, "Worker result": the answer a worker would take is kept with its question; a bare
+/// text is a question without one, and what the worker gets back is as without it.
+#[test]
+fn a_question_keeps_the_answer_the_worker_suggests() {
+    let w = World::new("questions-suggested");
+    w.launcher.choose("ticket");
+    w.launcher.then("ticket", |_| {
+        output(json!({ "status": "questions", "questions": [
+            { "question": "Which stores?", "suggested": "Dutch stores" },
+            { "question": "Which currency?" },
+            "Which tax?",
+            { "question": "Which rounding?", "suggested": "  " },
+        ] }))
+    });
+
+    assert_eq!(w.drive(), Progress::Waiting);
+    let open = w.open();
+    let asked: Vec<(&str, Option<&str>)> = open
+        .iter()
+        .map(|item| (item.prompt.as_str(), item.suggested.as_deref()))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            ("Which stores?", Some("Dutch stores")),
+            ("Which currency?", None),
+            ("Which tax?", None),
+            ("Which rounding?", None),
+        ]
+    );
+    let events = w.events();
+    let opened = events.iter().find(|e| e["type"] == "item-opened").unwrap();
+    assert_eq!(opened["suggested"], "Dutch stores");
+    assert_eq!(
+        w.of("worker-exited")[0]["outcome"]["questions"],
+        json!([
+            { "question": "Which stores?", "suggested": "Dutch stores" },
+            "Which currency?", "Which tax?", "Which rounding?"
+        ])
+    );
+
+    for item in &open {
+        w.answer(&item.id, "EUR", None);
+    }
+    assert_eq!(w.drive(), Progress::Waiting);
+    let resumed = &w.launcher.stage("ticket")[1];
+    assert_eq!(
+        resumed.resume.as_ref().unwrap().answers[0],
+        Answered {
+            question: "Which stores?".into(),
+            answer: "EUR".into(),
+            notes: None
+        }
+    );
+    assert!(!resumed.input.contains("Dutch stores"), "{}", resumed.input);
+}
+
+/// A run from before questions had a suggestion still loads, with the same lines written back.
+#[test]
+fn a_log_from_before_suggestions_still_loads() {
+    let exited = json!({
+        "at": "2026-12-18T15:30:00Z", "type": "worker-exited", "stage": "ticket", "round": 1,
+        "launch": 1, "session": "s", "exit_code": 0, "is_error": false, "timed_out": false,
+        "cost_usd": null, "turns": null, "command_line": null,
+        "outcome": { "status": "questions", "questions": ["Which stores?"] }
+    });
+    let opened = json!({
+        "at": "2026-12-18T15:30:00Z", "type": "item-opened", "id": "r.1", "kind": "question",
+        "stage": "ticket", "round": 1, "launch": 1, "gate": null, "prompt": "Which stores?",
+        "answers": [], "evidence": "", "answer": null
+    });
+    for old in [exited, opened] {
+        let record: runtime::Record = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&record).unwrap(), old);
+    }
+}
+
 #[test]
 fn questions_from_a_stage_without_x_questions_fail_it() {
     let w = World::new("questions-not-allowed");
@@ -1996,7 +2078,8 @@ fn every_input_says_how_to_see_the_change_how_to_end_and_how_the_shell_works() {
     assert!(ticket.questions);
     assert!(
         ticket.input.contains(
-            "Or, when you can't go on without a person: `status: questions` with your questions."
+            "Or, when you can't go on without a person: `status: questions` with your questions, \
+             each with the answer you would take as `suggested`"
         ),
         "{}",
         ticket.input
@@ -2005,6 +2088,9 @@ fn every_input_says_how_to_see_the_change_how_to_end_and_how_the_shell_works() {
         ticket.result_schema()["properties"]["status"]["enum"],
         json!(["done", "questions"])
     );
+    let item = &ticket.result_schema()["properties"]["questions"]["items"];
+    assert_eq!(item["required"], json!(["question"]));
+    assert_eq!(item["properties"]["suggested"]["type"], "string");
 }
 
 // ---- everyHunk: a grading stage grades every hunk of the run's diff
