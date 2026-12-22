@@ -466,7 +466,7 @@ x-documents:
 - `given`: `always`, or `linked`: only a document the run's input links to, or a document given to that worker because it is linked links to.
 - `workers`: the workers of the factory that are given it.
 
-**A link** is a Markdown link to a file of the repository. In a document it is relative to that document. In the run's input, which may come from outside the repository, leading `./` and `../` are dropped and it names the one tracked file whose path is that or ends with `/` and that; a link that fits no file or several gives nothing. A link with a `#fragment` gives only the section under that heading, up to the next heading of the same or a higher level; a fragment that names no heading gives the whole document. A document linked both ways is given whole.
+**A link** is a Markdown link to a file of the repository, or inline code that is exactly the path of one from the root (`docs/adr/0001-money.md`): people name a document both ways. In a document a Markdown link is relative to that document, and one that starts with `/` is from the root. In the run's input, which may come from outside the repository, a Markdown link's leading `./` and `../` are dropped and it names the one tracked file whose path is that or ends with `/` and that; a link that fits no file or several gives nothing. A link with a `#fragment` gives only the section under that heading, up to the next heading of the same or a higher level; a fragment that names no heading gives the whole document. A document linked both ways is given whole.
 
 At every start of a stage the runtime gives its worker the documents that are for it:
 
@@ -478,7 +478,7 @@ A document (or section) of more than 40,000 characters is not given, nor one tha
 
 The run's record and its result list for every start the documents it was given, by path and fragment, and those left out: what a worker had in front of it is then a fact, not a guess.
 
-A runtime MUST refuse to start a run, naming the file, when a `file` without a wildcard that is given `always` is not in the start commit. A doctor reports it before.
+A runtime MUST refuse to start a run, naming the file, when a `file` without a wildcard that is given `always` is not in the start commit. A symbolic link is not a document. A doctor reports a missing file before a run, and one that is given `always` and is too long to give.
 
 ## 16. Out of scope
 

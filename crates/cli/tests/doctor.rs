@@ -1425,6 +1425,26 @@ x-documents:
         ),
         "{stdout}"
     );
+
+    // Longer than a start can hold: no worker would ever have it.
+    env.write("GLOSSARY.md", &"word ".repeat(8001));
+    env.commit("a long glossary");
+    let (code, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert_eq!(
+        block(&stdout, "documents"),
+        "FAIL documents: too long to give, or not text: `GLOSSARY.md` to qa (at most 40000 characters each, 120000 for one start)\n     fix: split it, or give it only when it is linked: a link can name one section"
+    );
+
+    // Git holds only the path a symbolic link leads to.
+    fs::rename(env.repo.join("GLOSSARY.md"), env.repo.join("WORDS.md")).unwrap();
+    std::os::unix::fs::symlink("WORDS.md", env.repo.join("GLOSSARY.md")).unwrap();
+    env.commit("a link");
+    let (_, stdout) = env.doctor(&["--offline"]);
+    assert!(
+        block(&stdout, "documents").starts_with("FAIL documents: not in HEAD: `GLOSSARY.md`"),
+        "{stdout}"
+    );
 }
 
 /// The doctor factory naming `DOCTOR_TEST_TOKEN` for every worker, `DOCTOR_QA_TOKEN` for qa and

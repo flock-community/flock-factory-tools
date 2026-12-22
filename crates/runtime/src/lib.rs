@@ -36,8 +36,8 @@ pub use confine::{
     spawn_confined,
 };
 pub use documents::{
-    DOCUMENT_CHARS, DOCUMENTS_CHARS, DocumentText, Handout, StartDocuments, documents_at,
-    missing_documents, tracked_at,
+    DOCUMENT_CHARS, DOCUMENTS_CHARS, DocumentText, Handout, StartDocuments, always_left_out,
+    documents_at, missing_documents, tracked_at,
 };
 pub use driver::{Driver, Progress, REPLY, REQUEST, Seams};
 pub use error::Error;

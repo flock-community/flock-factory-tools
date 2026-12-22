@@ -116,16 +116,14 @@ pub fn documents_at(
     Ok(handouts(factory, &tracked, &files, input))
 }
 
-/// The path of every file in `commit`.
+/// The path of every file in `commit`. Not of a symbolic link: git holds the path it leads to
+/// as its text, and a worker would get that for the document.
 pub fn tracked_at(repo: &Path, commit: &str) -> SeamResult<Vec<String>> {
-    let listed = git(
-        repo,
-        &["ls-tree", "-r", "-z", "--full-tree", "--name-only", commit],
-    )?;
+    let listed = git(repo, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
     Ok(listed
         .split('\0')
-        .filter(|path| !path.is_empty())
-        .map(str::to_string)
+        .filter(|entry| !entry.starts_with("120000 "))
+        .filter_map(|entry| Some(entry.split_once('\t')?.1.to_string()))
         .collect())
 }
 
@@ -141,7 +139,25 @@ pub fn missing_documents<'a>(factory: &'a Factory, tracked: &[String]) -> Vec<&'
         .collect()
 }
 
-/// A link to a file, and to the section of it under the heading `fragment` names.
+/// What each worker is always given and still not in full, whatever the input: too long, or not
+/// text. Each with the worker's name.
+pub fn always_left_out(
+    repo: &Path,
+    commit: &str,
+    factory: &Factory,
+) -> Result<Vec<(String, String)>, Error> {
+    let of = documents_at(repo, commit, factory, "")?;
+    Ok(of
+        .into_iter()
+        .flat_map(|(worker, handout)| {
+            let left_out = handout.left_out.into_iter();
+            left_out.map(move |file| (worker.clone(), file))
+        })
+        .collect())
+}
+
+/// A link to a file, and to the section of it under the heading `fragment` names. As it is
+/// written, a `path` from the root starts with a `/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Link {
     path: String,
@@ -250,6 +266,9 @@ fn handout(
 /// The one tracked file a link in the run's input names: the input may come from outside the
 /// repository, so where it was written says nothing.
 fn tracked_file(link: &str, tracked: &[String]) -> Option<String> {
+    if let Some(path) = link.strip_prefix('/') {
+        return tracked.iter().find(|tracked| *tracked == path).cloned();
+    }
     let mut name = link;
     while let Some(rest) = name.strip_prefix("./").or_else(|| name.strip_prefix("../")) {
         name = rest;
@@ -269,11 +288,13 @@ fn tracked_file(link: &str, tracked: &[String]) -> Option<String> {
 
 /// The path from the root that `link` in the document at `from` leads to.
 fn beside(from: &str, link: &str) -> Option<String> {
+    if let Some(path) = link.strip_prefix('/') {
+        return Some(path.to_string());
+    }
     let mut path: Vec<&str> = from.split('/').collect();
     path.pop();
     for segment in link.split('/') {
         match segment {
-            // Also what starts with a `/`: that is relative to no document.
             "" => return None,
             "." => {}
             ".." => {
@@ -290,8 +311,9 @@ fn parser(text: &str) -> Parser<'_> {
     Parser::new_ext(text, Options::ENABLE_TABLES)
 }
 
-/// Every Markdown link in `text`, with where it starts. An address on the web comes along: it
-/// names no file.
+/// Every Markdown link in `text`, with where it starts, and all inline code, which is a link
+/// when it is the path of a file from the root. What names no file comes along: an address on
+/// the web, any other code.
 fn links(text: &str) -> Vec<(usize, Link)> {
     let decoded = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
     parser(text)
@@ -303,6 +325,11 @@ fn links(text: &str) -> Vec<(usize, Link)> {
                     None => (&*dest_url, None),
                 };
                 let path = decoded(path);
+                Some((range.start, Link { path, fragment }))
+            }
+            Event::Code(code) => {
+                let path = format!("/{code}");
+                let fragment = None;
                 Some((range.start, Link { path, fragment }))
             }
             _ => None,
@@ -455,6 +482,8 @@ mod tests {
             ("[a](0002%20two%20words.md)", "docs/adr/0002 two words.md"),
             ("[a](<0002 two words.md>)", "docs/adr/0002 two words.md"),
             ("[a](b/same.md)", "docs/b/same.md"),
+            ("[a](/docs/b/same.md)", "docs/b/same.md"),
+            ("See `docs/a/same.md`.", "docs/a/same.md"),
         ] {
             assert_eq!(names(&files, input), [expected], "{input}");
         }
@@ -468,6 +497,9 @@ mod tests {
             "[a](#money)",
             "[a](https://example.com/docs/adr/0001-money.md)",
             "docs/adr/0001-money.md",
+            "[a](/0001-money.md)",
+            "`0001-money.md`",
+            "`cat docs/adr/0001-money.md`",
             "`[a](0001-money.md)`",
             "```\n[a](0001-money.md)\n```",
             "    [a](0001-money.md)",
@@ -489,9 +521,10 @@ mod tests {
             // Back to where it came from, to a sibling, out of the documents, out of the repo.
             (
                 "docs/a/1.md",
-                "[2](../b/2.md) [3](3.md) [r](../../README.md) [x](../../../x.md) [s](/docs/never.md)\n\n```\n[n](../never.md)\n```\n",
+                "[2](../b/2.md) [3](3.md) [r](../../README.md) [x](../../../x.md) [s](/never.md) `4.md`\n\n```\n[n](../never.md)\n```\n",
             ),
-            ("docs/a/3.md", "[1](./1.md)"),
+            ("docs/a/3.md", "[1](./1.md) and `docs/c/5.md`"),
+            ("docs/c/5.md", "Five."),
             ("docs/b/2.md", "[4](4.md)"),
             ("docs/b/4.md", "Four."),
             ("README.md", "[never](docs/never.md)"),
@@ -503,7 +536,8 @@ mod tests {
                 "docs/a/1.md",
                 "docs/b/2.md",
                 "docs/a/3.md",
-                "docs/b/4.md"
+                "docs/b/4.md",
+                "docs/c/5.md"
             ]
         );
     }

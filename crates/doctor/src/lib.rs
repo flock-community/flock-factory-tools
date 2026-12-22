@@ -657,6 +657,35 @@ fn documents(factory: &Factory, repo: &Path) -> Item {
             "write each and commit it; `factory init` has a template for `GLOSSARY.md`, `docs/product-brief.md` and `AGENTS.md`",
         );
     }
+    match runtime::always_left_out(repo, "HEAD", factory) {
+        Ok(left_out) if left_out.is_empty() => {}
+        Ok(left_out) => {
+            let files: Vec<String> = left_out
+                .iter()
+                .map(|(worker, file)| format!("`{file}` to {worker}"))
+                .collect();
+            return Item::fail(
+                NAME,
+                format!(
+                    "too long to give, or not text: {} (at most {} characters each, {} for one start)",
+                    files.join(", "),
+                    runtime::DOCUMENT_CHARS,
+                    runtime::DOCUMENTS_CHARS
+                ),
+                "split it, or give it only when it is linked: a link can name one section",
+            );
+        }
+        Err(error) => {
+            return Item::fail(
+                NAME,
+                format!(
+                    "cannot read them from HEAD: {}",
+                    one_line(&error.to_string())
+                ),
+                "see the message",
+            );
+        }
+    }
     let of: Vec<String> = factory
         .documents
         .iter()
