@@ -275,6 +275,9 @@ pub struct StageState {
     /// The tool calls denied to the worker that last exited.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub denials: Vec<Denial>,
+    /// The head at which `x-classify` found something to classify for the start that is due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted: Option<String>,
     /// The head the analysers of `x-analyse` ran at for the start that is due.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysed: Option<String>,
@@ -287,6 +290,25 @@ impl StageState {
     /// Running, waiting on a human, or about to start: what a join waits for.
     pub fn active(&self) -> bool {
         self.phase != Phase::Idle || self.pending.is_some() || self.escalation.is_some()
+    }
+
+    /// The start that was due in `round` never got a worker: it counts as a round all the same.
+    fn without_worker(&mut self, round: u64) {
+        if round > self.round {
+            self.round = round;
+            self.causes = self.pending.take().unwrap_or_default();
+            self.launches = 0;
+            self.choices = 0;
+            self.answers = None;
+        }
+        self.start_is_past();
+    }
+
+    /// What was found out for the start that was due holds for no later one.
+    fn start_is_past(&mut self) {
+        self.counted = None;
+        self.analysed = None;
+        self.required = None;
     }
 }
 
@@ -303,6 +325,7 @@ static UNTOUCHED: StageState = StageState {
     answers: None,
     message: None,
     denials: Vec::new(),
+    counted: None,
     analysed: None,
     required: None,
 };
@@ -610,8 +633,17 @@ impl RunState {
                 node.launches = *launch;
                 node.session = Some(session.clone());
                 node.phase = Phase::Running;
-                node.analysed = None;
-                node.required = None;
+                node.start_is_past();
+            }
+            Event::FindingsCounted { stage, head, .. } => {
+                self.node_mut(&Some(stage.clone())).counted = Some(head.clone());
+            }
+            Event::StageSkipped { stage, round } => {
+                let origin = Some(stage.clone());
+                let node = self.node_mut(&origin);
+                node.without_worker(*round);
+                node.phase = Phase::Passed;
+                self.queue.push(origin);
             }
             Event::WorkerExited {
                 stage,
@@ -715,16 +747,7 @@ impl RunState {
                 );
                 let origin = Some(stage.clone());
                 let node = self.node_mut(&origin);
-                if *round > node.round {
-                    // Failed before its worker started: the start counts as a round all the same.
-                    node.round = *round;
-                    node.causes = node.pending.take().unwrap_or_default();
-                    node.launches = 0;
-                    node.choices = 0;
-                    node.answers = None;
-                }
-                node.analysed = None;
-                node.required = None;
+                node.without_worker(*round);
                 node.phase = Phase::Idle;
                 self.leave_queue(&origin);
                 self.request(to, causes);

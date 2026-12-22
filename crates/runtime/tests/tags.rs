@@ -38,6 +38,12 @@ fn tagged() -> Factory {
             bands: Vec::new(),
             raw: json!({ "id": "assumption", "description": "A gap the ticket leaves open." }),
         },
+        TagDefinition {
+            id: "gap/ticket".into(),
+            description: "An id with a namespace.".into(),
+            bands: Vec::new(),
+            raw: json!({ "id": "gap/ticket", "description": "An id with a namespace." }),
+        },
     ];
     factory
 }
@@ -68,7 +74,7 @@ fn the_factorys_tags_are_in_the_log_before_the_first_worker_starts() {
         .iter()
         .map(|e| e["type"].as_str().unwrap())
         .collect();
-    assert_eq!(types, ["diff", "define_tag", "define_tag"]);
+    assert_eq!(types, ["diff", "define_tag", "define_tag", "define_tag"]);
     for event in definitions(&at_start) {
         assert_eq!(event["actor"]["name"], "factory");
         assert_eq!(event["tag"]["defined_by"], "flock-factory@2.0.0");
@@ -82,6 +88,8 @@ fn the_factorys_tags_are_in_the_log_before_the_first_worker_starts() {
                         { "min": 0.5, "max": 1.0, "meaning": "Read carefully" }],
               "defined_by": "flock-factory@2.0.0" },
             { "id": "assumption", "description": "A gap the ticket leaves open.",
+              "defined_by": "flock-factory@2.0.0" },
+            { "id": "gap/ticket", "description": "An id with a namespace.",
               "defined_by": "flock-factory@2.0.0" }
         ])
     );
@@ -128,7 +136,7 @@ fn a_log_that_has_a_definition_already_does_not_get_it_again() {
         .iter()
         .map(|e| e["tag"]["id"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(ids, ["risk", "assumption"]);
+    assert_eq!(ids, ["risk", "assumption", "gap/ticket"]);
 }
 
 /// ORF keeps one definition per id. A worker's own with another meaning is refused; one that

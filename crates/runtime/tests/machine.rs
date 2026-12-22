@@ -258,6 +258,7 @@ impl Sim {
             stage: stage.to_string(),
             result: result.clone(),
             review: None,
+            unclassified: None,
         });
         self.feed(Fact::Ended(exits.collect()));
     }
@@ -966,6 +967,7 @@ fn a_fact_that_does_not_fit_is_refused() {
         stage: "a".into(),
         result: done(),
         review: None,
+        unclassified: None,
     }])));
     let unknown = sim.try_feed(Fact::Answered {
         id: "run-1.1".into(),

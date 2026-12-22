@@ -686,6 +686,20 @@ fn rounds(records: &[Record]) -> Vec<Round> {
                     });
                 }
             }
+            Event::StageSkipped { stage, round } => {
+                let text = "The worker did not start: no finding was fixed, so there was nothing \
+                            to classify.";
+                current.insert(stage.clone(), *round);
+                match find(&rounds, stage, *round) {
+                    Some(at) => rounds[at].text = text.into(),
+                    None => rounds.push(Round {
+                        stage: stage.clone(),
+                        round: *round,
+                        text: text.into(),
+                        done: false,
+                    }),
+                }
+            }
             Event::StageFailed {
                 stage,
                 round,

@@ -7,8 +7,9 @@ use profile::{Addon, Edges, Factory, Stage};
 use serde_json::Value;
 
 use crate::event::CheckPurpose;
+use crate::findings::{Finding, how_to_tag};
 use crate::machine::{review_command, target_name};
-use crate::markdown::demote;
+use crate::markdown::{demote, fence};
 use crate::review;
 use crate::seam::Answered;
 use crate::state::{Cause, ItemKind, Route, RunState, Went};
@@ -144,6 +145,15 @@ pub fn stage_ending(stage: &Stage, round: u64, launch: u64, shell: bool) -> Stri
         );
         section(&mut text, "Your review", &body);
     }
+    if stage.classify {
+        let body = format!(
+            "This stage must leave exactly one `catcher/*` tag of yours on every fixed finding \
+             listed above, also on one you resolve yourself. You write nothing else: a change to \
+             any file fails the stage. {}",
+            how_to_tag("<id of the finding>")
+        );
+        section(&mut text, "Your classification", &body);
+    }
     if shell {
         section(
             &mut text,
@@ -182,6 +192,14 @@ fn after_end(stage: &Stage) -> String {
             0,
             "- that you recorded a review in this start, and that a `REJECT` comes with an open \
              blocking thread of yours"
+                .to_string(),
+        );
+    }
+    if stage.classify {
+        runs.insert(
+            0,
+            "- that every fixed finding has exactly one `catcher/*` tag of yours, with what the \
+             tag needs, and that no file changed"
                 .to_string(),
         );
     }
@@ -717,7 +735,7 @@ fn roots(text: &mut String, comments: &[Value], shown: &[&Value], what: &str) {
 }
 
 /// Every comment in the thread under `root`, also replies to replies, in log order.
-fn replies<'a>(comments: &'a [Value], root: &str) -> Vec<&'a Value> {
+pub(crate) fn replies<'a>(comments: &'a [Value], root: &str) -> Vec<&'a Value> {
     let mut ids = vec![root.to_string()];
     let mut found = Vec::new();
     for comment in comments {
@@ -769,10 +787,161 @@ fn indent(text: &mut String, prefix: &str, body: &str) {
     if body.chars().count() == REVIEW_BODY_CHARS {
         body.push('…');
     }
-    if body.is_empty() {
-        body = "(no text)".into();
-    }
-    for line in body.lines() {
+    whole(text, prefix, &body);
+}
+
+fn whole(text: &mut String, prefix: &str, body: &str) {
+    let body = body.trim();
+    for line in if body.is_empty() { "(no text)" } else { body }.lines() {
         let _ = writeln!(text, "{prefix}{line}");
     }
+}
+
+/// Characters of the changes shown in the input of a stage with `x-classify`, all together.
+pub const CHANGE_CHARS: usize = 100_000;
+
+/// The change between the head a finding was raised at and the head it was resolved at.
+pub(crate) struct Change {
+    pub(crate) from: String,
+    pub(crate) to: String,
+    /// As `git diff` prints it, or why it can't be read.
+    pub(crate) diff: Result<String, String>,
+}
+
+/// For a stage with `x-classify`: every fixed finding whole, with its replies and which of
+/// `changes` fixed it, then those changes. No other stage's input shows a closed thread.
+pub(crate) fn findings_input(findings: &[(Finding, usize)], changes: &[Change]) -> String {
+    let mut body = format!(
+        "What reviewers and people found in this run and what is `resolved` since: {}. Each \
+         names the change between the head it was raised at and the head it was resolved at; \
+         the changes come after them.\n",
+        findings.len()
+    );
+    for (finding, change) in findings {
+        let root = &finding.root;
+        let _ = write!(body, "\n### `{}`\n\nBy {}, ", finding.id(), author(root));
+        let _ = match (root["path"].as_str(), root["line"].as_u64()) {
+            (Some(path), Some(line)) => write!(body, "at `{path}:{line}`"),
+            (Some(path), None) => write!(body, "at `{path}`"),
+            _ => write!(body, "on the whole diff"),
+        };
+        if let Some(kind) = root["kind"].as_str() {
+            let _ = write!(body, ", {kind}");
+        }
+        let _ = writeln!(body, "; fixed in change {}.\n", change + 1);
+        whole_comment(&mut body, "> ", root);
+        if let Some(reason) = root["status_reason"].as_str() {
+            let _ = writeln!(body, "\nResolved because:\n");
+            whole(&mut body, "> ", reason);
+        }
+        for reply in &finding.replies {
+            let id = reply["id"].as_str().unwrap_or("?");
+            let _ = writeln!(body, "\nReply `{id}` by {}:\n", author(reply));
+            whole_comment(&mut body, "> ", reply);
+        }
+    }
+    let mut left = CHANGE_CHARS;
+    for (at, change) in changes.iter().enumerate() {
+        let of: Vec<&Finding> = findings
+            .iter()
+            .filter(|(_, change)| *change == at)
+            .map(|(finding, _)| finding)
+            .collect();
+        let _ = write!(
+            body,
+            "\n### Change {}: `{}..{}`\n\n",
+            at + 1,
+            change.from,
+            change.to
+        );
+        body.push_str(&change_text(change, &of, &mut left));
+    }
+    let mut text = String::new();
+    section(&mut text, "Fixed findings", &body);
+    text
+}
+
+fn whole_comment(text: &mut String, prefix: &str, comment: &Value) {
+    whole(text, prefix, comment["body"].as_str().unwrap_or_default());
+    for tag in comment["tags"].as_array().into_iter().flatten() {
+        let _ = writeln!(text, "{prefix}tag {}", tag_text(tag));
+    }
+}
+
+/// One change, whole files at a time: those with a finding first, and what no longer fits in
+/// `left` by name. A diff cut in the middle of a file would read as if that were all.
+fn change_text(change: &Change, findings: &[&Finding], left: &mut usize) -> String {
+    let diff = match &change.diff {
+        Err(why) => return format!("It can't be read: {why}\n"),
+        Ok(_) if change.from == change.to => {
+            return "No commit lies between the two: it was resolved without a change.\n".into();
+        }
+        Ok(diff) if diff.trim().is_empty() => return "It changed no file.\n".into(),
+        Ok(diff) => diff,
+    };
+    let mut files = files_of(diff);
+    // Stable: git's order within each group.
+    files.sort_by_key(|(path, _)| !findings.iter().any(|f| f.root["path"] == path.as_str()));
+    let (mut shown, mut out) = (String::new(), Vec::new());
+    for (path, text) in files {
+        let size = text.chars().count();
+        if size <= *left {
+            *left -= size;
+            shown.push_str(&text);
+        } else {
+            out.push(path);
+        }
+    }
+    let mut body = String::new();
+    if !shown.is_empty() {
+        let fence = fence(&shown, 3);
+        let _ = writeln!(
+            body,
+            "{fence}diff\n{}\n{fence}",
+            shown.trim_end_matches('\n')
+        );
+    }
+    if !out.is_empty() {
+        let _ = writeln!(
+            body,
+            "{}Too long to show here, `git diff {}..{} -- <path>` prints them:\n",
+            if shown.is_empty() { "" } else { "\n" },
+            change.from,
+            change.to
+        );
+        for path in out {
+            let _ = writeln!(body, "- `{path}`");
+        }
+    }
+    body
+}
+
+/// The parts of a git diff per file, each with the file's path. A line of a file's content
+/// starts with a space, `+` or `-`, so none can look like a file's first line.
+fn files_of(diff: &str) -> Vec<(String, String)> {
+    let mut parts: Vec<String> = Vec::new();
+    for line in diff.split_inclusive('\n') {
+        if line.starts_with("diff --git ") || parts.is_empty() {
+            parts.push(String::new());
+        }
+        if let Some(part) = parts.last_mut() {
+            part.push_str(line);
+        }
+    }
+    parts
+        .into_iter()
+        .map(|part| {
+            let path = orf::parse_unified_diff(&part)
+                .ok()
+                .and_then(|diff| {
+                    let file = diff.files.into_iter().next()?;
+                    file.new_path.or(file.old_path)
+                })
+                .unwrap_or_else(|| {
+                    let first = part.lines().next().unwrap_or_default();
+                    first.trim_start_matches("diff --git ").to_string()
+                });
+            (path, part)
+        })
+        .collect()
 }

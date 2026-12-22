@@ -1,6 +1,6 @@
 //! The run's ORF log as the checks see it: folded with `orf`, judged with `orf`'s checks.
 
-use profile::{Check, Factory};
+use profile::{Catcher, Check, Factory};
 use serde_json::{Value, json};
 
 use crate::analyse::tags_of;
@@ -389,7 +389,7 @@ pub struct Appender<'a> {
 /// something else went wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotAppended {
-    /// ORF's writer rules refused it, or it carries a tag id only an analyser writes.
+    /// ORF's writer rules refused it, or it carries a tag id that isn't this worker's to write.
     Refused(String),
     /// Anything else.
     Other(String),
@@ -398,7 +398,9 @@ pub enum NotAppended {
 /// `factory review append`'s one way into the log (DESIGN §4): signs `event` as the worker,
 /// gives a review the diff's head and the event an `eid` when it has none, and appends it.
 /// Returns the `eid`. An event with a tag id that an analyser of `factory` declares is refused
-/// (profile §13): that id says code stands behind it.
+/// (profile §13): that id says code stands behind it. So is one with a `catcher/*` tag from
+/// any stage but one with `x-classify` (§14): it judges the finding, and the one who raised or
+/// fixed it doesn't.
 pub fn append_as(
     review: &dyn Review,
     factory: &Factory,
@@ -416,6 +418,30 @@ pub fn append_as(
                  write a comment.",
                 analyser.id
             )));
+        }
+        if id.starts_with(Catcher::NAMESPACE) {
+            let classifies = factory
+                .blueprint
+                .stage(who.stage)
+                .is_some_and(|stage| stage.classify);
+            if !classifies {
+                return Err(NotAppended::Refused(format!(
+                    "the tag `{id}` is for the worker of a stage with `x-classify` alone, and \
+                     `{}` is none: it says what could have caught a finding that was fixed. Leave \
+                     it out of your event.",
+                    who.stage
+                )));
+            }
+            if Catcher::from_tag(id).is_none() {
+                let known: Vec<String> = Catcher::ALL
+                    .iter()
+                    .map(|catcher| format!("`{}`", catcher.tag()))
+                    .collect();
+                return Err(NotAppended::Refused(format!(
+                    "there is no tag `{id}`: what could have caught a finding is one of {}.",
+                    known.join(", ")
+                )));
+            }
         }
     }
     sign(&mut event, who.worker, who.version, at).map_err(other)?;

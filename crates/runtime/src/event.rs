@@ -143,6 +143,26 @@ pub enum Event {
         /// `diff.head`.
         head: String,
     },
+    /// Before a start of a stage with `x-classify`: the run has fixed findings, so its worker
+    /// has something to classify (profile §14).
+    FindingsCounted {
+        /// The stage.
+        stage: String,
+        /// The round that is about to start.
+        round: u64,
+        /// The head they were counted at.
+        head: String,
+        /// How many findings are fixed.
+        fixed: u64,
+    },
+    /// A stage with `x-classify` was due and the run has no fixed finding: its worker is not
+    /// started, nothing of the stage is evaluated, and the run goes on with its edges.
+    StageSkipped {
+        /// The stage.
+        stage: String,
+        /// The round this counts as.
+        round: u64,
+    },
     /// A stage's worker starts.
     StageStarted {
         /// The stage.

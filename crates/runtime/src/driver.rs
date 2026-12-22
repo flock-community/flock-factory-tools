@@ -9,15 +9,19 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use profile::{Analyser, Check, Factory};
+use profile::{Analyser, Catcher, Check, Factory};
 use serde_json::{Value, json};
 
 use crate::addons::{kept_addons, proposal_breaks};
 use crate::analyse;
 use crate::confine::IsolationKind;
 use crate::error::Error;
-use crate::event::{AnalyserRan, CheckResult, Record};
-use crate::input::{hunks_input, review_input, run_context, since_verdict_input, stage_ending};
+use crate::event::{AnalyserRan, CheckResult, Event, Record};
+use crate::findings::{self, findings};
+use crate::input::{
+    Change, findings_input, hunks_input, review_input, run_context, since_verdict_input,
+    stage_ending,
+};
 use crate::machine::{self, Choice, Decision, Exit, Fact, Launch, Product, Started};
 use crate::publish::{pull_request, result};
 use crate::review;
@@ -116,6 +120,7 @@ impl<'a> Driver<'a> {
                 .blueprint
                 .stages
                 .iter()
+                .filter(|stage| !stage.classify)
                 .filter(|stage| {
                     let lesson = format!("{root}/stages/{}/lesson-01-proposed.md", stage.name);
                     seams.write_rules.covers(&stage.worker, &lesson)
@@ -275,6 +280,12 @@ impl<'a> Driver<'a> {
                 }
                 Decision::Launch(batch) => self.launch(&batch)?,
                 Decision::Commit { message } => self.quiet_point(&message)?,
+                Decision::CountFixed { .. } => {
+                    let log = seams.review.read().map_err(seam("review"))?;
+                    let found = findings(self.factory, &log);
+                    let fixed = found.iter().filter(|finding| finding.fixed()).count();
+                    self.fact(Fact::Counted(fixed as u64))?;
+                }
                 Decision::Analyse {
                     stage,
                     round,
@@ -343,7 +354,8 @@ impl<'a> Driver<'a> {
 
     /// DESIGN §4: before the commit, the head must be where the runtime left it and every
     /// changed path covered by a write rule of a stage that ended here. Deny rules inside a
-    /// shell are best effort; this check is not.
+    /// shell are best effort; this check is not. A stage with `x-classify` changes no file,
+    /// whatever its worker may write in another stage (profile §14).
     fn quiet_point(&mut self, message: &str) -> Result<(), Error> {
         let workspace = self.seams.workspace;
         let recorded = self.state.head.clone().unwrap_or_default();
@@ -362,7 +374,11 @@ impl<'a> Driver<'a> {
         let changes = workspace.changes().map_err(seam("workspace"))?;
         let uncovered: Vec<String> = changes
             .iter()
-            .filter(|path| !workers.iter().any(|(_, w)| rules.covers(w, path)))
+            .filter(|path| {
+                !workers
+                    .iter()
+                    .any(|(stage, worker)| !self.classifies(stage) && rules.covers(worker, path))
+            })
             .cloned()
             .collect();
         let addons = proposal_breaks(self.factory, &self.state, &changes, workspace)
@@ -519,22 +535,38 @@ impl<'a> Driver<'a> {
         self.seams.review.append(&event).map_err(seam("review"))
     }
 
-    /// Open Factory Profile §5: the factory's tag definitions, before any worker starts. Each
+    /// Open Factory Profile §5: the factory's tag definitions, before any worker starts, and
+    /// the runtime's own `catcher/*` for a factory with a stage that uses them (§14). Each
     /// has an eid of its own, so a driver that died halfway writes only the rest.
     fn define_tags(&self) -> Result<(), Error> {
-        if self.factory.tags.is_empty() {
+        let defined_by = format!("{}@{}", self.factory.name, self.factory.version);
+        let mut definitions: Vec<Value> = self
+            .factory
+            .tags
+            .iter()
+            .map(|tag| {
+                let mut definition = tag.raw.clone();
+                definition["defined_by"] = json!(defined_by);
+                definition
+            })
+            .collect();
+        if self.factory.blueprint.stages.iter().any(|s| s.classify) {
+            definitions.extend(
+                Catcher::ALL.map(|c| json!({ "id": c.tag(), "description": findings::meaning(c) })),
+            );
+        }
+        if definitions.is_empty() {
             return Ok(());
         }
         let text = self.seams.review.read().map_err(seam("review"))?;
         let (events, _) = orf::parse_log(&text);
-        let defined_by = format!("{}@{}", self.factory.name, self.factory.version);
-        for tag in &self.factory.tags {
-            let eid = format!("{}:tag:{}", self.state.id, tag.id);
+        for definition in definitions {
+            let id = definition["id"].as_str().unwrap_or_default();
+            // An eid has no `/`, and a tag id no `:`.
+            let eid = format!("{}:tag:{}", self.state.id, id.replace('/', ":"));
             if events.iter().any(|event| event["eid"] == eid.as_str()) {
                 continue;
             }
-            let mut definition = tag.raw.clone();
-            definition["defined_by"] = json!(defined_by);
             let event = json!({
                 "eid": eid,
                 "type": "define_tag",
@@ -557,6 +589,11 @@ impl<'a> Driver<'a> {
         let log = self.seams.review.read().map_err(seam("review"))?;
         let review = review_input(&log);
         let view = review::view(&log).ok();
+        let fixed = if batch.iter().any(|launch| self.classifies(&launch.stage)) {
+            self.fixed_input(&log)?
+        } else {
+            String::new()
+        };
         // The log only grows, so what a worker appends during this start comes after this line.
         let mark = log.lines().count();
         let launcher = self.seams.launcher;
@@ -576,9 +613,12 @@ impl<'a> Driver<'a> {
                     .map(|other| other.stage.clone())
                     .collect();
                 let context = run_context(&self.state, shell, &alongside);
-                let extras = stage.map_or(String::new(), |stage| {
+                let mut extras = stage.map_or(String::new(), |stage| {
                     self.stage_extras(stage, view.as_ref())
                 });
+                if self.classifies(&launch.stage) {
+                    extras.push_str(&fixed);
+                }
                 LaunchRequest {
                     purpose: Purpose::Stage,
                     stage: Some(launch.stage.clone()),
@@ -625,8 +665,10 @@ impl<'a> Driver<'a> {
 
         let mut exits = Vec::new();
         let (results, stopped) = self.run_all(&requests);
-        let reviewing = batch.iter().any(|launch| self.reviews(&launch.stage));
-        let after = if reviewing && !stopped {
+        let read_after = batch
+            .iter()
+            .any(|launch| self.reviews(&launch.stage) || self.classifies(&launch.stage));
+        let after = if read_after && !stopped {
             Some(self.seams.review.read().map_err(seam("review"))?)
         } else {
             None
@@ -641,10 +683,18 @@ impl<'a> Driver<'a> {
                 .as_deref()
                 .filter(|_| self.reviews(&launch.stage))
                 .map(|log| review::left_by(log, mark, &launch.worker));
+            let unclassified = after
+                .as_deref()
+                .zip(self.factory.blueprint.stage(&launch.stage))
+                .filter(|(_, stage)| stage.classify)
+                .and_then(|(log, stage)| {
+                    findings::unclassified(stage, &findings(self.factory, log))
+                });
             exits.push(Exit {
                 stage: launch.stage.clone(),
                 result,
                 review,
+                unclassified,
             });
         }
         self.fact(if stopped {
@@ -710,6 +760,59 @@ impl<'a> Driver<'a> {
             }
         }
         text
+    }
+
+    /// Profile §14: every fixed finding whole, and the change that fixed each.
+    fn fixed_input(&self, log: &str) -> Result<String, Error> {
+        let commits: Vec<_> = self
+            .store
+            .events()?
+            .into_iter()
+            .filter_map(|record| match record.event {
+                Event::Committed { head, .. } => Some((orf::instant(&record.at)?, head)),
+                _ => None,
+            })
+            .collect();
+        let mut changes: Vec<Change> = Vec::new();
+        let mut shown = Vec::new();
+        for finding in findings(self.factory, log)
+            .into_iter()
+            .filter(|f| f.fixed())
+        {
+            let (from, to) = (
+                finding.raised.clone(),
+                finding.resolved_at(&commits).to_string(),
+            );
+            if !changes.iter().any(|c| c.from == from && c.to == to) {
+                let diff = if from == to {
+                    Ok(String::new())
+                } else {
+                    self.seams
+                        .workspace
+                        .diff(&from, &to)
+                        .map_err(|error| error.to_string())
+                };
+                changes.push(Change {
+                    from: from.clone(),
+                    to: to.clone(),
+                    diff,
+                });
+            }
+            let change = changes
+                .iter()
+                .position(|c| c.from == from && c.to == to)
+                .unwrap_or_default();
+            shown.push((finding, change));
+        }
+        Ok(findings_input(&shown, &changes))
+    }
+
+    /// Whether the stage has `x-classify`.
+    fn classifies(&self, stage: &str) -> bool {
+        self.factory
+            .blueprint
+            .stage(stage)
+            .is_some_and(|stage| stage.classify)
     }
 
     /// Whether the stage has `x-review`.

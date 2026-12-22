@@ -63,3 +63,14 @@ fn heading_level<'a>(line: &'a str, fence: &mut Option<&'a str>) -> Option<usize
     let after = trimmed[level..].chars().next();
     ((1..=6).contains(&level) && matches!(after, None | Some(' ' | '\t'))).then_some(level)
 }
+
+/// A run of backticks longer than any in `text`, and at least `least`: what encloses it as
+/// code whatever it holds.
+pub(crate) fn fence(text: &str, least: usize) -> String {
+    let longest = text
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    "`".repeat(least.max(longest + 1))
+}

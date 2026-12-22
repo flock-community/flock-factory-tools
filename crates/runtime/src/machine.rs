@@ -49,6 +49,14 @@ pub enum Decision {
         /// The commit message.
         message: String,
     },
+    /// Count the run's fixed findings, before anything else of the stage. Then
+    /// [`Fact::Counted`].
+    CountFixed {
+        /// The stage, which has `x-classify`.
+        stage: String,
+        /// The round that is about to start.
+        round: u64,
+    },
     /// Run these analysers on the run's diff and write what they find to the review, before
     /// the stage's worker starts. Then [`Fact::Analysed`].
     Analyse {
@@ -154,6 +162,8 @@ pub enum Fact {
         /// What the changes under the add-on folder break, as `path: rule`.
         addons: Vec<String>,
     },
+    /// How many findings of the run are fixed, for [`Decision::CountFixed`].
+    Counted(u64),
     /// One result per analyser of [`Decision::Analyse`], in order.
     Analysed(Vec<AnalyserRan>),
     /// One result per check of [`Decision::Evaluate`], in order.
@@ -226,6 +236,9 @@ pub struct Exit {
     /// For a stage with `x-review`: what its worker left in the review log. `None` counts as
     /// nothing left.
     pub review: Option<ReviewLeft>,
+    /// For a stage with `x-classify`: which fixed findings its worker did not classify as the
+    /// profile asks, and how to. `None` when it owes nothing.
+    pub unclassified: Option<String>,
 }
 
 /// What a worker left in the run's review log (DESIGN §3 rule 9).
@@ -338,6 +351,10 @@ pub fn decide(factory: &Factory, state: &RunState, product: &Product) -> Decisio
             purpose: CheckPurpose::Edges,
             checks,
         },
+        Next::Count(start) => Decision::CountFixed {
+            stage: start.stage,
+            round: start.round,
+        },
         Next::Analyse(start, analysers) => Decision::Analyse {
             stage: start.stage,
             round: start.round,
@@ -393,6 +410,8 @@ enum Next {
     Checks(String, Vec<Check>),
     EdgeChecks(Option<String>, Vec<Check>),
     Choose(Option<String>),
+    /// The start that is due happens only when there is something to classify.
+    Count(Due),
     /// The start that is due needs its analysers.
     Analyse(Due, Vec<String>),
     /// The start that is due needs these checks to hold.
@@ -455,18 +474,22 @@ fn next(factory: &Factory, state: &RunState, product: &Product) -> Next {
     Next::Conclude(conclusion(state))
 }
 
-/// Profile §13: what still has to run at the current head before this launch, if anything. A
-/// session that goes on with the answers to its questions is not a start.
+/// Profile §13 and §14: what still has to run at the current head before this launch, if
+/// anything. A session that goes on with the answers to its questions is not a start.
 fn before_start(factory: &Factory, state: &RunState, launch: &Launch) -> Option<Next> {
     if launch.resume.is_some() {
         return None;
     }
-    let analyse = factory.blueprint.stage(&launch.stage)?.analyse.as_ref()?;
+    let stage = factory.blueprint.stage(&launch.stage)?;
     let node = state.stage(&launch.stage);
     let due = Due {
         stage: launch.stage.clone(),
         round: launch.round,
     };
+    if stage.classify && node.counted != state.head {
+        return Some(Next::Count(due));
+    }
+    let analyse = stage.analyse.as_ref()?;
     if node.analysed != state.head {
         Some(Next::Analyse(due, analyse.analysers.clone()))
     } else if !analyse.require.is_empty() && node.required != state.head {
@@ -966,6 +989,16 @@ impl Turn<'_> {
                 });
                 self.route(&origin, &results);
             }
+            (Fact::Counted(0), Next::Count(due)) => self.emit(Event::StageSkipped {
+                stage: due.stage,
+                round: due.round,
+            }),
+            (Fact::Counted(fixed), Next::Count(due)) => self.emit(Event::FindingsCounted {
+                stage: due.stage,
+                round: due.round,
+                head: self.state.head.clone().unwrap_or_default(),
+                fixed,
+            }),
             (Fact::Analysed(analysers), Next::Analyse(due, asked))
                 if analysers.iter().map(|ran| &ran.analyser).eq(&asked) =>
             {
@@ -1060,6 +1093,7 @@ impl Turn<'_> {
             (Fact::Launched(_), _) => return unexpected("a launch"),
             (Fact::Committed { .. }, _) => return unexpected("a commit"),
             (Fact::Rejected { .. }, _) => return unexpected("a rejected quiet point"),
+            (Fact::Counted(_), _) => return unexpected("a count of the fixed findings"),
             (Fact::Analysed(_), _) => return unexpected("these analysers' results"),
             (Fact::Evaluated(_), _) => return unexpected("these check results"),
             (Fact::ChoiceStarted { .. } | Fact::Chosen { .. } | Fact::ChoiceStopped { .. }, _) => {
@@ -1144,6 +1178,11 @@ impl Turn<'_> {
             if stage.review
                 && matches!(outcome, Outcome::Done { .. })
                 && let Some(reason) = review_missing(stage, round + 1, exit.review.as_ref())
+            {
+                outcome = Outcome::Failed { reason };
+            }
+            if let Some(reason) = exit.unclassified
+                && matches!(outcome, Outcome::Done { .. })
             {
                 outcome = Outcome::Failed { reason };
             }
@@ -1242,7 +1281,18 @@ impl Turn<'_> {
                 message: node.message.clone(),
                 denials: node.denials.clone(),
             };
-            let mut causes = vec![failed(&reason)];
+            let classifies = self
+                .factory
+                .blueprint
+                .stage(&stage)
+                .is_some_and(|stage| stage.classify);
+            let mut causes = vec![if classifies {
+                failed(&format!(
+                    "{reason} `{stage}` has `x-classify`: it may write no file at all."
+                ))
+            } else {
+                failed(&reason)
+            }];
             if let Phase::Ended(Outcome::Failed { reason }) = &node.phase {
                 causes.push(failed(reason));
             }

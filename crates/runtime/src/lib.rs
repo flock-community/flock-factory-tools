@@ -13,6 +13,7 @@ mod confine;
 mod driver;
 mod error;
 mod event;
+mod findings;
 mod git;
 mod input;
 pub mod machine;
@@ -36,13 +37,15 @@ pub use confine::{
 pub use driver::{Driver, Progress, REPLY, REQUEST, Seams};
 pub use error::Error;
 pub use event::{AnalyserRan, CheckPurpose, CheckResult, Event, Record, StartMode, WaitingAt};
+pub use findings::{FindingAt, Findings, ProposedCheck};
 pub use git::{
     GitWorkspace, RefReview, check_identity, exclude_run_directory, files_at, head_commit,
     product_repo,
 };
 pub use input::{
-    ADDONS, REVIEW_BODY_CHARS, REVIEW_THREADS, answers_input, choice_input, render_causes,
-    review_input, run_context, stage_ending, stage_input, stage_input_with, tag_text,
+    ADDONS, CHANGE_CHARS, REVIEW_BODY_CHARS, REVIEW_THREADS, answers_input, choice_input,
+    render_causes, review_input, run_context, stage_ending, stage_input, stage_input_with,
+    tag_text,
 };
 pub use program::{
     CHECK_TIMEOUT, ConfinedCommands, INTERRUPT_GRACE, ProgramLauncher, ShellCommands,

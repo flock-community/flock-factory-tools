@@ -1562,6 +1562,19 @@ fn describe_with(record: &Record, went: Option<String>) -> String {
                 results.join("; ")
             )
         }
+        Event::FindingsCounted {
+            stage,
+            round,
+            head,
+            fixed,
+        } => format!(
+            "findings-counted {stage} round {round} at {}: {fixed} fixed to classify",
+            short(head)
+        ),
+        Event::StageSkipped { stage, round } => format!(
+            "stage-skipped {stage} round {round}: no finding was fixed, so there is nothing to \
+             classify"
+        ),
         Event::AnalysersRan {
             stage,
             round,

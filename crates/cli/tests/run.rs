@@ -3465,3 +3465,152 @@ fn an_analyser_runs_confined_as_a_check_does() {
     let refused = &env.calls("orf:build")[0];
     assert_eq!(refused["code"], 1, "{refused}");
 }
+
+// ---- classifying findings
+
+impl Env {
+    /// `review-full` gives verdicts, and between `verify-findings` and the merge gate the worker
+    /// `retro` classifies what was fixed.
+    fn classifying(&self) {
+        let yaml = self.factory.join("factory.yaml");
+        let mut text = fs::read_to_string(&yaml).unwrap();
+        let review = "      prompt: { file: stages/review-full.md }\n";
+        for (from, to) in [
+            (
+                review.to_string(),
+                format!("{review}      x-review: true\n"),
+            ),
+            (
+                "      to: merge\n\n    merge:\n".to_string(),
+                "      to: classify\n\n    classify:\n      worker: retro\n      \
+                 prompt: Say what could have caught each finding.\n      x-classify: true\n      \
+                 to: merge\n\n    merge:\n"
+                    .to_string(),
+            ),
+            // The reviewer alone may close its blocking finding, so the run must get to it.
+            (
+                "a blocking ORF issue with steps for every bug.\n      x-check:\n        \
+                 checks: [{ orf: no-open-blocking }]\n        onFail: build\n"
+                    .to_string(),
+                "an ORF issue for every bug.\n".to_string(),
+            ),
+        ] {
+            assert_eq!(text.matches(&from).count(), 1, "{from}");
+            text = text.replacen(&from, &to, 1);
+        }
+        fs::write(&yaml, text).unwrap();
+    }
+}
+
+/// A finding the reviewer raises, the builder fixes and the reviewer resolves; the classifying
+/// worker forgets it once. The builder tries the tag itself first.
+fn one_finding_fixed_and_classified() -> Value {
+    let lint = json!({ "type": "tag", "target": "comment:f-1", "tag": {
+        "id": "catcher/lint", "reason": "A price of type Int can be negative.",
+        "x_rule": { "rule": "UseUnsignedPrice", "file": "config/detekt.yml" } } });
+    let verdict = |id: &str, verdict: &str| json!({ "type": "review", "review": { "id": id, "verdict": verdict } });
+    json!({
+        "choice:start": choice("prepare"),
+        "build": [
+            { "write": { "src/Price.kt": "fun price(): Int = -1\n", "status.txt": "ok\n" } },
+            { "write": { "src/Price.kt": "fun price(): UInt = 1u\n" }, "orf": [lint] },
+        ],
+        "risk": risk(0.8),
+        "review-full": [
+            { "orf": [
+                { "type": "comment", "comment": { "id": "f-1", "kind": "issue", "blocking": true,
+                    "path": "src/Price.kt", "side": "RIGHT", "line": 1,
+                    "body": "The price is negative." } },
+                verdict("reviewer-r1", "REJECT"),
+            ] },
+            { "orf": [
+                { "type": "status", "comment": "f-1", "status": "resolved" },
+                verdict("reviewer-r2", "APPROVE"),
+            ] },
+        ],
+        "classify": [{}, { "orf": [lint] }],
+    })
+}
+
+fn classifies(env: &Env, run: &str) {
+    let drove = deliver_to_the_end(env, run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+    let refused = &env.calls("orf:build")[0];
+    assert_eq!(refused["code"], 1, "{refused}");
+    let why = refused["stderr"].as_str().unwrap();
+    assert!(
+        why.contains("`catcher/lint` is for the worker of a stage with `x-classify`"),
+        "{why}"
+    );
+    assert_eq!(env.calls("orf:classify")[0]["code"], 0);
+
+    let starts = env.calls("classify");
+    assert_eq!(starts.len(), 2);
+    let input = starts[0]["input"].as_str().unwrap();
+    // git's own diff between the two heads.
+    assert!(
+        input.contains("\n-fun price(): Int = -1\n+fun price(): UInt = 1u\n```\n"),
+        "{input}"
+    );
+    for line in [
+        "findings-counted classify round 1 at ",
+        ": 1 fixed to classify\n",
+        "worker-exited classify round 1: failed: `classify` has `x-classify`, and its worker `retro` ended with 1 of 1 fixed findings not classified",
+        "stage-failed classify round 1, next classify\n",
+        "worker-exited classify round 2: done",
+    ] {
+        assert!(drove.stdout.contains(line), "{line}\n{}", drove.stdout);
+    }
+    let again = starts[1]["input"].as_str().unwrap();
+    assert!(
+        again.contains("- `f-1`: it has no `catcher/*` tag of yours.\n"),
+        "{again}"
+    );
+}
+
+#[test]
+fn a_fixed_finding_is_classified_before_the_run_goes_on() {
+    let env = Env::new("classify");
+    env.classifying();
+    env.plays(one_finding_fixed_and_classified());
+    let run = env.start(&[]);
+    classifies(&env, &run);
+}
+
+/// The tag then goes through the start's outbox, and the driver says the same.
+#[test]
+fn a_fixed_finding_is_classified_by_a_confined_worker() {
+    if !can_confine("a_fixed_finding_is_classified_by_a_confined_worker") {
+        return;
+    }
+    let env = Env::confined("classify-confined");
+    env.classifying();
+    env.plays(one_finding_fixed_and_classified());
+    let run = env.start_confined("bwrap");
+    classifies(&env, &run);
+}
+
+#[test]
+fn a_run_without_a_finding_passes_over_the_classifying_stage() {
+    let env = Env::new("classify-none");
+    env.classifying();
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [{ "write": { "status.txt": "ok\n" } }],
+        "risk": risk(0.8),
+        "review-full": [{ "orf": [{ "type": "review", "review": { "id": "reviewer-r1", "verdict": "APPROVE" } }] }],
+    }));
+    let run = env.start(&[]);
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+    assert!(env.calls("classify").is_empty());
+    let line =
+        "stage-skipped classify round 1: no finding was fixed, so there is nothing to classify\n";
+    assert!(drove.stdout.contains(line), "{}", drove.stdout);
+    let result = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
+    assert!(
+        result
+            .contains("### `classify`, round 1\n\nThe worker did not start: no finding was fixed"),
+        "{result}"
+    );
+}
