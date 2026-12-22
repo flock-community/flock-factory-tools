@@ -1097,6 +1097,45 @@ fn past_the_round_limit_rework_adds_the_note() {
     assert!(build[3].input.contains("failure 3"));
 }
 
+/// An escalation answered `stop` can end a run while another stage's gate is open: nobody reads
+/// an answer to it any more. And a reader beside the driver meets a line that is half written.
+#[test]
+fn a_finished_run_takes_no_answer_and_a_half_written_line_is_not_read() {
+    let w = World::new("over");
+    w.launcher.choose("ticket");
+    assert_eq!(w.drive(), Progress::Waiting);
+    let gate = w.only(ItemKind::Gate);
+    let log = w.store.dir().join("events.jsonl");
+    let whole = fs::read_to_string(&log).unwrap();
+
+    // Cut inside a character of more than one byte, as an append can be seen.
+    let failed = "{\"at\":\"t\",\"type\":\"run-failed\",\"reason\":\"é\"}\n";
+    for end in [1, failed.find('é').unwrap() + 1, failed.len() - 1] {
+        let mut torn = whole.clone().into_bytes();
+        torn.extend(&failed.as_bytes()[..end]);
+        fs::write(&log, torn).unwrap();
+        assert_eq!(w.open(), [gate.clone()], "cut at {end}");
+        let look = runtime::look(&w.store).unwrap().unwrap();
+        assert_eq!(look.events.len(), whole.lines().count());
+    }
+    fs::write(&log, &whole[..5]).unwrap();
+    assert_eq!(runtime::look(&w.store).unwrap(), None, "no whole line yet");
+
+    fs::write(&log, format!("{whole}{failed}")).unwrap();
+    assert!(w.open().is_empty());
+    let late = runtime::answer(
+        &w.store,
+        &gate.id,
+        "approved",
+        None,
+        &AnswerSource::Terminal,
+    );
+    assert!(
+        matches!(&late, Err(Error::Refused(why)) if why.contains("is over")),
+        "{late:?}"
+    );
+}
+
 #[test]
 fn past_the_round_limit_stop_fails_the_run() {
     let (w, gate) = exhausted("limit-stop");

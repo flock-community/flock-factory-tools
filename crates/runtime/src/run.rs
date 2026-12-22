@@ -15,7 +15,7 @@ use crate::git::{GitWorkspace, files_at, git, head_commit};
 use crate::machine::check_answer;
 use crate::publish::{pull_request, result, stage_checks, title};
 use crate::seam::{Clock, Processes, Publication, PublishRequest, Publisher, Review};
-use crate::state::{AnswerSource, ClosedThread, FactoryRef, Item, RunState, Status};
+use crate::state::{AnswerSource, ClosedThread, FactoryRef, Item, RunState, Status, rebuild};
 use crate::store::{AnswerFile, CloseFile, Store, exclusive};
 
 /// A run to create.
@@ -312,12 +312,39 @@ pub fn start(
     Ok(store)
 }
 
+/// A run as its files show it at one moment, for a reader beside the driver that writes them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Look {
+    /// `events.jsonl`, up to its last whole line.
+    pub events: Vec<Record>,
+    /// The state those events leave.
+    pub run: RunState,
+    /// What waits for a human.
+    pub open: Vec<Item>,
+}
+
+/// Looks at a run. `None` for one that is just being created.
+pub fn look(store: &Store) -> Result<Option<Look>, Error> {
+    let events = store.whole_events()?;
+    Ok(
+        rebuild(events.iter().map(|record| &record.event)).map(|run| Look {
+            open: waiting(store, &run),
+            run,
+            events,
+        }),
+    )
+}
+
 /// `run questions`: the gates, questions and escalations that wait for an answer.
 pub fn questions(store: &Store) -> Result<Vec<Item>, Error> {
-    Ok(waiting(store, &store.state()?))
+    Ok(look(store)?.map_or_else(Vec::new, |look| look.open))
 }
 
 fn waiting(store: &Store, state: &RunState) -> Vec<Item> {
+    // An escalation answered `stop` ends the run with a parallel stage's gate still open.
+    if state.status.finished() {
+        return Vec::new();
+    }
     state
         .open_items()
         // Answered, though the driver hasn't seen the answer yet.
@@ -327,8 +354,8 @@ fn waiting(store: &Store, state: &RunState) -> Vec<Item> {
 }
 
 /// `run answer`: writes `answers/<id>.json`, once. Refuses an id that isn't open, an item
-/// that has its answer, and an answer that is not one of a gate's `x-answers`; a question
-/// takes any text. The driver reads the file at its next quiet point. The source goes into the
+/// that has its answer, an answer that is not one of a gate's `x-answers`, and any answer to a
+/// run that is over; a question takes any text. The driver reads the file at its next quiet point. The source goes into the
 /// record as given: nothing here can check it.
 pub fn answer(
     store: &Store,
@@ -337,8 +364,15 @@ pub fn answer(
     notes: Option<&str>,
     source: &AnswerSource,
 ) -> Result<(), Error> {
-    let state = store.state()?;
+    let unknown = || Error::UnknownItem { id: id.to_string() };
+    let state = look(store)?.ok_or_else(unknown)?.run;
     check_answer(&state, id, answer)?;
+    if state.status.finished() {
+        return Err(Error::Refused(format!(
+            "run {} is over; nothing waits for {id}",
+            state.id
+        )));
+    }
     store.write_answer(&AnswerFile {
         id: id.to_string(),
         answer: answer.to_string(),

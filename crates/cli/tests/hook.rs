@@ -512,6 +512,25 @@ fn the_waiting_list_shows_a_workers_suggestion() {
     );
 }
 
+#[test]
+fn gate_takes_a_number_alone_when_one_run_waits() {
+    let env = Env::new("number");
+    let first = env.asked(json!(["Which stores?", "Which tax?"]));
+    let accepted = env.gate("s1", "/gate 1 Dutch stores");
+    assert!(
+        accepted.contains(&format!("accepted {first}.1: Dutch stores")),
+        "{accepted}"
+    );
+    let second = env.asked(json!(["Which currency?"]));
+    let several = env.gate("s1", "/gate 1 EUR");
+    assert!(several.contains("refused"), "{several}");
+    assert!(
+        several.contains(&format!("one of: {first}.2, {second}.1")),
+        "{several}"
+    );
+    assert_eq!(env.questions(&second).len(), 1);
+}
+
 /// DESIGN §4: nothing proves a person typed `/gate`, so the answer keeps the session it came
 /// from, and drive, status and the session's next news show it.
 #[test]
@@ -664,6 +683,8 @@ fn pre_tool_denies_the_human_commands_in_every_form() {
     let env = Env::new("bash");
     let denied = [
         "factory run answer 20261218-153000.1 approved",
+        "factory run answer --suggested",
+        "factory run answer --suggested 20261218-153000",
         "factory run drive",
         "factory run resume 20261218-153000",
         "factory hook user-prompt",

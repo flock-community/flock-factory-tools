@@ -60,8 +60,8 @@ pub use review::{
     Appender, NotAppended, append_as, current_annotations, fill_head, open_threads, sign,
 };
 pub use run::{
-    FailedCheck, Keep, NewRun, StatusReport, addons_at, answer, close, create, pending_closes,
-    publish, questions, start, start_commit, status,
+    FailedCheck, Keep, Look, NewRun, StatusReport, addons_at, answer, close, create, look,
+    pending_closes, publish, questions, start, start_commit, status,
 };
 pub use seam::{
     Answered, AnyPath, ChangedFile, Clock, CommandRequest, CommandResult, Commands, Denial, Ids,

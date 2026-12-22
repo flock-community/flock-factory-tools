@@ -20,6 +20,8 @@ use runtime::{
 use serde_json::Value;
 use time::OffsetDateTime;
 
+use crate::items;
+
 /// How often a driver that waits at a gate looks for answers.
 const POLL: Duration = Duration::from_secs(1);
 /// How often it looks whether it was asked to stop meanwhile.
@@ -70,17 +72,24 @@ pub enum RunCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Answer a gate or a question.
+    /// Answer a gate or a question, or with `--suggested` every open question whose worker
+    /// suggested an answer.
     ///
-    /// Exit codes: 0 accepted; 1 refused (unknown id, already answered, answer not allowed);
-    /// 2 another error.
+    /// Exit codes: 0 accepted; 1 refused (unknown id, already answered, answer not allowed, no
+    /// suggestion to take); 2 another error.
     Answer {
-        /// The id from `run questions`, as in `20261218-153000.1`.
-        id: String,
+        /// The id from `run questions`, as in `20261218-153000.1`, or its number alone (`1`)
+        /// when one run waits. With `--suggested`: the run [default: the only unfinished run].
+        #[arg(value_name = "ID|RUN", required_unless_present = "suggested")]
+        id: Option<String>,
         /// One of the gate's answers, or the answer to a question.
-        answer: String,
+        #[arg(required_unless_present = "suggested")]
+        answer: Option<String>,
         /// Notes for the next stage.
         notes: Option<String>,
+        /// Answer each open question that carries a suggestion with it. A gate has none.
+        #[arg(long, conflicts_with_all = ["answer", "notes"])]
+        suggested: bool,
     },
     /// Close a review thread as a person: for a finding that is wrong or settled.
     ///
@@ -308,9 +317,14 @@ pub fn run(command: RunCommand) -> ExitCode {
         RunCommand::Drive(args) => ("drive", human().and_then(|()| drive(args, false))),
         RunCommand::Resume(args) => ("resume", human().and_then(|()| drive(args, true))),
         RunCommand::Questions { run, json } => ("questions", questions(run, json)),
-        RunCommand::Answer { id, answer, notes } => (
+        RunCommand::Answer {
+            id, answer, notes, ..
+        } => (
             "answer",
-            human().and_then(|()| answer_item(&id, &answer, notes.as_deref())),
+            human().and_then(|()| match (id, answer) {
+                (Some(id), Some(answer)) => answer_item(&id, &answer, notes.as_deref()),
+                (run, _) => answer_suggested(run),
+            }),
         ),
         RunCommand::Close {
             thread,
@@ -1059,14 +1073,39 @@ fn questions(run: Option<String>, json: bool) -> Result<u8, Fail> {
 
 fn answer_item(id: &str, answer: &str, notes: Option<&str>) -> Result<u8, Fail> {
     let repo = product()?;
-    let unknown = || Fail::from(Error::UnknownItem { id: id.to_string() });
-    let (run, _) = id.rsplit_once('.').ok_or_else(unknown)?;
-    let store = Store::open(runs_dir(&repo).join(run));
-    if run.is_empty() || run.contains('/') || !store.dir().join("events.jsonl").is_file() {
-        return Err(unknown());
-    }
-    runtime::answer(&store, id, answer, notes, &AnswerSource::Terminal)?;
+    let id = items::full_id(&repo, id).map_err(|e| Fail(1, e))?;
+    items::answer(&repo, &id, answer, notes, &AnswerSource::Terminal).map_err(answer_refused)?;
     println!("{id}: {answer}");
+    Ok(0)
+}
+
+fn answer_refused(error: Error) -> Fail {
+    match error {
+        Error::Refused(message) => Fail(1, message),
+        other => other.into(),
+    }
+}
+
+fn answer_suggested(run: Option<String>) -> Result<u8, Fail> {
+    let repo = product()?;
+    let store = resolve(&repo, run)?;
+    let (suggested, rest): (Vec<Item>, Vec<Item>) = runtime::questions(&store)?
+        .into_iter()
+        .partition(|item| item.suggested.is_some());
+    for item in &suggested {
+        let answer = item.suggested.as_deref().unwrap_or_default();
+        let notes = Some(items::SUGGESTED);
+        runtime::answer(&store, &item.id, answer, notes, &AnswerSource::Terminal)
+            .map_err(answer_refused)?;
+        println!("{}: {answer} ({})", item.id, items::SUGGESTED);
+    }
+    if !rest.is_empty() {
+        let ids: Vec<&str> = rest.iter().map(|item| item.id.as_str()).collect();
+        eprintln!("factory run: still waiting for you: {}", ids.join(", "));
+    }
+    if suggested.is_empty() {
+        return Err(Fail(1, "no open question carries a suggestion".into()));
+    }
     Ok(0)
 }
 

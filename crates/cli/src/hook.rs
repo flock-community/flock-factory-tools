@@ -11,8 +11,10 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Subcommand;
-use runtime::{AnswerSource, Error, Event, Item, ItemKind, PsProcesses, Record, RunState, Store};
+use runtime::{AnswerSource, Error, Event, Item, ItemKind, PsProcesses, Record, RunState};
 use serde_json::{Value, json};
+
+use crate::items;
 
 /// Lines `user-prompt` adds to a message at most.
 const MAX_LINES: usize = 60;
@@ -100,7 +102,7 @@ fn in_worker(repo: &Path, session: &str) -> Result<bool, String> {
     {
         return Ok(true);
     }
-    Ok(runs(repo).iter().any(|(_, store)| {
+    Ok(items::runs(repo).iter().any(|(_, store)| {
         store.events().is_ok_and(|events| {
             events.iter().any(|record| match &record.event {
                 Event::StageStarted { session: s, .. }
@@ -111,21 +113,6 @@ fn in_worker(repo: &Path, session: &str) -> Result<bool, String> {
             })
         })
     }))
-}
-
-/// Every run directory of the repository, by id.
-fn runs(repo: &Path) -> Vec<(String, Store)> {
-    let mut found = Vec::new();
-    if let Ok(entries) = fs::read_dir(repo.join(".factory").join("runs")) {
-        for entry in entries.flatten() {
-            let store = Store::open(entry.path());
-            if store.dir().join("events.jsonl").is_file() {
-                found.push((entry.file_name().to_string_lossy().into_owned(), store));
-            }
-        }
-    }
-    found.sort_by(|a, b| a.0.cmp(&b.0));
-    found
 }
 
 fn product(cwd: &Path) -> Result<PathBuf, String> {
@@ -177,7 +164,11 @@ fn gate(repo: &Path, args: &str, session: &str) -> String {
             waiting_block(repo)
         );
     }
-    match answer_item(repo, id, rest, session) {
+    let id = match items::full_id(repo, id) {
+        Ok(id) => id,
+        Err(error) => return format!("factory: /gate refused: {error}\n{}", waiting_block(repo)),
+    };
+    match answer_item(repo, &id, rest, session) {
         Ok((answer, notes)) => format!(
             "factory: accepted {id}: {answer}{}. The run's `factory run drive` goes on; \
              if none is running, start one in a terminal.\n",
@@ -202,41 +193,33 @@ fn word(text: &str) -> (&str, &str) {
     }
 }
 
-/// What `factory run answer` does, without its refusal of a Claude Code process: the hook is
-/// the one way in that a person's typed line takes. A gate's answer is one word with notes
-/// after it; a question's answer is all of `rest`.
+/// What `factory run answer` does, without its refusal of a Claude Code process: a hook is the
+/// one way in that a person's own words take. A gate's answer is one word with notes after it;
+/// a question's answer is all of `rest`.
 fn answer_item<'a>(
     repo: &Path,
     id: &str,
     rest: &'a str,
     session: &str,
 ) -> Result<(&'a str, Option<&'a str>), Error> {
-    let unknown = || Error::UnknownItem { id: id.to_string() };
-    let (run, _) = id.rsplit_once('.').ok_or_else(unknown)?;
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
-    if run.is_empty() || run.starts_with('.') || !run.chars().all(plain) {
-        return Err(unknown());
-    }
-    let store = Store::open(repo.join(".factory").join("runs").join(run));
-    if !store.dir().join("events.jsonl").is_file() {
-        return Err(unknown());
-    }
-    let question = store
-        .state()?
-        .items
-        .iter()
-        .any(|item| item.id == id && item.answers.is_empty());
+    let question = runtime::look(&items::store_of(repo, id)?)?.is_some_and(|look| {
+        let mut all = look.run.items.iter();
+        all.any(|item| item.id == id && item.answers.is_empty())
+    });
     let (answer, notes) = if question {
         (rest.trim(), None)
     } else {
         let (answer, notes) = word(rest);
         (answer, Some(notes.trim()).filter(|n| !n.is_empty()))
     };
-    let source = AnswerSource::ControlRoom {
-        session: session.to_string(),
-    };
-    runtime::answer(&store, id, answer, notes, &source)?;
+    items::answer(repo, id, answer, notes, &control_room(session))?;
     Ok((answer, notes))
+}
+
+fn control_room(session: &str) -> AnswerSource {
+    AnswerSource::ControlRoom {
+        session: session.to_string(),
+    }
 }
 
 /// `.factory/control/<session>.json`: per run, how many of its events this session has seen.
@@ -254,7 +237,7 @@ fn control_file(repo: &Path, session: &str) -> Result<PathBuf, String> {
 /// Writes the session's control file with every run's events as seen, unless it has one.
 fn begin_session(repo: &Path, session: &str) -> Result<(), String> {
     let path = control_file(repo, session)?;
-    let runs = runs(repo);
+    let runs = items::runs(repo);
     if path.exists() || runs.is_empty() {
         return Ok(());
     }
@@ -266,7 +249,7 @@ fn begin_session(repo: &Path, session: &str) -> Result<(), String> {
 }
 
 fn news(repo: &Path, session: &str) -> Result<Verdict, String> {
-    let runs = runs(repo);
+    let runs = items::runs(repo);
     if runs.is_empty() {
         return Ok(Verdict::Silent);
     }
@@ -282,9 +265,7 @@ fn news(repo: &Path, session: &str) -> Result<Verdict, String> {
         let (Ok(events), Ok(state)) = (store.events(), store.state()) else {
             continue;
         };
-        if !state.status.finished() {
-            open.extend(runtime::questions(store).unwrap_or_default());
-        }
+        open.extend(runtime::questions(store).unwrap_or_default());
         match &seen {
             // A session's first message: where each unfinished run is, not its history.
             None => {
@@ -358,11 +339,7 @@ fn summary(state: &RunState) -> String {
 }
 
 fn waiting_block(repo: &Path) -> String {
-    let open: Vec<Item> = runs(repo)
-        .iter()
-        .filter_map(|(_, store)| runtime::questions(store).ok())
-        .flatten()
-        .collect();
+    let open = items::open(repo);
     if open.is_empty() {
         return "nothing waits for an answer\n".to_string();
     }

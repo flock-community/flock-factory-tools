@@ -11,6 +11,7 @@ mod analyse;
 mod doctor;
 mod eval;
 mod hook;
+mod items;
 mod review;
 mod run;
 mod sync;

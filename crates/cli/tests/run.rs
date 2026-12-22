@@ -874,6 +874,110 @@ fn a_suggested_answer_is_shown_wherever_the_question_is() {
     assert_eq!(json[1].get("suggested"), None);
 }
 
+/// A run whose ticket worker asked `questions`, with its driver gone again.
+fn asked(env: &Env, questions: Value) -> String {
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [asks(questions), done("tickets written")],
+    }));
+    // Each run plays the script from its first play.
+    let _ = fs::remove_file(&env.calls);
+    let run = env.start(&[]);
+    assert_eq!(env.drive("drive", &run, &["--no-wait"]).code, 4);
+    run
+}
+
+#[test]
+fn a_number_alone_answers_the_one_run_that_waits() {
+    let env = Env::new("number");
+    // An unfinished run that waits for nothing doesn't make a number ambiguous.
+    env.start(&[]);
+    let nothing = env.run(&["run", "answer", "1", "x"]);
+    assert_eq!(nothing.code, 1, "{}", nothing.stderr);
+    assert!(
+        nothing.stderr.contains("nothing waits"),
+        "{}",
+        nothing.stderr
+    );
+
+    let first = asked(&env, json!(["Which stores?", "Which tax?"]));
+    assert_eq!(
+        env.ok(&["run", "answer", "2", "21%"]),
+        format!("{first}.2: 21%\n")
+    );
+    let unknown = env.run(&["run", "answer", "3", "x"]);
+    assert_eq!(unknown.code, 1);
+    assert!(
+        unknown.stderr.contains(&format!("id {first}.3")),
+        "{}",
+        unknown.stderr
+    );
+
+    let second = asked(&env, json!(["Which currency?"]));
+    let several = env.run(&["run", "answer", "1", "x"]);
+    assert_eq!(several.code, 1);
+    assert!(
+        several
+            .stderr
+            .contains(&format!("one of: {first}.1, {second}.1")),
+        "{}",
+        several.stderr
+    );
+    assert_eq!(
+        (env.questions(&first).len(), env.questions(&second).len()),
+        (1, 1)
+    );
+}
+
+#[test]
+fn answer_suggested_takes_every_suggestion_and_leaves_the_rest() {
+    let env = Env::new("answer-suggested");
+    let run = asked(
+        &env,
+        json!([{ "question": "Which stores?", "suggested": "Dutch stores" }, "Which tax?"]),
+    );
+    let answered = env.run(&["run", "answer", "--suggested"]);
+    assert_eq!(answered.code, 0, "{}", answered.stderr);
+    assert_eq!(
+        answered.stdout,
+        format!("{run}.1: Dutch stores (the worker's suggestion)\n")
+    );
+    assert!(
+        answered
+            .stderr
+            .contains(&format!("still waiting for you: {run}.2\n")),
+        "{}",
+        answered.stderr
+    );
+    let none = env.run(&["run", "answer", "--suggested", &run]);
+    assert_eq!(none.code, 1);
+    assert!(
+        none.stderr
+            .contains("no open question carries a suggestion"),
+        "{}",
+        none.stderr
+    );
+
+    env.answer("2", "21%", None);
+    assert_eq!(env.drive("resume", &run, &["--no-wait"]).code, 4);
+    let recorded = env.of(&run, "item-answered");
+    assert_eq!(recorded[0]["answer"], "Dutch stores");
+    assert_eq!(recorded[0]["notes"], "the worker's suggestion");
+    assert_eq!(recorded[0]["source"], json!({ "kind": "terminal" }));
+    assert_eq!(recorded[1]["notes"], Value::Null);
+
+    // The gate that follows has no suggestion, whatever the worker wrote.
+    let gate = env.run(&["run", "answer", "--suggested"]);
+    assert_eq!(gate.code, 1, "{}", gate.stdout);
+    assert_eq!(env.questions(&run).len(), 1);
+    for bad in [
+        &["run", "answer", "1"][..],
+        &["run", "answer", "--suggested", &run, "x"][..],
+    ] {
+        assert_eq!(env.run(bad).code, 2, "{bad:?}");
+    }
+}
+
 // ---- interruptions and limits
 
 #[test]
@@ -1453,6 +1557,7 @@ fn answer_drive_and_resume_refuse_a_claude_code_tool_call_and_a_worker() {
         "choice:start": choice("ticket"),
         "ticket": [{ "factory": [
             ["run", "answer", "x.1", "approved"],
+            ["run", "answer", "--suggested"],
             ["run", "drive"],
             ["run", "resume"],
             ["run", "close", "c-1", "wontfix", "Not mine to close."],
@@ -1465,7 +1570,7 @@ fn answer_drive_and_resume_refuse_a_claude_code_tool_call_and_a_worker() {
     let id = gate["id"].as_str().unwrap();
 
     let inside = env.calls("factory:ticket");
-    for result in &inside[..4] {
+    for result in &inside[..5] {
         assert_eq!(result["code"], 2, "{result}");
         assert!(
             result["stderr"]
@@ -1475,12 +1580,13 @@ fn answer_drive_and_resume_refuse_a_claude_code_tool_call_and_a_worker() {
             "{result}"
         );
     }
-    assert_eq!(inside[4]["code"], 0, "status stays allowed: {}", inside[4]);
+    assert_eq!(inside[5]["code"], 0, "status stays allowed: {}", inside[5]);
 
     let args = Env::launcher_args("drive", &run, &[]);
     let drive: Vec<&str> = args.iter().map(String::as_str).collect();
     for args in [
         &["run", "answer", id, "approved"][..],
+        &["run", "answer", "--suggested"][..],
         &drive[..],
         &["run", "resume", &run][..],
         &["run", "close", "c-1", "wontfix", "Not a bug."][..],

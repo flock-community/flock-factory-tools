@@ -139,16 +139,22 @@ impl Store {
     pub fn events(&self) -> Result<Vec<Record>, Error> {
         let path = self.events_file();
         let text = fs::read_to_string(&path).map_err(io_error(&path))?;
-        text.lines()
-            .enumerate()
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| {
-                from_json(line).map_err(|error| Error::Corrupt {
-                    path: path.clone(),
-                    message: format!("line {}: {error}", index + 1),
-                })
-            })
-            .collect()
+        parse_events(&path, &text)
+    }
+
+    /// The whole lines of `events.jsonl`, for a reader beside the driver: it can look in the
+    /// middle of an append, and what is not a whole line yet is there at its next look.
+    pub(crate) fn whole_events(&self) -> Result<Vec<Record>, Error> {
+        let path = self.events_file();
+        let mut bytes = fs::read(&path).map_err(io_error(&path))?;
+        let end = bytes
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |at| at + 1);
+        bytes.truncate(end);
+        let text = String::from_utf8(bytes)
+            .map_err(|error| io_error(&path)(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+        parse_events(&path, &text)
     }
 
     /// The run's state. The events are the truth; `run.json` is their snapshot, and one that
@@ -430,6 +436,19 @@ impl Drop for Lock {
             let _ = fs::remove_file(&path);
         }
     }
+}
+
+fn parse_events(path: &Path, text: &str) -> Result<Vec<Record>, Error> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(index, line)| {
+            from_json(line).map_err(|error| Error::Corrupt {
+                path: path.to_path_buf(),
+                message: format!("line {}: {error}", index + 1),
+            })
+        })
+        .collect()
 }
 
 /// Who drives a run, as its `lock` says.
