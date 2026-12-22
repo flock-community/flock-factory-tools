@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use profile::addons::Kind;
-use profile::{Addon, Edges, Factory, Stage};
+use profile::{Addon, Check, Edges, Factory, Stage, Tickets};
 use serde_json::Value;
 
 use crate::documents::Handout;
@@ -164,9 +164,15 @@ pub(crate) fn addon_paths(addons: &[&Addon]) -> String {
 /// What every stage input ends with, after the review: how to end, the review an `x-review`
 /// stage must record, and, for a worker with a shell, the shell's rules. A worker runs where
 /// nobody can be asked, so a denied command must not read as "no shell".
-pub fn stage_ending(stage: &Stage, round: u64, launch: u64, shell: bool) -> String {
+pub fn stage_ending(
+    stage: &Stage,
+    tickets: Option<&Tickets>,
+    round: u64,
+    launch: u64,
+    shell: bool,
+) -> String {
     let mut text = String::new();
-    section(&mut text, "After you end", &after_end(stage));
+    section(&mut text, "After you end", &after_end(stage, tickets));
     let mut end = String::from("End with the runtime's result: `status: done` and a `summary`");
     // Only the summary reaches the next stage and the person: a worker that reports having
     // written its output has delivered nothing.
@@ -231,12 +237,22 @@ pub fn stage_ending(stage: &Stage, round: u64, launch: u64, shell: bool) -> Stri
 
 /// What the runtime judges once the stage's worker has ended, so the worker neither runs nor
 /// reports on it: a summary written before a check has run can only guess its result.
-fn after_end(stage: &Stage) -> String {
+fn after_end(stage: &Stage, tickets: Option<&Tickets>) -> String {
     let mut runs: Vec<String> = stage
         .check
         .iter()
         .flat_map(|check| &check.checks)
-        .map(|check| format!("- `{}`", review::label(check)))
+        .map(|check| {
+            let label = review::label(check);
+            // Its name says no number, and a worker that learns it by failing costs a round.
+            match tickets.filter(|_| *check == Check::TicketsSized) {
+                Some(tickets) => format!(
+                    "- `{label}`: every ticket you add or change has 1 to {} examples",
+                    tickets.max_examples
+                ),
+                None => format!("- `{label}`"),
+            }
+        })
         .collect();
     if stage.review {
         runs.insert(

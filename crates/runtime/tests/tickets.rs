@@ -116,6 +116,9 @@ fn the_gate_opens_only_once_every_ticket_has_the_size() {
 
     let starts = w.launcher.stage("ticket");
     assert_eq!(starts.len(), 3);
+    // Told before the first start, not by failing it.
+    let limit = "- `tickets: sized`: every ticket you add or change has 1 to 2 examples\n";
+    assert!(starts[0].input.contains(limit), "{}", starts[0].input);
     for (start, why) in starts[1..].iter().zip([none, sizes]) {
         assert!(start.input.contains(why), "{}", start.input);
     }

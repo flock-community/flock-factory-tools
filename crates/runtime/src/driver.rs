@@ -616,7 +616,8 @@ impl<'a> Driver<'a> {
                 let stage = self.factory.blueprint.stage(&launch.stage);
                 let shell = launcher.shell(&launch.worker);
                 let ending = stage.map_or(String::new(), |stage| {
-                    stage_ending(stage, launch.round, launch.launch, shell)
+                    let tickets = self.factory.tickets.as_ref();
+                    stage_ending(stage, tickets, launch.round, launch.launch, shell)
                 });
                 // One batch runs in one worktree at once.
                 let alongside: Vec<String> = batch
