@@ -3921,7 +3921,12 @@ fn until_waiting_tells_a_failed_run_and_puts_what_waits_first() {
     // A run that was over before the watch is none of the runs here.
     let left = env.run(&["watch", "--until-waiting"]);
     assert_eq!(left.code, 0);
-    assert!(!left.stdout.contains(&run), "{}", left.stdout);
+    // With the colon: a run started in the same second is named like it, with `-2` after.
+    assert!(
+        !left.stdout.contains(&format!("run {run}: ")),
+        "{}",
+        left.stdout
+    );
 }
 
 #[test]

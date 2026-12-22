@@ -341,7 +341,7 @@ A map from a stack's name to `{ when, gate }`:
 
 - `when`: a path pattern, relative to the product repository's root, read as a write rule's: `**` is any number of path segments, `*` any characters within one segment, `?` one character. A pattern without a `/` matches at any depth; one with a `/` is anchored at the root. It doesn't start with `/` or `~`, has no `..` segment and doesn't end with `/`. The stack **applies** to a repository that has a tracked file the pattern matches.
 - `gate`: one or more requirements `{ kind, name, run, timeout? }`. `name` is unique within the gate. `run` is a shell command, `timeout` its limit in seconds. A requirement **holds** when `run` exits 0 within it.
-- `kind` is one of four **checkers**, which need no input chosen for a defect:
+- `kind` is one of four **checkers**, which need no input chosen for a defect, or `dependencies`:
 
 | Kind | Catches |
 |---|---|
@@ -349,6 +349,11 @@ A map from a stack's name to `{ when, gate }`:
 | `static-analysis` | what a rule that needs types or data flow can tell, compiler warnings included |
 | `architecture-test` | what a rule about what may depend on what, and about names and places of files, can tell |
 | `coverage` | changed lines that no test ran |
+| `dependencies` | a dependency with a known vulnerability |
+
+`dependencies` is no checker: its answer changes when a vulnerability is published, not when the code does, so no finding on a change is one it would have caught ([catcher tags](#14-classifying-findings)).
+
+A requirement SHOULD show that a rule works in **every** module, not that its tool runs in one: plant what the rule forbids in each, and see each fail. A tool that runs with its rules switched off looks the same from outside.
 
 The runtime's check of a product repository (a doctor, run before a product's first run and when the factory changes) MUST:
 

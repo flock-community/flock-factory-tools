@@ -3,7 +3,7 @@
 mod common;
 
 use common::{edit, fixture};
-use profile::{Checker, Requirement, Stack};
+use profile::{Checker, Kind, Requirement, Stack};
 
 /// The example factory with `stacks` after `x-version`, from line 7.
 fn with_stacks(name: &str, stacks: &str) -> profile::Loaded {
@@ -27,6 +27,7 @@ const TWO: &str = "x-stacks:
     when: \"**/package.json\"
     gate:
       - { kind: coverage, name: a threshold, run: npm test }
+      - { kind: dependencies, name: no known vulnerability, run: npm audit }
 ";
 
 #[test]
@@ -41,13 +42,13 @@ fn stacks_load_in_the_order_written() {
             when: "gradlew".into(),
             gate: vec![
                 Requirement {
-                    kind: Checker::Lint,
+                    kind: Kind::Checker(Checker::Lint),
                     name: "detekt fails the build".into(),
                     run: "./gradlew detekt".into(),
                     timeout: Some(900),
                 },
                 Requirement {
-                    kind: Checker::ArchitectureTest,
+                    kind: Kind::Checker(Checker::ArchitectureTest),
                     name: "konsist".into(),
                     run: "sh $FACTORY_DIR/gate/konsist.sh".into(),
                     timeout: None,
@@ -58,14 +59,18 @@ fn stacks_load_in_the_order_written() {
     assert_eq!(stacks[1].name, "node");
     assert_eq!(
         stacks[0].not_required(),
-        [Checker::StaticAnalysis, Checker::Coverage]
+        [
+            Kind::Checker(Checker::StaticAnalysis),
+            Kind::Checker(Checker::Coverage),
+            Kind::Dependencies
+        ]
     );
     assert_eq!(
         stacks[1].not_required(),
         [
-            Checker::Lint,
-            Checker::StaticAnalysis,
-            Checker::ArchitectureTest
+            Kind::Checker(Checker::Lint),
+            Kind::Checker(Checker::StaticAnalysis),
+            Kind::Checker(Checker::ArchitectureTest),
         ]
     );
 }

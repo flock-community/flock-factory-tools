@@ -178,9 +178,9 @@ pub struct Stack {
 }
 
 impl Stack {
-    /// The kinds no requirement of the gate has, in [`Checker::ALL`]'s order.
-    pub fn not_required(&self) -> Vec<Checker> {
-        Checker::ALL
+    /// The kinds no requirement of the gate has, in [`Kind::ALL`]'s order.
+    pub fn not_required(&self) -> Vec<Kind> {
+        Kind::ALL
             .into_iter()
             .filter(|kind| self.gate.iter().all(|r| r.kind != *kind))
             .collect()
@@ -191,7 +191,7 @@ impl Stack {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Requirement {
     /// `kind`.
-    pub kind: Checker,
+    pub kind: Kind,
     /// `name`, unique within the gate.
     pub name: String,
     /// `run`, a shell command.
@@ -231,10 +231,39 @@ impl Checker {
             Checker::Coverage => "coverage",
         }
     }
+}
+
+/// What a gate can require (profile §12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    /// One of the four checkers.
+    Checker(Checker),
+    /// `dependencies`: a known vulnerability in one. No checker, as its answer changes without the
+    /// code.
+    Dependencies,
+}
+
+impl Kind {
+    /// All five, in the profile's order.
+    pub const ALL: [Kind; 5] = [
+        Kind::Checker(Checker::Lint),
+        Kind::Checker(Checker::StaticAnalysis),
+        Kind::Checker(Checker::ArchitectureTest),
+        Kind::Checker(Checker::Coverage),
+        Kind::Dependencies,
+    ];
+
+    /// The word `kind` takes.
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Checker(checker) => checker.word(),
+            Kind::Dependencies => "dependencies",
+        }
+    }
 
     /// The kind `word` names.
-    pub fn from_word(word: &str) -> Option<Checker> {
-        Checker::ALL.into_iter().find(|kind| kind.word() == word)
+    pub fn from_word(word: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|kind| kind.word() == word)
     }
 }
 

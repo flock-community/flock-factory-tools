@@ -1688,7 +1688,7 @@ fn each_requirement_holds_or_fails_with_its_output_and_the_missing_kinds_are_nam
     assert_eq!(
         lines[..3],
         [
-            "ok   gate shell: applies by `*.sh`; not required by the factory: architecture-test, coverage",
+            "ok   gate shell: applies by `*.sh`; not required by the factory: architecture-test, coverage, dependencies",
             "ok   gate shell lint `shellcheck is clean`",
             "FAIL gate shell static-analysis `warnings fail`: it did not hold; the last lines of its output",
         ],
@@ -1730,7 +1730,7 @@ fn every_command_starts_from_head_and_build_output_is_shared() {
     assert_eq!(
         Env::gate_lines(&stdout),
         [
-            "ok   gate shell: applies by `*.sh`; not required by the factory: static-analysis, architecture-test",
+            "ok   gate shell: applies by `*.sh`; not required by the factory: static-analysis, architecture-test, dependencies",
             "ok   gate shell lint `changes files`",
             "ok   gate shell coverage `sees head`",
         ]
@@ -1800,7 +1800,7 @@ fn no_run_skips_the_commands_and_says_so() {
     assert_eq!(
         Env::gate_lines(&stdout),
         [
-            "ok   gate shell: applies by `*.sh`; not required by the factory: static-analysis, architecture-test, coverage",
+            "ok   gate shell: applies by `*.sh`; not required by the factory: static-analysis, architecture-test, coverage, dependencies",
             "skip gate shell lint `leaves a mark` (--no-run)",
         ]
     );

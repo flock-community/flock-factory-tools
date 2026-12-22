@@ -424,11 +424,11 @@ Recorded 2026-12-21; parts 1 and 2 built 2026-12-21, part 3 built 2026-12-22. A 
 
 So on this product the checkable share is 0.1, and closing the gate will not make the reviewers better. It is built all the same, small and first, because the number must come from every eval and not from one count by hand, and because a second product may show the opposite.
 
-**Four kinds of check**, fixed by the profile and used by all three parts: `lint`, `static-analysis`, `architecture-test`, `coverage`. With `test` (a test with the right input) and `review` (no check could) they are the six things that can catch a defect.
+**Four kinds of check**, fixed by the profile and used by all three parts (a gate can also require `dependencies`: no known vulnerability in one): `lint`, `static-analysis`, `architecture-test`, `coverage`. With `test` (a test with the right input) and `review` (no check could) they are the six things that can catch a defect.
 
 ### 1. Doctor item `gate` (built 2026-12-21)
 
-The factory declares its stacks (`x-stacks`): a name, a path pattern that says a repository is on the stack, and the stack's gate, a list of requirements. A requirement has one of the four kinds, a name and a command.
+The factory declares its stacks (`x-stacks`): a name, a path pattern that says a repository is on the stack, and the stack's gate, a list of requirements. A requirement has one of those four kinds or `dependencies`, a name and a command.
 
 - For every stack whose pattern matches a file of the repository, the doctor runs each requirement's command in the confinement its check item uses. Exit 0 means the requirement holds; a fail prints the end of the command's output.
 - The commands run in a worktree of `HEAD` that the doctor makes for them and removes after, so a command may change files. That is how "the linter fails the build" is shown without the tools reading a build file: the stack's command asks the build what its check runs (`./gradlew check --dry-run`), or plants a violation and sees the check fail. Between two commands the worktree is put back to `HEAD`; ignored files stay, so the build output is shared.

@@ -8,9 +8,9 @@ use std::path::{Component, Path};
 use serde_json::{Map, Value};
 
 use crate::model::{
-    Accept, AcceptRule, Analyse, Analyser, Band, Blueprint, Catcher, Check, Checker, Edge, Edges,
-    Factory, Gate, Harness, HiddenTests, HookDir, Loaded, NotRun, RepoRef, Requirement, Stack,
-    Stage, StageCheck, Suite, SuiteTarget, TagDefinition, Target, Task, When, Worker,
+    Accept, AcceptRule, Analyse, Analyser, Band, Blueprint, Catcher, Check, Edge, Edges, Factory,
+    Gate, Harness, HiddenTests, HookDir, Kind, Loaded, NotRun, RepoRef, Requirement, Stack, Stage,
+    StageCheck, Suite, SuiteTarget, TagDefinition, Target, Task, When, Worker,
 };
 use crate::rule::{self, Diagnostic, Rule};
 use crate::schema;
@@ -331,7 +331,7 @@ impl Cx<'_> {
                     first.insert(named.clone(), i);
                 }
                 gate.push(Requirement {
-                    kind: Checker::from_word(&str_at(requirement, "/kind"))?,
+                    kind: Kind::from_word(&str_at(requirement, "/kind"))?,
                     name: named,
                     run: str_at(requirement, "/run"),
                     timeout: requirement.get("timeout").and_then(Value::as_u64),
