@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 use orf_cli::OrfCommand;
 
 mod analyse;
+mod ask;
 mod doctor;
 mod eval;
 mod hook;
@@ -16,6 +17,7 @@ mod review;
 mod run;
 mod sync;
 mod view;
+mod watch;
 mod work;
 
 #[derive(Parser, Debug)]
@@ -62,6 +64,16 @@ enum Command {
         #[command(subcommand)]
         command: run::RunCommand,
     },
+    /// Follow a run, or every unfinished run here, from its files. Changes nothing, so it can be
+    /// closed and opened at will.
+    ///
+    /// For a person it prints where each run is, every event as it comes and what waits; on a
+    /// terminal with a bell and, where the system has it, a notification. It ends with the named
+    /// run, or on Ctrl-C. Exit codes: 0 the run is done; 1 it failed; 2 another error, also
+    /// inside a worker. With `--until-waiting`, for an agent, it prints nothing until something
+    /// waits, a run ends or its driver is gone: 4 something waits for a person; 0 done; 1 failed;
+    /// 3 a run has no driver; 2 another error.
+    Watch(watch::WatchArgs),
     /// Write the workers' files, skills and control room into a product repository.
     ///
     /// Exit codes: 0 synced; 1 the factory or its settings are invalid; 2 anything else.
@@ -137,6 +149,7 @@ fn main() -> ExitCode {
         Command::Analyse { command } => analyse::run(command),
         Command::Run { command } => run::run(command),
         Command::Eval(args) => eval::eval(args),
+        Command::Watch(args) => watch::run(&args),
         Command::Hook { command } => hook::run(command),
         Command::View { run, port, out } => view::view(run, port, out),
         Command::Review { command } => review::run(command),

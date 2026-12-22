@@ -409,7 +409,7 @@ pub(crate) fn resolve_or_last(repo: &Path, run: Option<String>) -> Result<Store,
 }
 
 /// The named run, or the only unfinished one.
-fn resolve(repo: &Path, run: Option<String>) -> Result<Store, Fail> {
+pub(crate) fn resolve(repo: &Path, run: Option<String>) -> Result<Store, Fail> {
     let runs = runs_dir(repo);
     if let Some(id) = run {
         let store = Store::open(runs.join(&id));
@@ -1237,47 +1237,7 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
     } else {
         Some(store.driver(&PsProcesses)?)
     };
-    let status = json_word(&run.status);
-    let next = match run.status {
-        Status::Created => format!("`factory run drive {}`", run.id),
-        _ => format!("`factory run resume {}`", run.id),
-    };
-    match driver {
-        // The recorded status stays `running` through an interrupt; what the person needs is
-        // that nothing runs and how to go on.
-        Some(DriverLock::Stale(_) | DriverLock::Absent) if run.interrupted() => {
-            let _ = writeln!(out, "run {}: interrupted: go on with {next}", run.id);
-        }
-        Some(DriverLock::Stale(pid)) => {
-            let _ = writeln!(
-                out,
-                "run {}: {status}, but its driver (process {pid}) is gone: go on with {next}",
-                run.id
-            );
-        }
-        Some(DriverLock::Absent) => {
-            let _ = writeln!(
-                out,
-                "run {}: {status}, no driver is running: go on with {next}",
-                run.id
-            );
-        }
-        None if !run.unpublished.is_empty() => {
-            let missing: Vec<&str> = run.unpublished.iter().map(|m| m.what.as_str()).collect();
-            let _ = writeln!(
-                out,
-                "run {0}: {status}, but not published ({1}): go on with `factory run publish {0}`",
-                run.id,
-                missing.join(", ")
-            );
-            for missing in &run.unpublished {
-                let _ = writeln!(out, "  not published: {}: {}", missing.what, missing.why);
-            }
-        }
-        Some(DriverLock::Held(_)) | None => {
-            let _ = writeln!(out, "run {}: {status}", run.id);
-        }
-    }
+    out.push_str(&headline(run, driver));
     if let Some(failure) = &run.failure {
         let _ = writeln!(out, "  failure: {failure}");
     }
@@ -1418,7 +1378,61 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
     Ok(0)
 }
 
-fn show_item(item: &Item) -> String {
+/// Where a run is and who drives it, with how to go on when nobody does. `driver` is `None` when
+/// it doesn't matter or isn't known.
+pub(crate) fn headline(run: &runtime::RunState, driver: Option<DriverLock>) -> String {
+    let mut out = String::new();
+    let status = json_word(&run.status);
+    let next = format!("`{}`", go_on(run));
+    match driver {
+        // The recorded status stays `running` through an interrupt; what the person needs is
+        // that nothing runs and how to go on.
+        Some(DriverLock::Stale(_) | DriverLock::Absent) if run.interrupted() => {
+            let _ = writeln!(out, "run {}: interrupted: go on with {next}", run.id);
+        }
+        Some(DriverLock::Stale(pid)) => {
+            let _ = writeln!(
+                out,
+                "run {}: {status}, but its driver (process {pid}) is gone: go on with {next}",
+                run.id
+            );
+        }
+        Some(DriverLock::Absent) => {
+            let _ = writeln!(
+                out,
+                "run {}: {status}, no driver is running: go on with {next}",
+                run.id
+            );
+        }
+        None if !run.unpublished.is_empty() => {
+            let missing: Vec<&str> = run.unpublished.iter().map(|m| m.what.as_str()).collect();
+            let _ = writeln!(
+                out,
+                "run {0}: {status}, but not published ({1}): go on with `factory run publish {0}`",
+                run.id,
+                missing.join(", ")
+            );
+            for missing in &run.unpublished {
+                let _ = writeln!(out, "  not published: {}: {}", missing.what, missing.why);
+            }
+        }
+        Some(DriverLock::Held(_)) | None => {
+            let _ = writeln!(out, "run {}: {status}", run.id);
+        }
+    }
+    out
+}
+
+/// The command that drives a run nobody drives.
+pub(crate) fn go_on(run: &runtime::RunState) -> String {
+    let command = match run.status {
+        Status::Created => "drive",
+        _ => "resume",
+    };
+    format!("factory run {command} {}", run.id)
+}
+
+pub(crate) fn show_item(item: &Item) -> String {
     let mut out = String::new();
     let kind = json_word(&item.kind);
     let stage = item.stage.as_deref().unwrap_or("start");

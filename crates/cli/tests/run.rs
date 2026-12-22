@@ -1561,6 +1561,7 @@ fn answer_drive_and_resume_refuse_a_claude_code_tool_call_and_a_worker() {
             ["run", "drive"],
             ["run", "resume"],
             ["run", "close", "c-1", "wontfix", "Not mine to close."],
+            ["watch", "--until-waiting"],
             ["run", "status"]
         ] }],
     }));
@@ -1570,17 +1571,17 @@ fn answer_drive_and_resume_refuse_a_claude_code_tool_call_and_a_worker() {
     let id = gate["id"].as_str().unwrap();
 
     let inside = env.calls("factory:ticket");
-    for result in &inside[..5] {
+    for result in &inside[..6] {
         assert_eq!(result["code"], 2, "{result}");
         assert!(
             result["stderr"]
                 .as_str()
                 .unwrap()
-                .contains("inside a worker's process tree"),
+                .contains("inside a worker"),
             "{result}"
         );
     }
-    assert_eq!(inside[5]["code"], 0, "status stays allowed: {}", inside[5]);
+    assert_eq!(inside[6]["code"], 0, "status stays allowed: {}", inside[6]);
 
     let args = Env::launcher_args("drive", &run, &[]);
     let drive: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -3755,4 +3756,277 @@ fn a_run_without_a_finding_passes_over_the_classifying_stage() {
             .contains("### `classify`, round 1\n\nThe worker did not start: no finding was fixed"),
         "{result}"
     );
+}
+
+// ---- watch
+
+impl Env {
+    /// `watch` as a second process, its output in files.
+    fn watch(&self, args: &[&str]) -> Background {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (out, err) = (
+            self.root.join(format!("watch-{n}.out")),
+            self.root.join(format!("watch-{n}.err")),
+        );
+        let args: Vec<&str> = ["watch"].iter().chain(args).copied().collect();
+        let child = self
+            .factory_command(&self.repo, &args)
+            // As the control room's session starts it.
+            .env("CLAUDECODE", "1")
+            .stdout(File::create(&out).unwrap())
+            .stderr(File::create(&err).unwrap())
+            .spawn()
+            .unwrap();
+        Background {
+            child: common::Spawned(child),
+            out,
+            err,
+        }
+    }
+}
+
+impl Background {
+    fn wait_out(&self, expected: &str) -> String {
+        wait_for(&format!("{expected:?} in the output"), || {
+            let text = fs::read_to_string(&self.out).unwrap();
+            text.contains(expected).then_some(text)
+        })
+    }
+}
+
+/// The calls an agent's watch leads to, over a whole run: it waits for a run nobody drove yet,
+/// ends at the questions, passes what was put off, and says when nobody drives and how it ended.
+#[test]
+fn until_waiting_exits_for_what_needs_a_person_and_says_nothing_before() {
+    let env = Env::new("watch-agent");
+    let none = env.run(&["watch", "--until-waiting"]);
+    assert_eq!(none.code, 2);
+    assert!(none.stderr.contains("no unfinished run"), "{}", none.stderr);
+
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [
+            asks(json!([{ "question": "Which stores?", "suggested": "Dutch stores" }, "Which tax?"])),
+            done("tickets written")
+        ],
+    }));
+    let run = env.start(&[]);
+    let mut watch = env.watch(&["--until-waiting"]);
+    sleep(Duration::from_millis(1500));
+    assert!(
+        watch.child.try_wait().unwrap().is_none(),
+        "a run never driven is waited for"
+    );
+    assert_eq!(fs::read_to_string(&watch.out).unwrap(), "");
+
+    let driver = env.spawn("drive", &run, &[]);
+    let waiting = watch.wait();
+    assert_eq!(waiting.code, 4, "{}", waiting.stderr);
+    assert_eq!(waiting.stderr, "");
+    let (one, two) = (format!("{run}.1"), format!("{run}.2"));
+    assert!(
+        waiting.stdout.starts_with(&format!(
+            "run {run}: waiting\n{one}  question of ticket, round 1\n  Which stores?\n  suggested: \
+             Dutch stores\n"
+        )),
+        "{}",
+        waiting.stdout
+    );
+    // The call to make, ready to use: ids and nothing a model could get wrong.
+    let call: Value = waiting
+        .stdout
+        .lines()
+        .find(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .unwrap();
+    let asked: Vec<&str> = call["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| q["question"].as_str().unwrap())
+        .collect();
+    assert_eq!(asked, [&one, &two]);
+
+    // What is put off is passed over, what is not is reported.
+    let rest = env.run(&["watch", &run, "--until-waiting", "--skip", &one]);
+    assert_eq!(rest.code, 4);
+    assert!(!rest.stdout.contains("Which stores?"), "{}", rest.stdout);
+    let mut patient = env.watch(&[&run, "--until-waiting", "--skip", &one, &two]);
+    sleep(Duration::from_millis(1500));
+    assert!(patient.child.try_wait().unwrap().is_none());
+    driver.kill();
+    let gone = patient.wait();
+    assert_eq!(gone.code, 3, "{}", gone.stdout);
+    for expected in [
+        format!("`factory run resume {run}` in a terminal"),
+        format!("`factory watch {run} --until-waiting --skip {one} {two}`"),
+    ] {
+        assert!(
+            gone.stdout.contains(&expected),
+            "{expected}\n{}",
+            gone.stdout
+        );
+    }
+
+    env.answer(&one, "Dutch stores", None);
+    env.answer(&two, "21%", None);
+    let resumed = env.spawn("resume", &run, &[]);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    let watch = env.watch(&[&run, "--until-waiting"]).wait();
+    assert_eq!(watch.code, 4);
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    let ended = env.watch(&[&run, "--until-waiting"]).wait();
+    assert_eq!(ended.code, 0, "{}", ended.stdout);
+    assert!(
+        ended.stdout.starts_with(&format!("run {run}: done")),
+        "{}",
+        ended.stdout
+    );
+    assert_eq!(resumed.wait().code, 0);
+}
+
+#[test]
+fn until_waiting_tells_a_failed_run_and_puts_what_waits_first() {
+    let env = Env::new("watch-failed");
+    let bad = json!({ "exit": 1 });
+    env.plays(json!({ "choice:start": choice("ticket"), "ticket": [bad] }));
+    let run = env.start(&[]);
+    assert_eq!(env.drive("drive", &run, &["--no-wait"]).code, 4);
+    let other = asked(&env, json!(["Which stores?"]));
+    let both = env.run(&["watch", "--until-waiting"]);
+    assert_eq!(both.code, 4, "{}", both.stdout);
+    for id in [&run, &other] {
+        assert!(
+            both.stdout.contains(&format!("{id}.1  ")),
+            "{}",
+            both.stdout
+        );
+    }
+    env.answer(&format!("{run}.1"), "stop", None);
+    assert_eq!(env.drive("resume", &run, &[]).code, 1);
+    let failed = env.run(&["watch", &run, "--until-waiting"]);
+    assert_eq!(failed.code, 1, "{}", failed.stdout);
+    assert!(failed.stdout.contains("failure: "), "{}", failed.stdout);
+    assert!(failed.stdout.contains("result.md"), "{}", failed.stdout);
+    // A run that was over before the watch is none of the runs here.
+    let left = env.run(&["watch", "--until-waiting"]);
+    assert_eq!(left.code, 4);
+    assert!(!left.stdout.contains(&run), "{}", left.stdout);
+}
+
+#[test]
+fn watch_for_a_person_follows_a_run_to_its_end() {
+    let env = Env::new("watch-person");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [asks(json!(["Which \u{1b}]52;c;x\u{7} stores?"])), done("tickets written")],
+    }));
+    let run = env.start(&[]);
+    let watch = env.watch(&[&run]);
+    watch.wait_out(&format!("run {run}: created, no driver is running"));
+    let driver = env.spawn("drive", &run, &[]);
+    let text = watch.wait_out(&format!(
+        "answer with: factory run answer {run}.1 \"<answer>\"\n"
+    ));
+    assert!(text.contains("stage-started ticket round 1"), "{text}");
+    // A worker's words can't drive the person's terminal, and a file is no terminal to ring at.
+    assert!(!text.contains(['\u{1b}', '\u{7}']), "{text:?}");
+
+    // An append seen half way breaks nothing, and its line is shown once it is whole.
+    let log = env.run_dir(&run).join("events.jsonl");
+    let whole = fs::read(&log).unwrap();
+    let mut torn = whole.clone();
+    torn.extend(b"{\"at\":\"t\",\"type\":\"start-all\xc3");
+    fs::write(&log, torn).unwrap();
+    sleep(Duration::from_millis(1500));
+    fs::write(&log, &whole).unwrap();
+
+    env.answer(&format!("{run}.1"), "all", None);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    let id = gate["id"].as_str().unwrap();
+    watch.wait_out(&format!(
+        "answer with: factory run answer {id} <approved|revise> [notes]\n"
+    ));
+    env.answer(id, "approved", None);
+    assert_eq!(driver.wait().code, 0);
+    let ended = watch.wait();
+    assert_eq!(ended.code, 0, "{}", ended.stderr);
+    assert_eq!(
+        ended.stdout.matches(" stage-started ticket ").count(),
+        2,
+        "each event once:\n{}",
+        ended.stdout
+    );
+    assert!(ended.stdout.contains(" run-done\n"), "{}", ended.stdout);
+    let after = env.run(&["watch", &run]);
+    assert_eq!(after.code, 0);
+    assert!(after.stdout.starts_with(&format!("run {run}: done")));
+}
+
+#[test]
+fn watch_without_a_run_picks_up_new_ones() {
+    let env = Env::new("watch-all");
+    let watch = env.watch(&[]);
+    watch.wait_out("no unfinished run yet");
+    let run = asked(&env, json!(["Which stores?"]));
+    let text = watch.wait_out(&format!("factory run answer {run}.1 "));
+    assert!(text.contains(&format!("[{run}] ")), "{text}");
+}
+
+/// On a terminal, which `script` gives, something new rings the bell and shows a notification;
+/// the worker's words reach the program as they are, as one argument.
+#[test]
+fn on_a_terminal_a_new_question_rings_and_notifies() {
+    let mac = cfg!(target_os = "macos");
+    let env = Env::new("watch-bell");
+    let question = "`touch pwned` $(touch pwned) \"; touch pwned";
+    env.plays(json!({
+        "choice:start": choice("ticket"), "ticket": [asks(json!([question]))],
+    }));
+    let notified = env.root.join("notified");
+    let program = env.bin.join(if mac { "osascript" } else { "notify-send" });
+    let write = |text: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(&program, text).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    write(&format!(
+        "#!/bin/sh\nfor last; do :; done\nprintf '%s\\n' \"$last\" >> '{}'\necho noise; exit 1\n",
+        notified.display()
+    ));
+    let run = env.start(&[]);
+    let out = env.root.join("terminal.out");
+    let factory = env!("CARGO_BIN_EXE_factory");
+    let mut command = env.command("script", &env.repo);
+    if mac {
+        command.args(["-q", "/dev/null", factory, "watch", &run]);
+    } else {
+        command.args(["-qfec", &format!("{factory} watch {run}"), "/dev/null"]);
+    }
+    let child = command
+        .stdin(Stdio::piped())
+        .stdout(File::create(&out).unwrap())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(child) = child else {
+        eprintln!("skipped: no `script` here to give a terminal");
+        return;
+    };
+    let _watch = common::Spawned(child);
+    let screen = || fs::read_to_string(&out).unwrap_or_default();
+    wait_for("the first look", || {
+        screen().contains("created").then_some(())
+    });
+    assert!(!screen().contains('\u{7}'));
+    assert_eq!(env.drive("drive", &run, &["--no-wait"]).code, 4);
+    wait_for("the bell", || screen().contains('\u{7}').then_some(()));
+    let text = wait_for("the notification", || {
+        fs::read_to_string(&notified)
+            .ok()
+            .filter(|t| t.ends_with('\n'))
+    });
+    assert_eq!(text, format!("run {run} waits for you: {question}\n"));
+    assert!(!screen().contains("noise"), "{}", screen());
+    assert!(!env.repo.join("pwned").exists());
 }
