@@ -90,7 +90,7 @@ pub fn harmless(text: &str) -> String {
         let opens = match c {
             '@' => {
                 next.is_some_and(|n| n.is_ascii_alphanumeric())
-                    && !before.is_some_and(|b| b.is_ascii_alphanumeric() || b == '_')
+                    && !before.is_some_and(|b| b.is_ascii_alphanumeric())
             }
             '<' => {
                 next.is_some_and(|n| n.is_ascii_alphabetic() || "/!?".contains(n))
@@ -241,6 +241,7 @@ mod tests {
         for (text, expected) in [
             ("@ann, look", "@\u{200b}ann, look"),
             ("(@flock/team)", "(@\u{200b}flock/team)"),
+            ("_@ann_", "_@\u{200b}ann_"),
             ("x/@ann é@ann", "x/@\u{200b}ann é@\u{200b}ann"),
             (
                 "&#64;ann &commat;ann",
