@@ -116,7 +116,8 @@ pub enum RunCommand {
         /// The run [default: the only unfinished run, else the last one].
         run: Option<String>,
     },
-    /// State, history, cost so far, failed checks, grades and open review threads.
+    /// Where a run is and what waits for you; with the run named, its whole record: history,
+    /// summaries, failed checks, grades and open review threads.
     Status {
         /// The run [default: the only unfinished run, else the last one].
         run: Option<String>,
@@ -1220,8 +1221,14 @@ fn git_user(repo: &Path) -> Result<String, Fail> {
     Ok(name)
 }
 
+/// How much of the history `run status` shows when no run is named.
+const LAST_EVENTS: usize = 10;
+
 fn status(run: Option<String>) -> Result<u8, Fail> {
     let repo = product()?;
+    // Without a run named it answers "where are we?", in a screen; a long run's whole record is
+    // hundreds of lines.
+    let whole = run.is_some();
     let store = resolve_or_last(&repo, run)?;
     let report = runtime::status(&store)?;
     let run = &report.run;
@@ -1256,8 +1263,17 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
         "  cost{so_far}: {}",
         runtime::Spent::of(&report.history)
     );
-    let _ = writeln!(out, "history:");
-    for at in 0..report.history.len() {
+    let events = report.history.len();
+    let from = if whole {
+        0
+    } else {
+        events.saturating_sub(LAST_EVENTS)
+    };
+    let _ = match from {
+        0 => writeln!(out, "history:"),
+        _ => writeln!(out, "history, the last {LAST_EVENTS} of {events} events:"),
+    };
+    for at in from..events {
         let _ = writeln!(out, "  {}", describe_in(&report.history, at));
     }
     for closed in runtime::pending_closes(&store)? {
@@ -1269,6 +1285,16 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
             source_text(&Some(closed.source.clone())),
             closed.reason.replace('\n', " / ")
         );
+    }
+    if !whole {
+        waiting(&mut out, &report.open);
+        let _ = writeln!(
+            out,
+            "summaries, checks, grades and threads: `factory run status {}`",
+            run.id
+        );
+        print!("{out}");
+        return Ok(0);
     }
     let _ = writeln!(out, "summaries:");
     if run.summaries.is_empty() {
@@ -1361,17 +1387,21 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
         );
         tags(&mut out, thread);
     }
+    waiting(&mut out, &report.open);
+    print!("{out}");
+    Ok(0)
+}
+
+fn waiting(out: &mut String, open: &[Item]) {
     let _ = writeln!(out, "waiting for you:");
-    if report.open.is_empty() {
+    if open.is_empty() {
         let _ = writeln!(out, "  nothing");
     }
-    for item in &report.open {
+    for item in open {
         for line in show_item(item).lines() {
             let _ = writeln!(out, "  {line}");
         }
     }
-    print!("{out}");
-    Ok(0)
 }
 
 /// Where a run is and who drives it, with how to go on when nobody does. `driver` is `None` when

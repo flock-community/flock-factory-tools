@@ -408,7 +408,7 @@ fn news(repo: &Path, session: &str) -> Result<Verdict, String> {
         let _ = writeln!(out, "{line}");
     }
     if more > 0 {
-        let _ = writeln!(out, "… {more} more, see `factory run status`");
+        let _ = writeln!(out, "… {more} more, see `factory run status <run>`");
     }
     // After the cut: a session that reads only this must still know how a person answers.
     if !ask.is_empty() {

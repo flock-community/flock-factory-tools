@@ -435,7 +435,7 @@ fn user_prompt_prints_nothing_without_runs_and_caps_its_output() {
     let lines: Vec<&str> = first.lines().collect();
     assert_eq!(lines.len(), 61, "{first}");
     assert!(
-        lines[60].starts_with("… ") && lines[60].ends_with("more, see `factory run status`"),
+        lines[60].starts_with("… ") && lines[60].ends_with("more, see `factory run status <run>`"),
         "{}",
         lines[60]
     );

@@ -1178,7 +1178,16 @@ fn answer_refuses_unknown_ids_answers_not_allowed_and_a_second_answer() {
         status.starts_with(&format!("run {run}: waiting\n")),
         "{status}"
     );
-    assert!(status.contains("failed checks:\n  none\n"), "{status}");
+    // Without the run named: a screen, not the record.
+    assert!(!status.contains("failed checks:"), "{status}");
+    assert!(status.contains("history, the last 10 of "), "{status}");
+    assert!(
+        status.ends_with(&format!(": `factory run status {run}`\n")),
+        "{status}"
+    );
+    let whole = env.ok(&["run", "status", &run]);
+    assert!(whole.contains("\nhistory:\n"), "{whole}");
+    assert!(whole.contains("failed checks:\n  none\n"), "{whole}");
     assert!(
         status.contains(&format!(
             "waiting for you:\n  {id}  gate approve of ticket, round 1\n"
