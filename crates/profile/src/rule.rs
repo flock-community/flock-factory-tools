@@ -189,6 +189,9 @@ rules! {
     /// `unknown-analyser`: a stage's `x-analyse.analysers` names an id that `x-analysers` does
     /// not declare (profile §13).
     UnknownAnalyser => "unknown-analyser", Error;
+    /// `unknown-skill`: a worker's `x-required-skills` names a skill that is neither shared nor
+    /// its own (profile §6).
+    UnknownSkill => "unknown-skill", Error;
     /// `analyser-tag-undefined`: an entry of an analyser's `tags` is neither a core ORF tag nor
     /// defined in `x-tags`, or an `ns/*` entry covers no id `x-tags` defines (profile §13).
     AnalyserTagUndefined => "analyser-tag-undefined", Error;

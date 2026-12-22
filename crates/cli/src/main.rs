@@ -201,6 +201,13 @@ fn validate(dir: &Path) -> ExitCode {
             if let Some(summary) = factory.not_run.summary() {
                 eprintln!("note: not run by these tools: {summary}");
             }
+            // Easy to take for something the worker has: nothing makes it open one.
+            for (worker, skills) in claude_code::on_offer(&factory) {
+                eprintln!(
+                    "note: {worker} may never open: {} (not in its x-required-skills)",
+                    skills.join(", ")
+                );
+            }
             ExitCode::SUCCESS
         }
         None => ExitCode::from(1),

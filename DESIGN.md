@@ -165,7 +165,7 @@ The runtime starts each worker in the run's worktree with the stage prompt and i
 | `--tools`, `--disallowedTools` | The built-in tools the worker's allow rules name; the deny rules that name a tool without a path. Such a tool is removed, so using it leaves no denial in the result |
 | `--permission-mode dontAsk --permission-prompts none` | Nobody is asked. What isn't allowed up front is denied, the worker carries on, and the denials are in the result |
 | `--model` | From the worker's harness |
-| `--append-system-prompt-file` | The worker's prompt, with its skills listed |
+| `--append-system-prompt-file` | The worker's prompt, with its required skills whole and the others listed |
 | `--strict-mcp-config`, `--mcp-config` | Only the worker's `mcpServers` |
 | `--json-schema` | The runtime's worker result schema (see 3), inline; the answer comes back as `structured_output` |
 | `--output-format json` | One result: `is_error`, `subtype`, `structured_output`, `permission_denials`, `num_turns`, `total_cost_usd` |
@@ -188,7 +188,7 @@ Fixed before the run, by `factory sync <factory> <product-repo>`:
 | `hooks` with `format: claude-code`, factory-wide and per worker | `.factory/workers/<name>/settings.json`: hooks, `permissions.allow` and `permissions.deny`. A deny from any source stays |
 | `workers/<name>/worker.md` | `.factory/workers/<name>/prompt.md` and the model |
 | `mcpServers` of the factory and the worker | `.factory/workers/<name>/mcp.json` |
-| `skills/`, `workers/<name>/skills/`, `x-skill-sources` | `.claude/skills/<name>/` (sources fetched at their commit into a cache). Every worker can load every skill; a worker's prompt lists its own and the shared ones |
+| `skills/`, `workers/<name>/skills/`, `x-skill-sources` | `.claude/skills/<name>/` (sources fetched at their commit into a cache). The whole text of a worker's `x-required-skills` is in its `prompt.md`; the others it has are listed there by name, and opened when it thinks of one: in 100 builder sessions none of its six was |
 | Control room | `.claude/commands/` (`/factory`, `/gate`) and, in `.claude/settings.json`, three hooks (`UserPromptSubmit` → `factory hook user-prompt`, `PreToolUse` → `factory hook pre-tool`, `PostToolUse` on `AskUserQuestion` → `factory hook post-tool`) and a `permissions.deny` rule for every path the factory denies to all workers, so the control room can't change it either |
 
 `sync` records what it wrote in two files. `.claude/factory.json` is committed with the files it describes: the factory's name and version, skill commits, the hash of every file `sync` wrote under `.claude/`, and its deny rules. `.factory/sync.lock` stays on the machine: where the factory is, the Claude Code version, and the hashes of the worker files under `.factory/`. So a fresh clone of a synced repo knows which files are `sync`'s and can be synced; without the committed record `sync` refused there, because the files existed and nothing said who wrote them. `drive` refuses a repo that was never synced on this machine or whose records are for another factory version, and no worker starts whose files don't match them. A run checks and reads the copy of these files it took at `run start` (see 3).

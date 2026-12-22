@@ -116,6 +116,17 @@ x-skill-sources:
 - `into: shared` behaves as `skills/<name>`; `into: worker:<name>` as `workers/<name>/skills/<name>`. A local skill with the same name wins, which is how a factory overrides a downloaded skill.
 - Vendoring (copying the skill into `skills/`) is equally valid. Record the source and commit in the skill's `metadata`.
 
+**Required skills.** A harness offers a skill by its name and description, and the model opens it when it thinks of it, or never. What a worker needs in every run is therefore not left to it: the worker names it in its frontmatter.
+
+```yaml
+x-required-skills: [quality-bar, kotlin-craft]    # workers/<name>/worker.md
+```
+
+- The runtime MUST put the whole text of each (the body of `SKILL.md`, without its frontmatter) in the worker's context at every start, after the worker's prompt and in the order given, or refuse the run before any worker starts. The worker does not have to open it.
+- A name MUST be a skill this worker has: a shared one, or one of its own. A shared skill may be required by several workers, so that a builder and a reviewer work from one and the same text.
+- Every other skill a worker has stays on offer, for what it needs now and then.
+- Other files of a required skill are not loaded; its text says when to read them.
+
 ## 7. Versions and changelog
 
 | What | Where | Format |

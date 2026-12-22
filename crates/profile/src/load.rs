@@ -834,6 +834,7 @@ impl Cx<'_> {
             harness: harness(defaults, fm),
             mcp_servers: inherit("mcpServers"),
             secrets: inherit("secrets"),
+            required_skills: strings(fm.get("x-required-skills")),
         };
         self.worker_docs.insert(name.to_string(), doc);
         Some(worker)
@@ -1523,7 +1524,51 @@ impl Cx<'_> {
                 self.at(Rule::SkillSchema, &skill, &e.pointer, e.message);
             }
         }
+        for worker in workers.values() {
+            self.required_skills(worker, value.get("x-skill-sources"));
+        }
         (entered, suites, not_run)
+    }
+
+    /// Profile §6: a worker requires only skills it has.
+    fn required_skills(&mut self, worker: &Worker, sources: Option<&Value>) {
+        let own = format!("worker:{}", worker.name);
+        let downloaded: BTreeSet<String> = sources
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|s| {
+                s["into"]
+                    .as_str()
+                    .is_some_and(|into| into == "shared" || into == own)
+            })
+            .flat_map(|s| strings(s.get("include")))
+            .filter_map(|path| path.rsplit('/').next().map(str::to_string))
+            .collect();
+        for (i, skill) in worker.required_skills.iter().enumerate() {
+            let here = |dir: String| self.root.join(dir).join(skill).join("SKILL.md").is_file();
+            if downloaded.contains(skill)
+                || here("skills".into())
+                || here(format!("workers/{}/skills", worker.name))
+            {
+                continue;
+            }
+            // Taken out while in use: `at` needs all of `self`.
+            let Some(doc) = self.worker_docs.remove(&worker.name) else {
+                continue;
+            };
+            let source = Source {
+                file: format!("workers/{}/worker.md", worker.name),
+                doc: &doc,
+            };
+            self.at(
+                Rule::UnknownSkill,
+                &source,
+                &format!("/x-required-skills/{i}"),
+                format!("skill `{skill}` is neither shared nor one of this worker's own"),
+            );
+            self.worker_docs.insert(worker.name.clone(), doc);
+        }
     }
 
     /// OFS §5.2: the names must be workers, and a blueprint decides who spawns whom instead.

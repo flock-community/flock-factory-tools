@@ -36,6 +36,21 @@ impl Skill {
             .map(|(_, bytes)| description(&String::from_utf8_lossy(bytes)))
             .unwrap_or_default()
     }
+
+    /// `SKILL.md` without its frontmatter: what a worker that requires the skill reads.
+    pub fn text(&self) -> String {
+        let all = self
+            .files
+            .iter()
+            .find(|(path, _)| path == "SKILL.md")
+            .map(|(_, bytes)| String::from_utf8_lossy(bytes).replace("\r\n", "\n"))
+            .unwrap_or_default();
+        let body = all
+            .strip_prefix("---\n")
+            .and_then(|rest| rest.split_once("\n---\n"))
+            .map_or(all.as_str(), |(_, body)| body);
+        body.trim().to_string()
+    }
 }
 
 /// One checked `x-skill-sources` entry.

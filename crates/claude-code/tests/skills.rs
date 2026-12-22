@@ -235,8 +235,54 @@ fn every_prompt_lists_the_shared_skills_after_the_workers_own() {
     assert!(own < shared, "{builder}");
     // A worker with no skill of its own still has the shared ones.
     let verifier = read(&repo, ".factory/workers/verifier/prompt.md");
-    assert!(verifier.contains("## Your skills\n\n"), "{verifier}");
+    assert!(
+        verifier.contains("## Skills to open when you need them\n\n"),
+        "{verifier}"
+    );
     assert!(verifier.contains(write_orf), "{verifier}");
     // Listed once, though it is everyone's.
     assert_eq!(builder.matches("`write-orf`").count(), 1, "{builder}");
+}
+
+#[test]
+fn a_required_skill_is_in_the_prompt_whole_and_not_on_offer() {
+    let sources = fixture_with_sources();
+    edit(
+        &sources.factory,
+        "workers/reviewer/worker.md",
+        "workerRole: review\n",
+        "workerRole: review\nx-required-skills: [write-orf]\n",
+    );
+    edit(
+        &sources.factory,
+        "workers/builder/worker.md",
+        "workerRole: implement\n",
+        "workerRole: implement\nx-required-skills: [tdd, write-orf]\n",
+    );
+    let repo = temp("repo");
+    sync(&load(&sources.factory), &repo, &options(sources.repos)).unwrap();
+
+    let reviewer = read(&repo, ".factory/workers/reviewer/prompt.md");
+    let skill = read(&sources.factory, "skills/write-orf/SKILL.md");
+    let body = skill.splitn(3, "---\n").nth(2).unwrap().trim();
+    assert!(
+        reviewer.contains(&format!("<skill name=\"write-orf\">\n{body}\n</skill>\n")),
+        "{reviewer}"
+    );
+    assert!(!reviewer.contains("- `write-orf`: "), "{reviewer}");
+    // The frontmatter says when to open a skill, which no longer matters.
+    assert!(
+        !reviewer.contains("description: How to record"),
+        "{reviewer}"
+    );
+
+    // In the order the worker gives, a downloaded one like a local one.
+    let builder = read(&repo, ".factory/workers/builder/prompt.md");
+    let tdd = builder.find("<skill name=\"tdd\">").expect("downloaded");
+    assert!(tdd < builder.find("<skill name=\"write-orf\">").unwrap());
+    assert!(!builder.contains("- `tdd`"), "{builder}");
+
+    // Who does not require it still finds it on offer.
+    let foreman = read(&repo, ".factory/workers/foreman/prompt.md");
+    assert!(foreman.contains("- `write-orf`: "), "{foreman}");
 }

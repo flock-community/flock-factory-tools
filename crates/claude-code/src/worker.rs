@@ -143,13 +143,17 @@ pub(crate) struct Listed {
     pub description: String,
 }
 
-/// `prompt.md`: the worker's prompt, its own skills and the shared ones, and that it never
-/// commits.
-pub(crate) fn prompt(worker: &Worker, skills: &[Listed]) -> String {
+/// `prompt.md`: the worker's prompt, the whole text of the skills it requires, the names of the
+/// others it has, and that it never commits. A skill that is only named is opened when the model
+/// thinks of it, so what a worker always needs can't be left to that (profile §6).
+pub(crate) fn prompt(worker: &Worker, required: &[(String, String)], skills: &[Listed]) -> String {
     let mut text = worker.prompt.trim().to_string();
     text.push_str("\n\n");
+    for (name, body) in required {
+        text.push_str(&format!("<skill name=\"{name}\">\n{body}\n</skill>\n\n"));
+    }
     if !skills.is_empty() {
-        text.push_str("## Your skills\n\n");
+        text.push_str("## Skills to open when you need them\n\n");
         for skill in skills {
             if skill.description.is_empty() {
                 text.push_str(&format!("- `{}`\n", skill.name));

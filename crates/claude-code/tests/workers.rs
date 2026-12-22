@@ -328,7 +328,7 @@ fn the_prompt_lists_the_workers_skills_and_that_it_never_commits() {
     let prompt = read(&repo, ".factory/workers/ticket-writer/prompt.md");
     assert!(prompt.starts_with("Turn the idea into tickets a builder can finish in one day.\n"));
     assert!(prompt.contains(
-        "## Your skills\n\n\
+        "## Skills to open when you need them\n\n\
          - `domain-modeling`: engineering/domain-modeling, first\n\
          - `grill-with-docs`: engineering/grill-with-docs, first\n\
          - `ticket-with-examples`: Structure of a flock-factory ticket. Use when writing or revising a Jira ticket for the factory.\n\
@@ -342,7 +342,7 @@ fn the_prompt_lists_the_workers_skills_and_that_it_never_commits() {
     // A worker without skills of its own still lists the shared ones.
     let foreman = read(&repo, ".factory/workers/foreman/prompt.md");
     assert!(
-        foreman.contains("## Your skills\n\n- `write-orf`: "),
+        foreman.contains("## Skills to open when you need them\n\n- `write-orf`: "),
         "{foreman}"
     );
 }

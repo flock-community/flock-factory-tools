@@ -518,6 +518,15 @@ fn case(rule: Rule) -> Case {
             );
             ("factory.yaml", Some(128))
         }
+        Rule::UnknownSkill => {
+            edit(
+                &dir,
+                "workers/builder/worker.md",
+                "workerRole: implement\n",
+                "workerRole: implement\nx-required-skills: [write-orf, kotlin-craft]\n",
+            );
+            ("workers/builder/worker.md", Some(4))
+        }
         Rule::AnalyserTagUndefined => {
             with_tags(
                 &dir,
@@ -651,6 +660,7 @@ rule_tests! {
     requirement_named_twice => RequirementNamedTwice,
     analyser_named_twice => AnalyserNamedTwice,
     unknown_analyser => UnknownAnalyser,
+    unknown_skill => UnknownSkill,
     analyser_tag_undefined => AnalyserTagUndefined,
     reserved_tag => ReservedTag,
     classify_with_judgement => ClassifyWithJudgement,

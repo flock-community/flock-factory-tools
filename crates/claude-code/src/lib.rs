@@ -102,6 +102,34 @@ pub fn github(repo: &str) -> Result<String, String> {
     Ok(format!("https://github.com/{path}.git"))
 }
 
+/// Each worker's own skills that it doesn't require, by worker: from the tree alone, so nothing is
+/// fetched. The shared ones are left out, as they are not given to one worker on purpose.
+pub fn on_offer(factory: &Factory) -> Vec<(String, Vec<String>)> {
+    let mut ignored = Vec::new();
+    let sources = skills::sources(factory, &mut ignored);
+    let local = skills::local(factory, &mut ignored).unwrap_or_default();
+    let mut found = Vec::new();
+    for worker in factory.workers.values() {
+        let own = skills::Scope::Worker(worker.name.clone());
+        let downloaded = sources
+            .iter()
+            .filter(|s| s.scope == own)
+            .flat_map(|s| s.include.iter().map(|i| skills::skill_name(i).to_string()));
+        let written = local
+            .iter()
+            .filter(|(scope, _)| *scope == own)
+            .map(|(_, skill)| skill.name.clone());
+        let names: BTreeSet<String> = downloaded
+            .chain(written)
+            .filter(|name| !worker.required_skills.contains(name))
+            .collect();
+        if !names.is_empty() {
+            found.push((worker.name.clone(), names.into_iter().collect()));
+        }
+    }
+    found
+}
+
 /// What a sync did, as paths relative to the product repository.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
@@ -178,10 +206,16 @@ pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result
         let listed: Vec<worker::Listed> = plan
             .listed(&worker.name)
             .into_iter()
+            .filter(|name| !worker.required_skills.contains(name))
             .map(|name| worker::Listed {
                 description: plan.skills[&name].description(),
                 name,
             })
+            .collect();
+        let required: Vec<(String, String)> = worker
+            .required_skills
+            .iter()
+            .map(|name| (name.clone(), plan.skills[name].text()))
             .collect();
         files.insert(format!("{dir}/settings.json"), canonical_json(&settings));
         files.insert(format!("{dir}/worker.json"), canonical_json(&launch));
@@ -191,7 +225,7 @@ pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result
         );
         files.insert(
             format!("{dir}/prompt.md"),
-            worker::prompt(worker, &listed).into_bytes(),
+            worker::prompt(worker, &required, &listed).into_bytes(),
         );
     }
     for skill in plan.skills.values() {

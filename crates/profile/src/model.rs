@@ -317,6 +317,8 @@ pub struct Worker {
     pub mcp_servers: Option<Value>,
     /// The worker's `secrets`, or `workerDefaults.secrets` when it declares none.
     pub secrets: Option<Value>,
+    /// `x-required-skills`, in its order: the skills whose whole text is in the worker's prompt.
+    pub required_skills: Vec<String>,
 }
 
 /// The effective harness of a worker (OFS §4).

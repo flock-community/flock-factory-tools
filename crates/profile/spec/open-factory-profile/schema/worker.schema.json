@@ -12,12 +12,18 @@
       ],
       "propertyNames": {
         "not": {
-          "pattern": "^x-(?!(version|warp)$)"
+          "pattern": "^x-(?!(version|required-skills|warp)$)"
         }
       },
       "properties": {
         "x-version": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-version"
+        },
+        "x-required-skills": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" }
         }
       }
     },

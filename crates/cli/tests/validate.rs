@@ -58,7 +58,14 @@ fn the_example_tree_exits_0_with_a_summary() {
         (
             0,
             "flock-factory 2.0.0: 11 stages, 9 workers\n",
-            "note: not run by these tools: 4 automations, 1 runner\n"
+            "note: not run by these tools: 4 automations, 1 runner\n\
+             note: builder may never open: diagnosing-bugs, implement, \
+             kotlin-backend-jpa-entity-mapping, receiving-code-review, systematic-debugging, tdd, \
+             verification-before-completion (not in its x-required-skills)\n\
+             note: retro may never open: retro (not in its x-required-skills)\n\
+             note: reviewer may never open: code-review (not in its x-required-skills)\n\
+             note: ticket-writer may never open: domain-modeling, grill-with-docs, \
+             ticket-with-examples, to-tickets (not in its x-required-skills)\n"
         )
     );
 }
@@ -192,10 +199,8 @@ fn the_real_flock_factory_tree_exits_0() {
     let out = validate(&[&tree]);
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     assert!(
-        out.stderr
-            .lines()
-            .all(|l| l.starts_with("note: not run by these tools: ")),
-        "only the note: {}",
+        out.stderr.lines().all(|l| l.starts_with("note: ")),
+        "only notes: {}",
         out.stderr
     );
     assert!(out.stdout.starts_with("flock-factory "), "{}", out.stdout);
