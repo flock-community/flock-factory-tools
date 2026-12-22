@@ -796,6 +796,7 @@ fn pre_tool_denies_the_human_commands_in_every_form() {
         "factory run answer --suggested 20261218-153000",
         "factory run drive",
         "factory run resume 20261218-153000",
+        "factory run again 20261218-153000 build",
         "factory hook user-prompt",
         "cd /tmp && factory run answer x y",
         "true; factory run drive",

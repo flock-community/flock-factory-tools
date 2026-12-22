@@ -27,7 +27,7 @@ use crate::publish::{pull_request, result};
 use crate::review;
 use crate::seam::{
     Clock, CommandRequest, Commands, Ids, LaunchRequest, LaunchResult, Launcher, Processes,
-    PublishRequest, Publisher, Purpose, Review, SeamError, Workspace, WriteRules,
+    Publication, PublishRequest, Publisher, Purpose, Review, SeamError, Workspace, WriteRules,
 };
 use crate::state::{ClosedThread, DriveOptions, RunState, Status};
 use crate::store::{LockFile, Store};
@@ -211,6 +211,9 @@ impl<'a> Driver<'a> {
         resume: bool,
         again: &mut dyn FnMut(&RunState) -> bool,
     ) -> Result<Progress, Error> {
+        if resume && let Some(again) = &self.state.again {
+            return Err(Error::Refused(again.not_continued(&self.state.id)));
+        }
         let _lock = self.store.lock(self.seams.processes, resume)?;
         // Another driver may have moved the run since `open`.
         self.state = self.store.state()?;
@@ -230,6 +233,10 @@ impl<'a> Driver<'a> {
             }
             .map_err(seam("workspace"))?;
             self.fact(Fact::Resumed)?;
+        }
+        if self.state.again.is_some() && !self.state.status.finished() {
+            // The log begins with the other run's definitions; today's factory may have more.
+            self.define_tags()?;
         }
         if let Some(options) = self.options.clone() {
             self.fact(Fact::Options { resume, options })?;
@@ -301,8 +308,10 @@ impl<'a> Driver<'a> {
                     round,
                     analysers,
                 } => {
+                    // The start begins here: what the analysers write is part of it.
+                    let lines = self.review_lines()?;
                     let ran = self.analyse(&stage, round, &analysers)?;
-                    self.fact(Fact::Analysed(ran))?;
+                    self.fact_from(Fact::Analysed(ran), Some(lines))?;
                 }
                 Decision::Evaluate {
                     stage,
@@ -316,6 +325,7 @@ impl<'a> Driver<'a> {
                 Decision::Choose(choice) => self.choose(choice)?,
                 Decision::Wait => return Ok(Progress::Waiting),
                 Decision::Interrupted => return Ok(Progress::Interrupted),
+                Decision::Publish if self.state.again.is_some() => self.leave()?,
                 Decision::Publish => {
                     let review = seams.review.read().map_err(seam("review"))?;
                     let request = self.publish_request()?;
@@ -360,6 +370,36 @@ impl<'a> Driver<'a> {
                 }
             }
         }
+    }
+
+    /// The end of a rerun whose step passed: nothing is published and its review stays, to be
+    /// read next to the other run's.
+    fn leave(&mut self) -> Result<(), Error> {
+        let (_, _, body_file) = self.write_result()?;
+        let started = self.state.again.as_ref().map(|again| &again.head);
+        let empty = self.state.head.as_ref() == started;
+        let mut note = match self.seams.workspace.finish(empty) {
+            Ok(()) => "a rerun publishes nothing; its worktree was removed".to_string(),
+            Err(error) => {
+                format!("a rerun publishes nothing; its worktree could not be removed: {error}")
+            }
+        };
+        if !empty {
+            note.push_str(&format!("; its commits are on {}", self.state.branch));
+        }
+        self.fact(Fact::Published(Publication {
+            note,
+            result: Some(body_file),
+            ..Publication::default()
+        }))?;
+        self.write_result()?;
+        Ok(())
+    }
+
+    /// How many lines the review log has now.
+    fn review_lines(&self) -> Result<usize, Error> {
+        let log = self.seams.review.read().map_err(seam("review"))?;
+        Ok(log.lines().count())
     }
 
     /// DESIGN §4: before the commit, the head must be where the runtime left it and every
@@ -454,14 +494,27 @@ impl<'a> Driver<'a> {
     /// Hands a fact to the machine and writes what follows from it: first the events, then
     /// the snapshot. Returns how many events that were.
     fn fact(&mut self, fact: Fact) -> Result<usize, Error> {
+        self.fact_from(fact, None)
+    }
+
+    /// [`Driver::fact`] for a start that began when the review log had `lines` lines; without
+    /// them it begins with these events.
+    fn fact_from(&mut self, fact: Fact, lines: Option<usize>) -> Result<usize, Error> {
         let events = machine::handle(self.factory, &self.state, &self.product, fact)?;
         if events.is_empty() {
             return Ok(0);
         }
+        let lines = match lines {
+            None if events.iter().any(|event| event.begins().is_some()) => {
+                Some(self.review_lines()?)
+            }
+            lines => lines,
+        };
         let records: Vec<Record> = events
             .into_iter()
             .map(|event| Record {
                 at: self.seams.clock.now(),
+                review_lines: event.begins().and(lines),
                 event,
             })
             .collect();
@@ -548,8 +601,9 @@ impl<'a> Driver<'a> {
     }
 
     /// Open Factory Profile §5: the factory's tag definitions, before any worker starts, and
-    /// the runtime's own `catcher/*` for a factory with a stage that uses them (§14). Each
-    /// has an eid of its own, so a driver that died halfway writes only the rest.
+    /// the runtime's own `catcher/*` for a factory with a stage that uses them (§14). What
+    /// the log defines stays as it is, so a driver that died halfway writes only the rest, and a
+    /// rerun what is new in its factory: ORF lets no tag change its meaning.
     fn define_tags(&self) -> Result<(), Error> {
         let defined_by = format!("{}@{}", self.factory.name, self.factory.version);
         let mut definitions: Vec<Value> = self
@@ -574,11 +628,12 @@ impl<'a> Driver<'a> {
         let (events, _) = orf::parse_log(&text);
         for definition in definitions {
             let id = definition["id"].as_str().unwrap_or_default();
-            // An eid has no `/`, and a tag id no `:`.
-            let eid = format!("{}:tag:{}", self.state.id, id.replace('/', ":"));
-            if events.iter().any(|event| event["eid"] == eid.as_str()) {
+            let defines = |event: &Value| event["type"] == "define_tag" && event["tag"]["id"] == id;
+            if events.iter().any(defines) {
                 continue;
             }
+            // An eid has no `/`, and a tag id no `:`.
+            let eid = format!("{}:tag:{}", self.state.id, id.replace('/', ":"));
             let event = json!({
                 "eid": eid,
                 "type": "define_tag",
@@ -674,7 +729,7 @@ impl<'a> Driver<'a> {
                 stage: launch.stage.clone(),
                 session: request.session.clone(),
             });
-        self.fact(Fact::Launched(started.collect()))?;
+        self.fact_from(Fact::Launched(started.collect()), Some(mark))?;
 
         let mut exits = Vec::new();
         let (results, stopped) = self.run_all(&requests);

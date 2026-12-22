@@ -8,6 +8,7 @@
 //! needs.
 
 mod addons;
+mod again;
 mod analyse;
 mod confine;
 mod documents;
@@ -31,6 +32,7 @@ mod tickets;
 mod worker;
 
 pub use addons::{accepted_addons, kept_addons};
+pub use again::{Rerun, comparison, own, rerun, write_comparison};
 pub use confine::{
     BASE_ENV, CONFINED, Confinement, HARNESS_SIGN_IN, HIDDEN, Host, Isolation, IsolationKind,
     NO_BWRAP, OUTBOX, Outbox, Plan, Process, ROUND, RUN_DIR, STAGE, Worker, find_bwrap, plan,
@@ -67,7 +69,7 @@ pub use review::{
 };
 pub use run::{
     FailedCheck, Keep, Look, NewRun, StatusReport, addons_at, answer, close, create, look,
-    pending_closes, publish, questions, start, start_commit, status,
+    pending_closes, publish, questions, start, start_again, start_commit, status,
 };
 pub use seam::{
     Answered, AnyPath, ChangedFile, Clock, CommandRequest, CommandResult, Commands, Denial, Ids,
@@ -76,8 +78,8 @@ pub use seam::{
     SystemClock, WorkerProgram, Workspace, WriteRules,
 };
 pub use state::{
-    Answer, AnswerSource, Cause, CheckRan, ClosedThread, DriveOptions, END, FactoryRef, Item,
-    ItemKind, Outcome, Phase, Question, Route, RunState, StageState, Status, Summary, Went,
+    Again, Answer, AnswerSource, Cause, CheckRan, ClosedThread, DriveOptions, END, FactoryRef,
+    Item, ItemKind, Outcome, Phase, Question, Route, RunState, StageState, Status, Summary, Went,
     rebuild,
 };
 pub use store::{DriverLock, Store};

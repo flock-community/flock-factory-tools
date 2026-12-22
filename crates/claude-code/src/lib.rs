@@ -26,7 +26,8 @@ pub use launcher::{
     SyncedWriteRules, check_version, read_result,
 };
 pub use lock::{
-    SyncLock, locked_files, read_lock, recorded_factory_path, run_files, verify, verify_worker,
+    SyncLock, lay_over, locked_files, read_lock, recorded_factory_path, run_files, verify,
+    verify_worker,
 };
 pub use pattern::{WritePolicy, matches, write_pattern};
 pub use worker::{RUNTIME_DENY, WORK_RM_ALLOW};

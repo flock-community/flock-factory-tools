@@ -8,15 +8,18 @@ use std::path::{Path, PathBuf};
 use profile::Factory;
 
 use crate::addons::accepted_addons;
+use crate::again::{Rerun, own};
 use crate::confine::Isolation;
 use crate::documents::{Handout, documents_at};
 use crate::error::Error;
 use crate::event::{Event, Record};
 use crate::findings::Findings;
-use crate::git::{GitWorkspace, files_at, git, head_commit};
+use crate::git::{GitWorkspace, RefReview, files_at, git, head_commit};
 use crate::machine::check_answer;
 use crate::publish::{pull_request, result, stage_checks, title};
-use crate::seam::{Clock, Processes, Publication, PublishRequest, Publisher, Review};
+use crate::seam::{
+    Clock, Processes, Publication, PublishRequest, Publisher, Review, SeamError, Workspace,
+};
 use crate::state::{AnswerSource, ClosedThread, FactoryRef, Item, RunState, Status, rebuild};
 use crate::store::{AnswerFile, CloseFile, Store, exclusive};
 use crate::tickets::unfit;
@@ -137,7 +140,7 @@ pub struct StatusReport {
     pub open: Vec<Item>,
     /// Every failed check of a stage so far, oldest first.
     pub failed_checks: Vec<FailedCheck>,
-    /// `events.jsonl`.
+    /// `events.jsonl`; of a rerun only its [`own`].
     pub history: Vec<Record>,
 }
 
@@ -158,17 +161,6 @@ pub struct FailedCheck {
 /// with the same ticket key is unfinished, and for a ticket whose size is not that of the
 /// factory's `x-tickets`. The branch, the worktree and the ORF ref are the caller's to make.
 pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store, Error> {
-    let io_error = |path: &Path| {
-        let path = path.to_path_buf();
-        move |source: io::Error| Error::Io { path, source }
-    };
-    // The id is a directory name, part of a git ref and of ORF event ids.
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
-    if !new.id.starts_with(|c: char| c.is_ascii_alphanumeric()) || !new.id.chars().all(plain) {
-        return Err(Error::InvalidId {
-            id: new.id.to_string(),
-        });
-    }
     if let Some(entry) = new.entry
         && new.factory.blueprint.stage(entry).is_none()
     {
@@ -183,15 +175,19 @@ pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store,
             "ticket {ticket}: {why}, then start again (x-tickets, profile §16)"
         )));
     }
-    fs::create_dir_all(runs).map_err(io_error(runs))?;
+    fs::create_dir_all(runs).map_err(io_at(runs))?;
     // Two `run start` for one ticket at the same moment must not both pass the check below.
     let _guard = exclusive(runs)?;
     if let Some(ticket) = new.ticket {
-        for entry in fs::read_dir(runs).map_err(io_error(runs))? {
-            let other = Store::open(entry.map_err(io_error(runs))?.path());
+        for entry in fs::read_dir(runs).map_err(io_at(runs))? {
+            let other = Store::open(entry.map_err(io_at(runs))?.path());
             // What isn't a run directory can't hold the ticket.
             let Ok(state) = other.state() else { continue };
-            if state.ticket.as_deref() == Some(ticket) && !state.status.finished() {
+            // A rerun delivers nothing, so it keeps no ticket either.
+            if state.ticket.as_deref() == Some(ticket)
+                && !state.status.finished()
+                && state.again.is_none()
+            {
                 return Err(Error::TicketBusy {
                     ticket: ticket.to_string(),
                     run: state.id,
@@ -199,6 +195,24 @@ pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store,
             }
         }
     }
+    lay_down(runs, new, Vec::new(), clock)
+}
+
+/// The run's directory with what it keeps, `run-created` and the events `after` it.
+fn lay_down(
+    runs: &Path,
+    new: &NewRun<'_>,
+    after: Vec<Record>,
+    clock: &dyn Clock,
+) -> Result<Store, Error> {
+    // The id is a directory name, part of a git ref and of ORF event ids.
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    if !new.id.starts_with(|c: char| c.is_ascii_alphanumeric()) || !new.id.chars().all(plain) {
+        return Err(Error::InvalidId {
+            id: new.id.to_string(),
+        });
+    }
+    fs::create_dir_all(runs).map_err(io_at(runs))?;
     let dir = runs.join(new.id);
     match fs::create_dir(&dir) {
         Ok(()) => {}
@@ -207,10 +221,10 @@ pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store,
                 id: new.id.to_string(),
             });
         }
-        Err(error) => return Err(io_error(&dir)(error)),
+        Err(error) => return Err(io_at(&dir)(error)),
     }
     for sub in ["checks", "workers", "answers"] {
-        fs::create_dir(dir.join(sub)).map_err(io_error(&dir))?;
+        fs::create_dir(dir.join(sub)).map_err(io_at(&dir))?;
     }
     let store = Store::open(dir);
     if let Some(wanted) = new.keep
@@ -220,8 +234,9 @@ pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store,
         let _ = fs::remove_dir_all(store.dir());
         return Err(error);
     }
-    store.append(&[Record {
+    let mut records = vec![Record {
         at: clock.now(),
+        review_lines: None,
         event: Event::RunCreated {
             id: new.id.to_string(),
             factory: FactoryRef {
@@ -238,7 +253,9 @@ pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store,
             entry: new.entry.map(str::to_string),
             isolation: new.isolation.cloned().unwrap_or_default(),
         },
-    }])?;
+    }];
+    records.extend(after);
+    store.append(&records)?;
     store.write_state(&store.state()?)?;
     Ok(store)
 }
@@ -303,14 +320,7 @@ pub fn start(
     commit: &str,
     clock: &dyn Clock,
 ) -> Result<Store, Error> {
-    let kept = match new.keep {
-        Some(keep) => Some(Keep {
-            addons: addons_at(repo, commit, new.factory)?,
-            documents: documents_at(repo, commit, new.factory, new.input)?,
-            ..keep.clone()
-        }),
-        None => None,
-    };
+    let kept = kept_at(new, repo, commit)?;
     let store = create(
         runs,
         &NewRun {
@@ -329,10 +339,61 @@ pub fn start(
     Ok(store)
 }
 
+/// What the run keeps, with what the product gives its workers at `commit`.
+fn kept_at(new: &NewRun<'_>, repo: &Path, commit: &str) -> Result<Option<Keep>, Error> {
+    let Some(keep) = new.keep else {
+        return Ok(None);
+    };
+    Ok(Some(Keep {
+        addons: addons_at(repo, commit, new.factory)?,
+        documents: documents_at(repo, commit, new.factory, new.input)?,
+        ..keep.clone()
+    }))
+}
+
+/// [`start`] for a rerun: at the commit, with the events and the review that start of the other
+/// run had. `prepare` gets the new worktree before the run is there to drive. Whatever fails
+/// leaves nothing behind.
+pub fn start_again(
+    runs: &Path,
+    new: &NewRun<'_>,
+    repo: &Path,
+    rerun: &Rerun,
+    prepare: &dyn Fn(&Path) -> Result<(), SeamError>,
+    clock: &dyn Clock,
+) -> Result<Store, Error> {
+    // The product's part is that of the old run's beginning, as it was for that run.
+    let kept = kept_at(new, repo, &rerun.base)?;
+    let mut after = rerun.carried.clone();
+    after.push(Record {
+        at: clock.now(),
+        review_lines: None,
+        event: Event::Again(rerun.again.clone()),
+    });
+    let new = NewRun {
+        keep: kept.as_ref(),
+        ..*new
+    };
+    let store = lay_down(runs, &new, after, clock)?;
+    let worktree = store.worktree();
+    let made = GitWorkspace::create_at(repo, new.branch, &worktree, &rerun.again.head)
+        .and_then(|_| prepare(&worktree))
+        .and_then(|()| RefReview::new(repo, new.id)?.begin(&rerun.log));
+    if let Err(source) = made {
+        let _ = GitWorkspace::open(&worktree, new.branch).finish(true);
+        let _ = fs::remove_dir_all(store.dir());
+        return Err(Error::Seam {
+            seam: "workspace",
+            source,
+        });
+    }
+    Ok(store)
+}
+
 /// A run as its files show it at one moment, for a reader beside the driver that writes them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Look {
-    /// `events.jsonl`, up to its last whole line.
+    /// `events.jsonl`, up to its last whole line; of a rerun only its [`own`].
     pub events: Vec<Record>,
     /// The state those events leave.
     pub run: RunState,
@@ -347,7 +408,7 @@ pub fn look(store: &Store) -> Result<Option<Look>, Error> {
         rebuild(events.iter().map(|record| &record.event)).map(|run| Look {
             open: waiting(store, &run),
             run,
-            events,
+            events: own(&events),
         }),
     )
 }
@@ -358,8 +419,9 @@ pub fn questions(store: &Store) -> Result<Vec<Item>, Error> {
 }
 
 fn waiting(store: &Store, state: &RunState) -> Vec<Item> {
-    // An escalation answered `stop` ends the run with a parallel stage's gate still open.
-    if state.status.finished() {
+    // An escalation answered `stop` ends the run with a parallel stage's gate still open, and
+    // what waited in the other run does not wait in its rerun.
+    if state.status.finished() || state.again.is_some() {
         return Vec::new();
     }
     state
@@ -441,6 +503,9 @@ pub fn publish(
     // Before the lock: taking over the stale lock of a run that is not done would let a later
     // `drive` go on where only `resume` may.
     let state = store.state()?;
+    if let Some(again) = &state.again {
+        return Err(Error::Refused(again.not_continued(&state.id)));
+    }
     if state.status != Status::Done {
         return Err(Error::Refused(format!(
             "run {} is not done; only a done run is published",
@@ -494,6 +559,7 @@ pub fn publish(
     if publication.changed || publication.missing != state.unpublished {
         let record = Record {
             at: clock.now(),
+            review_lines: None,
             event: Event::Published {
                 publication: publication.clone(),
             },
@@ -530,7 +596,7 @@ pub fn pending_closes(store: &Store) -> Result<Vec<ClosedThread>, Error> {
 /// `run status`: the state, the history and the failed checks. The open review threads come
 /// from [`crate::open_threads`], which needs the review.
 pub fn status(store: &Store) -> Result<StatusReport, Error> {
-    let history = store.events()?;
+    let history = own(&store.events()?);
     let run = store.state()?;
     let failed_checks = stage_checks(&history)
         .flat_map(|ran| {

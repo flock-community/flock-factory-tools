@@ -159,6 +159,7 @@ impl Runner for Trials {
                 ticket: None,
                 entry: Some(stage),
                 isolation: &self.isolation,
+                again: None,
             },
         )
         .map_err(fail)?;

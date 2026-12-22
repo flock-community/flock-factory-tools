@@ -127,6 +127,41 @@ pub struct RunState {
     /// How the run's workers and checks are confined, as `run start` fixed it.
     #[serde(default)]
     pub isolation: Isolation,
+    /// The start of another run this one does again, and does nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again: Option<Again>,
+}
+
+/// The stage start a rerun does again (`run again`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Again {
+    /// The run it was a start of.
+    pub run: String,
+    /// The stage.
+    pub stage: String,
+    /// Its round, in both runs.
+    pub round: u64,
+    /// The commit the stage started at.
+    pub head: String,
+}
+
+impl Again {
+    /// Why no command goes on with the rerun `id`.
+    pub fn not_continued(&self, id: &str) -> String {
+        format!(
+            "run {id} is a rerun of {}: it is not continued and publishes nothing; start it again with `{}`",
+            self.run,
+            self.command()
+        )
+    }
+
+    /// The command that does the same start again.
+    pub fn command(&self) -> String {
+        format!(
+            "factory run again {} {} --round {}",
+            self.run, self.stage, self.round
+        )
+    }
 }
 
 /// A review thread a person closed (`run close`).
@@ -659,6 +694,7 @@ impl RunState {
             | Event::Resumed { .. }
             | Event::WorkerProgram { .. } => {}
             Event::DriveStarted { options, .. } => self.options = Some(options.clone()),
+            Event::Again(again) => self.again = Some(again.clone()),
             Event::ThreadClosed(closed) => self.closed.push(closed.clone()),
             Event::ChoiceStarted { stage, .. } => self.node_mut(stage).choices += 1,
             Event::RunStarted { base, head } => {
@@ -991,6 +1027,14 @@ impl RunState {
             .filter(|(_, node)| node.active())
             .map(|(name, _)| name.clone())
             .collect();
+        if let Some(again) = &self.again {
+            // What else was due or waited in the other run is not this one's.
+            self.current.retain(|name| *name == again.stage);
+            if !self.status.finished() {
+                self.status = Status::Running;
+            }
+            return;
+        }
         if matches!(self.status, Status::Created) || self.status.finished() {
             return;
         }
@@ -1054,6 +1098,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         routes: Vec::new(),
         options: None,
         isolation: isolation.clone(),
+        again: None,
     };
     for event in events {
         state.apply(event);

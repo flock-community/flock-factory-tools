@@ -453,6 +453,11 @@ fn next(factory: &Factory, state: &RunState, product: &Product) -> Next {
         Status::Failed => return Next::Finished(Status::Failed),
         Status::Running | Status::Waiting | Status::Escalated => {}
     }
+    if state.again.is_some() && state.interrupted() {
+        return Next::Conclude(Err(
+            "interrupted: a rerun is not resumed, start it again".into()
+        ));
+    }
     if state.in_flight() {
         return Next::Interrupted;
     }
@@ -521,6 +526,13 @@ fn next_for(factory: &Factory, state: &RunState, origin: &Option<String>) -> Nex
         (Phase::Ended(Outcome::Failed { reason }), Some(stage)) => {
             Next::Fail(stage.name.clone(), reason.clone())
         }
+        (Phase::Ended(Outcome::Questions { questions }), Some(_)) if state.again.is_some() => {
+            let asked: Vec<&str> = questions.iter().map(|q| q.question.trim()).collect();
+            Next::Conclude(Err(format!(
+                "the worker ended with questions, and nobody answers a rerun: {}",
+                asked.join(" / ")
+            )))
+        }
         (Phase::Ended(Outcome::Questions { questions }), Some(stage)) => {
             Next::Ask(stage.name.clone(), questions.clone())
         }
@@ -531,6 +543,9 @@ fn next_for(factory: &Factory, state: &RunState, origin: &Option<String>) -> Nex
             _ => after_checks(factory, state, origin, stage),
         },
         (Phase::Checked, Some(stage)) => after_checks(factory, state, origin, stage),
+        (Phase::Passed, Some(stage)) if state.again.is_some() => {
+            after_checks(factory, state, origin, stage)
+        }
         (Phase::Passed, _) if edges_of(factory, state, origin).is_some() => {
             edges(factory, state, origin)
         }
@@ -547,7 +562,10 @@ fn after_checks(
     origin: &Option<String>,
     stage: &Stage,
 ) -> Next {
-    if stage.gates.is_empty() {
+    // A rerun is of the stage alone: its gates and edges are the other run's.
+    if state.again.is_some() {
+        Next::Conclude(Ok(()))
+    } else if stage.gates.is_empty() {
         edges(factory, state, origin)
     } else {
         Next::Gates(stage.name.clone())
@@ -598,7 +616,11 @@ fn edge_checks(factory: &Factory, state: &RunState, origin: &Option<String>) -> 
 /// What can start at this quiet point, and which stages would start past their round limit.
 fn plan(factory: &Factory, state: &RunState, product: &Product) -> (Vec<Launch>, Vec<String>) {
     let (mut batch, mut over) = (Vec::new(), Vec::new());
+    let only = state.again.as_ref().map(|again| &again.stage);
     for stage in &factory.blueprint.stages {
+        if only.is_some_and(|only| *only != stage.name) {
+            continue;
+        }
         let node = state.stage(&stage.name);
         let role = factory
             .workers
@@ -652,10 +674,11 @@ fn plan(factory: &Factory, state: &RunState, product: &Product) -> (Vec<Launch>,
         match (&node.phase, &node.pending) {
             (Phase::Resume, _) => batch.push(again(StartMode::Resume)),
             (Phase::Restart, _) => batch.push(again(StartMode::Restart)),
+            // A rerun's start happened: what let it start then is not asked of today's factory.
             (Phase::Idle, Some(causes))
-                if node.escalation.is_none() && join_ready(state, stage) =>
+                if only.is_some() || (node.escalation.is_none() && join_ready(state, stage)) =>
             {
-                if node.round + 1 > stage.max_rounds + state.granted {
+                if only.is_none() && node.round + 1 > stage.max_rounds + state.granted {
                     over.push(stage.name.clone());
                 } else {
                     batch.push(Launch {
@@ -925,6 +948,22 @@ fn last_attempt(state: &RunState, stage: &str) -> String {
         }
     }
     text
+}
+
+/// Why a stage failed, without the output of its checks.
+pub(crate) fn failure(causes: &[Cause]) -> String {
+    let why: Vec<String> = causes
+        .iter()
+        .map(|cause| match cause {
+            Cause::WorkerFailed { reason, .. } => reason.clone(),
+            Cause::CheckFailed { check, .. } => format!("`{check}` failed"),
+            Cause::RequireFailed { check, .. } => {
+                format!("the worker did not start: `{check}` failed")
+            }
+            Cause::Gate { answer, .. } | Cause::Escalation { answer, .. } => answer.clone(),
+        })
+        .collect();
+    why.join("; ")
 }
 
 enum Why {
@@ -1378,6 +1417,12 @@ impl Turn<'_> {
     }
 
     fn fail_in(&mut self, stage: &str, round: u64, to: String, causes: Vec<Cause>) {
+        if self.state.again.is_some() {
+            self.emit(Event::RunFailed {
+                reason: failure(&causes),
+            });
+            return;
+        }
         self.emit(Event::StageFailed {
             stage: stage.to_string(),
             round,

@@ -6,7 +6,7 @@ use crate::confine::Isolation;
 use crate::documents::StartDocuments;
 use crate::seam::{Denial, Publication};
 use crate::state::{
-    AnswerSource, Cause, ClosedThread, DriveOptions, FactoryRef, Item, ItemKind, Outcome,
+    Again, AnswerSource, Cause, ClosedThread, DriveOptions, FactoryRef, Item, ItemKind, Outcome,
 };
 
 /// One line of `events.jsonl`.
@@ -14,6 +14,10 @@ use crate::state::{
 pub struct Record {
     /// When the driver wrote it, RFC 3339.
     pub at: String,
+    /// Where a start of a stage begins ([`Event::begins`]): how many lines the review log had
+    /// then, so that the log can be read as it was. Absent elsewhere and in older runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_lines: Option<usize>,
     /// What happened.
     #[serde(flatten)]
     pub event: Event,
@@ -414,4 +418,21 @@ pub enum Event {
         /// Why.
         reason: String,
     },
+    /// The run does one stage start of another run again. The events before this one are that
+    /// run's, up to that start; the run's own come after it.
+    Again(Again),
+}
+
+impl Event {
+    /// The stage and round of the start this event belongs to, when it can be the first of one:
+    /// what is counted or analysed for a start comes before its worker.
+    pub fn begins(&self) -> Option<(&str, u64)> {
+        match self {
+            Event::FindingsCounted { stage, round, .. }
+            | Event::StageSkipped { stage, round }
+            | Event::AnalysersRan { stage, round, .. }
+            | Event::StageStarted { stage, round, .. } => Some((stage, *round)),
+            _ => None,
+        }
+    }
 }

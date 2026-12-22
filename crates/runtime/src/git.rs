@@ -379,6 +379,11 @@ impl RefReview {
             log: orf::RefLog::new(repo, &format!("refs/orf/{run}"))?,
         })
     }
+
+    /// Starts the review of a new run with `text`, lines of another run's.
+    pub(crate) fn begin(&self, text: &str) -> SeamResult<()> {
+        Ok(self.log.begin(text)?)
+    }
 }
 
 impl Review for RefReview {

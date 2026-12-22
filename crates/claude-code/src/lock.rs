@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::SETTINGS;
 use crate::error::{Error, io};
+use crate::skills::git;
 
 pub(crate) const LOCK: &str = ".factory/sync.lock";
 /// Committed with the files it describes, so a fresh clone knows which files are sync's.
@@ -262,6 +264,88 @@ pub fn run_files(product_repo: &Path) -> Result<Vec<String>, Error> {
     paths.extend([LOCK.to_string(), RECORD.to_string()]);
     paths.sort();
     Ok(paths)
+}
+
+/// Gives `worktree`, cut at a commit from before the last sync, the files under `.claude/` that
+/// `product_repo` has now, and takes away those of the sync it was cut with. git is told to look
+/// past them there: they are the factory's, so they are no change of a worker's and the run
+/// commits none of them.
+pub fn lay_over(product_repo: &Path, worktree: &Path) -> Result<(), Error> {
+    // Before its record is replaced.
+    let before = owned(worktree);
+    let mut wanted: BTreeSet<String> = locked_files(product_repo)?.into_iter().collect();
+    wanted.insert(SETTINGS.to_string());
+    wanted.retain(|path| path.starts_with(".claude/"));
+    let mut changed = BTreeSet::new();
+    for relative in &wanted {
+        let (from, to) = (product_repo.join(relative), worktree.join(relative));
+        let bytes = match fs::read(&from) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(io(&from, error)),
+        };
+        if fs::read(&to).is_ok_and(|there| there == bytes) {
+            continue;
+        }
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|e| io(parent, e))?;
+        }
+        fs::write(&to, bytes).map_err(|e| io(&to, e))?;
+        changed.insert(relative.clone());
+    }
+    for relative in before {
+        let file = worktree.join(&relative);
+        if !relative.starts_with(".claude/") || wanted.contains(&relative) || !file.exists() {
+            continue;
+        }
+        fs::remove_file(&file).map_err(|e| io(&file, e))?;
+        // An empty directory would still look like a skill.
+        for dir in file.ancestors().skip(1).take_while(|dir| *dir != worktree) {
+            if fs::remove_dir(dir).is_err() {
+                break;
+            }
+        }
+        changed.insert(relative);
+    }
+    hide(worktree, &changed)
+}
+
+/// Tells git in `worktree` to look past `paths` under `.claude/`: the index says so for a
+/// tracked one, an ignore file for the others.
+fn hide(worktree: &Path, paths: &BTreeSet<String>) -> Result<(), Error> {
+    const IGNORE: &str = ".claude/.gitignore";
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let git = |args: &[&str]| git(worktree, args).map_err(Error::Io);
+    let listed = git(&["ls-files", "-z", "--", ".claude"])?;
+    let tracked: BTreeSet<&str> = listed.split('\0').collect();
+    let (mut skip, new): (Vec<&str>, Vec<&str>) = paths
+        .iter()
+        .map(String::as_str)
+        .partition(|path| tracked.contains(path));
+    if !new.is_empty() {
+        let file = worktree.join(IGNORE);
+        let mut text = fs::read_to_string(&file).unwrap_or_default();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str("/.gitignore\n");
+        for path in new {
+            text.push_str(path.trim_start_matches(".claude"));
+            text.push('\n');
+        }
+        fs::write(&file, text).map_err(|e| io(&file, e))?;
+        if tracked.contains(IGNORE) {
+            skip.push(IGNORE);
+        }
+    }
+    if !skip.is_empty() {
+        let mut args = vec!["update-index", "--skip-worktree", "--"];
+        args.extend(skip);
+        git(&args)?;
+    }
+    Ok(())
 }
 
 /// The deny rules in `.claude/settings.json` that an earlier sync wrote: the record's, else an

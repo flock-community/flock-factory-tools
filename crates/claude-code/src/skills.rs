@@ -435,7 +435,7 @@ fn cache_key(repo: &str) -> String {
     format!("{readable}-{}", &sha256_hex(repo.as_bytes())[..12])
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut command = Command::new("git");
     command
         .arg("-C")

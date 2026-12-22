@@ -1586,6 +1586,77 @@ fn a_run_keeps_the_factory_and_the_synced_files_it_started_with() {
     assert!(status.contains("factory mini-factory 1.0.0"), "{status}");
 }
 
+/// `run again` is for trying a change, so its worker gets the files as they are synced now,
+/// committed or not, in a worktree cut at a commit that has the old ones; and none of that is a
+/// change of the worker's.
+#[test]
+fn a_stage_done_again_gets_the_files_synced_now_and_commits_none_of_them() {
+    let env = Env::new("again");
+    let source = env.root.join("factory");
+    copy_tree(&fixture(), &source);
+    let src = source.to_str().unwrap();
+    let skill = |name: &str, text: &str| {
+        let dir = source.join("skills").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let front = format!(
+            "---\nname: {name}\ndescription: {text}\nmetadata:\n  version: \"1.0.0\"\n---\n\n{text}\n"
+        );
+        fs::write(dir.join("SKILL.md"), front).unwrap();
+    };
+    skill("old-skill", "Goes away.");
+    env.ok(&["sync", src]);
+    env.git(&["add", ".claude"]);
+    env.git(&["commit", "-q", "-m", "factory sync"]);
+    env.plays(json!({
+        "choice:foreman": [{ "result": { "structured_output": { "choice": "define" } } }],
+        "writer": [{ "write": { "docs/ticket.md": "T-1\n" } }],
+        "builder": [{ "write": { "src/price.txt": "1.00 EUR\n" } }],
+    }));
+    let run = env
+        .ok(&["run", "start", src, "--idea", "Show prices."])
+        .trim()
+        .to_string();
+    env.ok(&["run", "drive", &run]);
+
+    replace_in(&source.join("factory.yaml"), "\"1.0.0\"", "\"1.0.1\"");
+    let builder = source.join("workers/builder/worker.md");
+    replace_in(&builder, "\"1.0.0\"", "\"1.0.1\"");
+    replace_in(&builder, "You are the builder.", "You are the new builder.");
+    fs::remove_dir_all(source.join("skills/old-skill")).unwrap();
+    skill("new-skill", "Comes along.");
+    env.ok(&["sync", src]);
+
+    env.plays(json!({ "builder": [{
+        "shell": "git status --porcelain; ls .claude/skills; git diff --stat HEAD",
+        "write": { "src/price.txt": "2.00 EUR\n" },
+    }] }));
+    let (code, stdout, stderr) = env.factory(&["run", "again", &run, "build"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let id = stdout.lines().next().unwrap().to_string();
+
+    let seen = env.calls("shell:builder").pop().unwrap();
+    assert_eq!(
+        seen["stdout"], "?? src/\nhouse-style\nnew-skill\n",
+        "{seen}"
+    );
+    let started = argv(&env.calls("builder")[1]);
+    let at = started
+        .iter()
+        .position(|a| a == "--append-system-prompt-file")
+        .unwrap();
+    let prompt = fs::read_to_string(&started[at + 1]).unwrap();
+    assert!(prompt.contains("You are the new builder."), "{prompt}");
+    let branch = format!("factory/{id}");
+    assert_eq!(
+        env.git(&["diff", "--name-status", &format!("{branch}^"), &branch]),
+        "A\tsrc/price.txt\n"
+    );
+    assert!(
+        stdout.contains("| Factory | mini-factory 1.0.0 | mini-factory 1.0.1 |\n"),
+        "{stdout}"
+    );
+}
+
 /// A run started before the repository was synced has no synced files to keep, and its
 /// worktree never gets them: Claude Code can't drive it, whatever is synced later.
 #[test]

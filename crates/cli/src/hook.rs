@@ -330,7 +330,7 @@ fn begin_session(repo: &Path, session: &str) -> Result<(), String> {
     }
     let shown = runs
         .iter()
-        .filter_map(|(id, store)| Some((id.clone(), store.events().ok()?.len())))
+        .filter_map(|(id, store)| Some((id.clone(), runtime::own(&store.events().ok()?).len())))
         .collect();
     Control {
         shown: Some(shown),
@@ -356,6 +356,8 @@ fn news(repo: &Path, session: &str) -> Result<Verdict, String> {
         let (Ok(events), Ok(state)) = (store.events(), store.state()) else {
             continue;
         };
+        // What another run did before its rerun is no news.
+        let events = runtime::own(&events);
         open.extend(runtime::questions(store).unwrap_or_default());
         match &seen {
             // A session's first message: where each unfinished run is, not its history.
@@ -765,9 +767,11 @@ fn forbidden_command(words: &[String], depth: usize) -> Option<String> {
                     .filter(|a| !a.starts_with('-'))
                     .collect();
                 return match args.as_slice() {
-                    ["run", sub @ ("answer" | "close" | "drive" | "resume"), ..] => {
-                        Some(format!("factory run {sub}"))
-                    }
+                    [
+                        "run",
+                        sub @ ("again" | "answer" | "close" | "drive" | "resume"),
+                        ..,
+                    ] => Some(format!("factory run {sub}")),
                     ["hook", ..] => Some("factory hook".to_string()),
                     _ => None,
                 };

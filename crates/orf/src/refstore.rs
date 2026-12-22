@@ -180,6 +180,16 @@ impl RefLog {
         }
     }
 
+    /// Starts the log with `text`, lines another log already took, as one commit. Refused when
+    /// the ref exists.
+    pub fn begin(&self, text: &str) -> Result<(), RefError> {
+        let events = parse_log(text).0;
+        let commit = self.commit(text, None, &events.iter().collect::<Vec<_>>())?;
+        // An empty old value means the ref must not exist yet.
+        self.git_ok(&["update-ref", "--no-deref", &self.name, &commit, ""], None)?;
+        Ok(())
+    }
+
     /// Append `event` as one commit on the ref, or refuse with the writer rules of
     /// [`check_append`](crate::check_append), as [`append`](crate::append) does for a file.
     ///

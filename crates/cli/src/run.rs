@@ -15,7 +15,8 @@ use runtime::{
     AnswerSource, AnyPath, CheckPurpose, ConfinedCommands, Confinement, DriveOptions, Driver,
     DriverLock, Error, Event, GitPublisher, GitWorkspace, Isolation, IsolationKind, Item, ItemKind,
     Launcher, NewRun, Outcome, ProgramLauncher, Progress, PsProcesses, RandomIds, Record,
-    RefReview, Seams, StartMode, Status, Store, SystemClock, WORKER_TIMEOUT, WaitingAt, WriteRules,
+    RefReview, Rerun, Seams, StartMode, Status, Store, SystemClock, WORKER_TIMEOUT, WaitingAt,
+    WriteRules,
 };
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -65,6 +66,28 @@ pub enum RunCommand {
     ///
     /// Exit codes: as for `drive`.
     Resume(DriveArgs),
+    /// Do one stage of an earlier run again, with the factory as it is now, in a new run that
+    /// starts where that stage started: at its commit, with the review and the results it had.
+    /// To see what a change to a prompt, a permission, a check or these tools does.
+    ///
+    /// Only that stage runs: its analysers, its worker and its checks. No gate is asked, no edge
+    /// followed, nothing published, and the earlier run stays as it is. Ends with the two next to
+    /// each other, also on top of the new run's `result.md`.
+    ///
+    /// Exit codes: 0 the stage ended and its checks passed; 1 it failed, or its worker asked
+    /// questions; 3 interrupted: start it again; 2 anything else, also when the earlier run no
+    /// longer has what the stage started with.
+    Again {
+        /// The earlier run. One still going will do, when the stage has ended in it.
+        run: String,
+        /// The stage.
+        stage: String,
+        /// Its round [default: its last].
+        #[arg(long, value_name = "N")]
+        round: Option<u64>,
+        #[command(flatten)]
+        how: LaunchArgs,
+    },
     /// List the gates and questions that wait for an answer.
     Questions {
         /// The run [default: the only unfinished run].
@@ -231,6 +254,17 @@ pub enum Closing {
 pub struct DriveArgs {
     /// The run [default: the only unfinished run].
     pub(crate) run: Option<String>,
+    #[command(flatten)]
+    pub(crate) how: LaunchArgs,
+    /// When the run waits for an answer and nothing else can go on, end the drive and exit 4
+    /// instead of waiting, for an operator that is itself a program.
+    #[arg(long)]
+    pub(crate) no_wait: bool,
+}
+
+/// What runs the workers, and how far.
+#[derive(Args, Debug, Default)]
+pub struct LaunchArgs {
     /// The program that runs each worker: the request as JSON on stdin, the result as JSON on
     /// stdout.
     #[arg(long, value_name = "PROGRAM")]
@@ -247,10 +281,6 @@ pub struct DriveArgs {
     /// this run was given, else 5].
     #[arg(long, value_name = "USD", conflicts_with = "launcher")]
     pub(crate) max_budget_usd: Option<f64>,
-    /// When the run waits for an answer and nothing else can go on, end the drive and exit 4
-    /// instead of waiting, for an operator that is itself a program.
-    #[arg(long)]
-    pub(crate) no_wait: bool,
 }
 
 /// The limits a drive runs with: given, else the last drive's, else the defaults.
@@ -260,7 +290,25 @@ struct Limits {
     max_budget_usd: f64,
 }
 
-impl DriveArgs {
+impl LaunchArgs {
+    /// Checked, so that nothing is made for a drive that can't start.
+    fn checked_limits(&self, last: Option<&DriveOptions>) -> Result<Limits, Fail> {
+        let limits = self.limits(last);
+        if !(limits.worker_timeout.is_finite() && limits.worker_timeout > 0.0) {
+            return Err(Fail::usage(
+                "--worker-timeout takes a positive number of seconds",
+            ));
+        }
+        if !(limits.max_budget_usd.is_finite() && limits.max_budget_usd > 0.0)
+            || limits.max_turns == 0
+        {
+            return Err(Fail::usage(
+                "--max-turns and --max-budget-usd take positive numbers",
+            ));
+        }
+        Ok(limits)
+    }
+
     fn limits(&self, last: Option<&DriveOptions>) -> Limits {
         let last = last.cloned().unwrap_or_default();
         Limits {
@@ -318,6 +366,15 @@ pub fn run(command: RunCommand) -> ExitCode {
         ),
         RunCommand::Drive(args) => ("drive", human().and_then(|()| drive(args, false))),
         RunCommand::Resume(args) => ("resume", human().and_then(|()| drive(args, true))),
+        RunCommand::Again {
+            run,
+            stage,
+            round,
+            how,
+        } => (
+            "again",
+            human().and_then(|()| again(&run, &stage, round, how)),
+        ),
         RunCommand::Questions { run, json } => ("questions", questions(run, json)),
         RunCommand::Answer {
             id, answer, notes, ..
@@ -393,6 +450,8 @@ pub(crate) fn resolve_or_last(repo: &Path, run: Option<String>) -> Result<Store,
         for entry in entries.flatten() {
             let store = Store::open(entry.path());
             match store.state() {
+                // Whoever names no run means one that delivers something.
+                Ok(state) if state.again.is_some() => {}
                 Ok(state) if state.status.finished() => finished.push((state.id, store)),
                 // An unfinished run: `resolve` picks it or says which to name.
                 Ok(_) => return resolve(repo, None),
@@ -426,6 +485,7 @@ pub(crate) fn resolve(repo: &Path, run: Option<String>) -> Result<Store, Fail> {
             let store = Store::open(entry.path());
             if let Ok(state) = store.state()
                 && !state.status.finished()
+                && state.again.is_none()
             {
                 unfinished.push((state.id, store));
             }
@@ -540,6 +600,7 @@ fn start(
             ticket,
             entry: None,
             isolation,
+            again: None,
         },
     )?;
     println!("{id}");
@@ -566,10 +627,12 @@ pub(crate) struct Starting<'a> {
     pub entry: Option<&'a str>,
     /// How its workers and checks are confined.
     pub isolation: &'a Isolation,
+    /// The start of another run it does again, from where that one began.
+    pub again: Option<&'a Rerun>,
 }
 
-/// Creates the run at `repo`'s HEAD, as `run start` does; its id, and whether the repository
-/// was synced.
+/// Creates the run at `repo`'s HEAD, as `run start` does, or where a rerun begins; its id, and
+/// whether the repository was synced.
 pub(crate) fn create_run(repo: &Path, s: &Starting<'_>) -> Result<(String, bool), Fail> {
     if s.isolation.kind == IsolationKind::Bwrap
         && let Some(file) = claude_sandbox_on(repo)
@@ -588,9 +651,13 @@ pub(crate) fn create_run(repo: &Path, s: &Starting<'_>) -> Result<(String, bool)
             repo.display()
         )));
     }
-    let synced = synced_for_start(repo, s.factory)?;
+    // A rerun's worktree gets the synced files as they are, so a change can be tried uncommitted.
+    let synced = synced_for_start(repo, s.factory, s.again.is_none())?;
     let seam = |e: runtime::SeamError| Fail::usage(e.to_string());
-    let commit = runtime::start_commit(repo, None).map_err(start_failed)?;
+    let commit = match s.again {
+        Some(rerun) => rerun.base.clone(),
+        None => runtime::start_commit(repo, None).map_err(start_failed)?,
+    };
     // Refused before anything is written; `runtime::start` reads them again at the same commit.
     runtime::addons_at(repo, &commit, s.factory).map_err(start_failed)?;
     runtime::documents_at(repo, &commit, s.factory, s.input).map_err(start_failed)?;
@@ -621,7 +688,10 @@ pub(crate) fn create_run(repo: &Path, s: &Starting<'_>) -> Result<(String, bool)
         now.second()
     );
     // The pull request goes back to this branch (DESIGN §3 rule 11); a detached HEAD has none.
-    let started_from = started_from(repo);
+    let started_from = match s.again {
+        Some(rerun) => rerun.run.started_from.clone(),
+        None => started_from(repo),
+    };
     let mut number = 1;
     let id = loop {
         let id = match number {
@@ -646,7 +716,17 @@ pub(crate) fn create_run(repo: &Path, s: &Starting<'_>) -> Result<(String, bool)
             entry: s.entry,
             isolation: Some(s.isolation),
         };
-        match runtime::start(&runs, &new, repo, &commit, &SystemClock) {
+        let started = match s.again {
+            Some(rerun) => {
+                let prepare = |worktree: &Path| match synced {
+                    true => Ok(claude_code::lay_over(repo, worktree)?),
+                    false => Ok(()),
+                };
+                runtime::start_again(&runs, &new, repo, rerun, &prepare, &SystemClock)
+            }
+            None => runtime::start(&runs, &new, repo, &commit, &SystemClock),
+        };
+        match started {
             Ok(_) => break id,
             Err(Error::RunExists { .. }) => continue,
             Err(error) => return Err(start_failed(error)),
@@ -665,9 +745,9 @@ fn start_failed(error: Error) -> Fail {
 }
 
 /// DESIGN §4: when the repository was synced, a run starts only from what `sync` wrote, for
-/// this factory, and committed, since the run's worktree holds only what is committed. Whether
+/// this factory, and `committed`, since the run's worktree holds only what is committed. Whether
 /// it was synced.
-fn synced_for_start(repo: &Path, factory: &Factory) -> Result<bool, Fail> {
+fn synced_for_start(repo: &Path, factory: &Factory, committed: bool) -> Result<bool, Fail> {
     let Some(lock) =
         claude_code::read_lock(repo).map_err(|e| Fail::usage(e.to_string().trim_end()))?
     else {
@@ -679,6 +759,9 @@ fn synced_for_start(repo: &Path, factory: &Factory) -> Result<bool, Fail> {
             "the repository was synced for {} {}, not {} {}; run `factory sync` and commit .claude/",
             lock.factory, lock.version, factory.name, factory.version
         )));
+    }
+    if !committed {
+        return Ok(true);
     }
     let output = Command::new("git")
         .arg("-C")
@@ -715,7 +798,7 @@ type Workers = (Box<dyn Launcher>, Box<dyn WriteRules>);
 /// with the rules `sync` fixed.
 fn workers(
     command: &str,
-    args: &DriveArgs,
+    args: &LaunchArgs,
     limits: &Limits,
     repo: &Path,
     factory: &Factory,
@@ -738,12 +821,6 @@ fn workers(
             Box::new(AnyPath),
         ));
     }
-    if !(limits.max_budget_usd.is_finite() && limits.max_budget_usd > 0.0) || limits.max_turns == 0
-    {
-        return Err(Fail::usage(
-            "--max-turns and --max-budget-usd take positive numbers",
-        ));
-    }
     let root = synced_root(repo, store, state);
     let stale = |e: claude_code::Error| Fail::usage(e.to_string().trim_end());
     let lock = claude_code::read_lock(&root).map_err(stale)?;
@@ -755,9 +832,7 @@ fn workers(
                 state.id
             )));
         }
-        return Err(Fail::usage(
-            "this repository was never synced: run `factory sync <factory>` first, and commit .claude/",
-        ));
+        return Err(Fail::usage(NEVER_SYNCED));
     };
     if lock.factory != factory.name || lock.version != factory.version {
         return Err(Fail::usage(format!(
@@ -792,6 +867,9 @@ fn workers(
     }
     Ok((Box::new(launcher), Box::new(rules)))
 }
+
+const NEVER_SYNCED: &str =
+    "this repository was never synced: run `factory sync <factory>` first, and commit .claude/";
 
 /// Claude Code, as found on the `PATH`.
 const CLAUDE: &str = "claude";
@@ -855,12 +933,10 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
     let repo = product()?;
     let store = resolve(&repo, args.run.clone())?;
     let state = store.state()?;
-    let limits = args.limits(state.options.as_ref());
-    if !(limits.worker_timeout.is_finite() && limits.worker_timeout > 0.0) {
-        return Err(Fail::usage(
-            "--worker-timeout takes a positive number of seconds",
-        ));
+    if let Some(again) = &state.again {
+        return Err(Fail::usage(again.not_continued(&state.id)));
     }
+    args.how.checked_limits(state.options.as_ref())?;
     // Before the sync and the worktree are looked at: a done run's worktree is gone. A done
     // run whose driver died before it called the publisher still has that step to drive.
     match state.status {
@@ -884,10 +960,7 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
         _ => {}
     }
     let publisher = GitPublisher::new(&repo);
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = stop.clone();
-    ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
-        .map_err(|e| Fail::usage(format!("cannot handle Ctrl-C: {e}")))?;
+    let stop = on_ctrl_c()?;
     let result_file = store.dir().join("result.md");
     let run_dir = store.dir().to_path_buf();
     let no_wait = args.no_wait;
@@ -944,6 +1017,92 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
     })
 }
 
+/// Set once Ctrl-C was pressed.
+fn on_ctrl_c() -> Result<Arc<AtomicBool>, Fail> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
+        .map_err(|e| Fail::usage(format!("cannot handle Ctrl-C: {e}")))?;
+    Ok(stop)
+}
+
+/// `run again`: a run of its own that does one start of `run` again and ends.
+fn again(run: &str, stage: &str, round: Option<u64>, how: LaunchArgs) -> Result<u8, Fail> {
+    let repo = product()?;
+    let old = resolve(&repo, Some(run.to_string()))?;
+    let before = old.state()?;
+    how.checked_limits(before.options.as_ref())?;
+    // The factory `run start` would take; a repository never synced has only the run's word.
+    let factory_dir = claude_code::recorded_factory_path(&repo)
+        .unwrap_or_else(|| PathBuf::from(&before.factory.reference));
+    let factory = load(&factory_dir, 2)?;
+    let factory_dir = fs::canonicalize(&factory_dir).map_err(|e| Fail::usage(e.to_string()))?;
+    let rerun = runtime::rerun(&old, &repo, &factory, stage, round)?;
+    // What `workers` would refuse once the run is made.
+    if how.launcher.is_none() {
+        let lock =
+            claude_code::read_lock(&repo).map_err(|e| Fail::usage(e.to_string().trim_end()))?;
+        if lock.is_none() {
+            return Err(Fail::usage(NEVER_SYNCED));
+        }
+        claude_code::check_version(Path::new(CLAUDE)).map_err(Fail::usage)?;
+    }
+    let (id, _) = create_run(
+        &repo,
+        &Starting {
+            factory_dir: &factory_dir,
+            factory: &factory,
+            input: &rerun.run.input,
+            input_file: rerun.run.input_file.as_deref(),
+            ticket: rerun.run.ticket.as_deref(),
+            entry: rerun.run.entry.as_deref(),
+            isolation: &rerun.run.isolation,
+            again: Some(&rerun),
+        },
+    )?;
+    println!("{id}");
+    let store = Store::open(runs_dir(&repo).join(&id));
+    let state = store.state()?;
+    let stop = on_ctrl_c()?;
+    let (progress, state) = drive_store(
+        "again",
+        &DriveArgs {
+            run: None,
+            how,
+            no_wait: true,
+        },
+        &repo,
+        store.clone(),
+        &state,
+        &Driving {
+            publisher: &runtime::NoPublisher,
+            stop: &stop,
+            resume: false,
+            observe: |record| println!("{}", describe(record)),
+        },
+    )?;
+    if let Some(text) = runtime::comparison(&old, &store, &repo)? {
+        runtime::write_comparison(&store, &text)?;
+        println!("\n{text}");
+    }
+    eprintln!(
+        "factory run again: the result is in {}",
+        store.dir().join("result.md").display()
+    );
+    Ok(match progress {
+        Progress::Done => 0,
+        Progress::Failed if !state.interrupted() => 1,
+        Progress::Failed | Progress::Interrupted => {
+            eprintln!(
+                "factory run again: interrupted; start it again with `{}`",
+                go_on(&state)
+            );
+            3
+        }
+        Progress::Waiting => 2,
+    })
+}
+
 /// How a drive goes: what publishes a done run, what asks it to stop, whether it resumes, and
 /// where each event is shown.
 pub(crate) struct Driving<'a> {
@@ -961,11 +1120,12 @@ pub(crate) fn drive_store(
     repo: &Path,
     store: Store,
     state: &runtime::RunState,
-    how: &Driving<'_>,
+    driving: &Driving<'_>,
 ) -> Result<(Progress, runtime::RunState), Fail> {
-    let limits = args.limits(state.options.as_ref());
+    let how = &args.how;
+    let limits = how.limits(state.options.as_ref());
     let factory = load(&store.factory_dir(state), 2)?;
-    let (launcher, write_rules) = workers(command, args, &limits, repo, &factory, &store, state)?;
+    let (launcher, write_rules) = workers(command, how, &limits, repo, &factory, &store, state)?;
     let commands = ConfinedCommands(confinement(repo, &store, state)?);
     let review = RefReview::new(repo, &state.id).map_err(|e| Fail::usage(e.to_string()))?;
     let workspace = GitWorkspace::open(store.worktree(), &state.branch);
@@ -974,7 +1134,7 @@ pub(crate) fn drive_store(
         workspace: &workspace,
         review: &review,
         commands: &commands,
-        publisher: how.publisher,
+        publisher: driving.publisher,
         clock: &SystemClock,
         ids: &RandomIds,
         processes: &PsProcesses,
@@ -982,7 +1142,7 @@ pub(crate) fn drive_store(
     };
     let mut driver = Driver::open(&factory, store, seams)?;
     driver.record_options(DriveOptions {
-        launcher: args
+        launcher: how
             .launcher
             .as_ref()
             .map(|program| program.to_string_lossy().into_owned()),
@@ -990,10 +1150,10 @@ pub(crate) fn drive_store(
         max_turns: Some(limits.max_turns),
         max_budget_usd: Some(limits.max_budget_usd),
     });
-    driver.observe(how.observe);
-    driver.stop_when(how.stop);
+    driver.observe(driving.observe);
+    driver.stop_when(driving.stop);
     let no_wait = args.no_wait;
-    let stop = how.stop;
+    let stop = driving.stop;
     let mut wait = |_: &runtime::RunState| {
         if no_wait {
             return false;
@@ -1004,7 +1164,7 @@ pub(crate) fn drive_store(
         }
         true
     };
-    let progress = if how.resume {
+    let progress = if driving.resume {
         driver.resume_while(&mut wait)?
     } else {
         driver.drive_while(&mut wait)?
@@ -1123,6 +1283,9 @@ fn close_thread(
     let repo = product()?;
     let store = resolve(&repo, run)?;
     let state = store.state()?;
+    if let Some(again) = &state.again {
+        return Err(Fail::usage(again.not_continued(&state.id)));
+    }
     if state.status.finished() {
         return Err(Fail::usage(format!(
             "run {} is over; its review was published as it was",
@@ -1249,6 +1412,13 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
         Some(store.driver(&PsProcesses)?)
     };
     out.push_str(&headline(run, driver));
+    if let Some(again) = &run.again {
+        let _ = writeln!(
+            out,
+            "  rerun of {}: {}, round {}",
+            again.run, again.stage, again.round
+        );
+    }
     if let Some(failure) = &run.failure {
         let _ = writeln!(out, "  failure: {failure}");
     }
@@ -1305,11 +1475,16 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
         return Ok(0);
     }
     let _ = writeln!(out, "summaries:");
-    if run.summaries.is_empty() {
+    // A rerun begins with the other run's.
+    let mut summaries = run.summaries.clone();
+    if let Some(again) = &run.again {
+        summaries.retain(|s| s.stage == again.stage && s.round == again.round);
+    }
+    if summaries.is_empty() {
         let _ = writeln!(out, "  none");
     }
     // Whole: a define run's tickets exist nowhere else.
-    for summary in &run.summaries {
+    for summary in &summaries {
         let _ = writeln!(out, "  {}, round {}:", summary.stage, summary.round);
         for line in summary.summary.lines() {
             let _ = writeln!(out, "    {line}");
@@ -1459,6 +1634,9 @@ pub(crate) fn headline(run: &runtime::RunState, driver: Option<DriverLock>) -> S
 
 /// The command that drives a run nobody drives.
 pub(crate) fn go_on(run: &runtime::RunState) -> String {
+    if let Some(again) = &run.again {
+        return again.command();
+    }
     let command = match run.status {
         Status::Created => "drive",
         _ => "resume",
@@ -1813,6 +1991,13 @@ fn describe_with(record: &Record, went: Option<String>) -> String {
             None => format!("published: {}", publication.note),
         },
         Event::RunFailed { reason } => format!("run-failed: {reason}"),
+        Event::Again(again) => format!(
+            "again {} round {} of run {}, at {}",
+            again.stage,
+            again.round,
+            again.run,
+            short(&again.head)
+        ),
     };
     // One line per event, whatever a reason or summary holds.
     format!("{} {}", record.at, detail.replace('\n', " / "))

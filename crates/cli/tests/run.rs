@@ -1568,6 +1568,7 @@ fn answer_drive_and_resume_refuse_a_claude_code_tool_call_and_a_worker() {
             ["run", "answer", "x.1", "approved"],
             ["run", "answer", "--suggested"],
             ["run", "drive"],
+            ["run", "again", "x", "build"],
             ["run", "resume"],
             ["run", "close", "c-1", "wontfix", "Not mine to close."],
             ["watch", "--until-waiting"],
@@ -1580,7 +1581,7 @@ fn answer_drive_and_resume_refuse_a_claude_code_tool_call_and_a_worker() {
     let id = gate["id"].as_str().unwrap();
 
     let inside = env.calls("factory:ticket");
-    for result in &inside[..6] {
+    for result in &inside[..7] {
         assert_eq!(result["code"], 2, "{result}");
         assert!(
             result["stderr"]
@@ -1590,7 +1591,7 @@ fn answer_drive_and_resume_refuse_a_claude_code_tool_call_and_a_worker() {
             "{result}"
         );
     }
-    assert_eq!(inside[6]["code"], 0, "status stays allowed: {}", inside[6]);
+    assert_eq!(inside[7]["code"], 0, "status stays allowed: {}", inside[7]);
 
     let args = Env::launcher_args("drive", &run, &[]);
     let drive: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -4234,4 +4235,509 @@ fn the_tickets_a_run_adds_or_changes_are_counted_and_no_others() {
         .unwrap()
         .to_string();
     assert!(second.contains(details[0]), "{second}");
+}
+
+// ---- run again
+
+/// Every file under `dir` with its bytes.
+fn files_in(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.append(&mut files_in(&path));
+        } else {
+            let bytes = fs::read(&path).unwrap();
+            found.insert(path, bytes);
+        }
+    }
+    found
+}
+
+/// Everything of a run that a rerun must leave as it is.
+#[derive(PartialEq, Debug)]
+struct Untouched {
+    files: std::collections::BTreeMap<PathBuf, Vec<u8>>,
+    refs: String,
+}
+
+impl Env {
+    fn untouched(&self, run: &str) -> Untouched {
+        let refs = self.git(&["for-each-ref", "--format=%(objectname) %(refname)"]);
+        Untouched {
+            files: files_in(&self.run_dir(run)),
+            refs: refs.lines().filter(|l| l.contains(run)).collect(),
+        }
+    }
+
+    /// `run again` and the id of the run it made.
+    fn again(&self, run: &str, stage: &str, extra: &[&str]) -> (Output, String) {
+        let mut args = vec![stage];
+        args.extend_from_slice(extra);
+        let output = self.drive("again", run, &args);
+        let id = output.stdout.lines().next().unwrap_or_default().to_string();
+        (output, id)
+    }
+
+    /// Refused with exit 2, and no run, branch or review was made.
+    fn again_refused(&self, run: &str, stage: &str, extra: &[&str]) -> String {
+        let there = || {
+            let runs = fs::read_dir(self.repo.join(".factory/runs")).unwrap();
+            let mut runs: Vec<_> = runs.map(|run| run.unwrap().file_name()).collect();
+            runs.sort();
+            (
+                runs,
+                self.git(&["for-each-ref"]),
+                self.git(&["worktree", "list"]),
+            )
+        };
+        let before = there();
+        let (output, _) = self.again(run, stage, extra);
+        assert_eq!(output.code, 2, "{}\n{}", output.stdout, output.stderr);
+        assert_eq!(output.stdout, "");
+        assert_eq!(there(), before);
+        output.stderr
+    }
+
+    /// The input of a stage's start, with `run`'s id in place of the own one.
+    fn input_as(&self, own: &str, run: &str, start: &str) -> String {
+        let file = self
+            .run_dir(own)
+            .join("workers")
+            .join(start)
+            .join("input.md");
+        fs::read_to_string(file).unwrap().replace(own, run)
+    }
+
+    /// The stages that started in the run itself, not in the one it began with.
+    fn started_here(&self, run: &str) -> Vec<String> {
+        let events = self.events(run);
+        let from = events.iter().rposition(|e| e["type"] == "again").unwrap();
+        events[from..]
+            .iter()
+            .filter(|e| e["type"] == "stage-started")
+            .map(|e| format!("{}-{}", e["stage"].as_str().unwrap(), e["round"]))
+            .collect()
+    }
+}
+
+fn note(id: &str) -> Value {
+    json!({ "type": "comment", "comment": { "id": id, "kind": "note", "body": format!("From {id}.") } })
+}
+
+/// A delivery whose first build fails its check, and where four stages write to the review.
+fn delivered(env: &Env) -> String {
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [
+            { "write": { "src/Price.kt": "fun price() = 1\n", "status.txt": "fail\n" }, "orf": [note("b-1")] },
+            { "write": { "src/Price.kt": "fun price() = 2\n", "status.txt": "ok\n" }, "orf": [note("b-2")] },
+        ],
+        "risk": risk(0.8),
+        "qa-run": [{ "orf": [note("q-1")] }],
+        "review-full": [{ "orf": [note("r-1")] }],
+    }));
+    let run = env.start(&["--ticket", "PRICE-7"]);
+    let drove = deliver_to_the_end(env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+    run
+}
+
+#[test]
+fn a_stage_done_again_begins_as_it_did_and_is_all_that_runs() {
+    let env = Env::new("again");
+    let origin = env.origin();
+    let run = delivered(&env);
+    let before = env.untouched(&run);
+    let remote = env.git_in(&origin, &["for-each-ref"]);
+    let (gh, reviewed) = (env.gh_calls().len(), env.calls("review-full").len());
+    env.plays(json!({
+        "qa-run": [{ "orf": [
+            note("q-new"),
+            { "type": "comment", "comment": { "id": "q-bug", "kind": "issue", "blocking": true, "body": "No." } },
+            { "type": "status", "comment": "q-bug", "status": "resolved" },
+        ] }],
+    }));
+
+    let (output, id) = env.again(&run, "qa-run", &[]);
+    assert_eq!(output.code, 0, "{}\n{}", output.stdout, output.stderr);
+    assert_ne!(id, run);
+
+    // The factory is the same, so the worker is told the same.
+    assert_eq!(
+        env.input_as(&id, &run, "qa-run-1"),
+        env.input_as(&run, &run, "qa-run-1")
+    );
+    // The review as of then: what the builder and the risk worker wrote, not qa or the reviewer.
+    let (old, new) = (env.review(&run), env.review(&id));
+    let ids = |log: &[Value]| -> Vec<String> {
+        log.iter()
+            .filter_map(|e| e["comment"]["id"].as_str().map(str::to_string))
+            .collect()
+    };
+    assert_eq!(ids(&old), ["b-1", "b-2", "c-cache", "q-1", "r-1"]);
+    assert_eq!(ids(&new), ["b-1", "b-2", "c-cache", "q-new", "q-bug"]);
+    let then = old
+        .iter()
+        .position(|e| e["comment"]["id"] == "q-1")
+        .unwrap();
+    assert_eq!(new[..then], old[..then]);
+
+    // That stage alone, no gate, no edge, nothing published.
+    assert_eq!(env.started_here(&id), ["qa-run-1"]);
+    assert_eq!(env.calls("review-full").len(), reviewed);
+    assert!(env.calls("choice:qa-run").is_empty());
+    assert!(env.of(&id, "item-opened").is_empty());
+    assert_eq!(env.git_in(&origin, &["for-each-ref"]), remote);
+    assert_eq!(env.gh_calls().len(), gh);
+    assert_eq!(env.untouched(&run), before);
+    // It changed nothing, so its branch went with the worktree; its review stays to be read.
+    assert!(
+        env.git(&["branch", "--list", &format!("factory/{id}")])
+            .is_empty()
+    );
+    assert!(!env.run_dir(&id).join("worktree").exists());
+
+    // The two next to each other.
+    let result = fs::read_to_string(env.run_dir(&id).join("result.md")).unwrap();
+    for row in [
+        format!("# `qa-run`, round 1 of run {run}, again\n"),
+        format!("| Run | {run} | {id} |\n"),
+        "| Factory | flock-factory 2.0.0 | flock-factory 2.0.0 |\n".into(),
+        "| Outcome | passed | passed |\n".into(),
+        "| Cost (USD) | 0.01 | 0.01 |\n".into(),
+        "| Turns | 1 | 1 |\n".into(),
+        "| Denied tool calls | 0 | 0 |\n".into(),
+        "| Checks | 1 passed, 0 failed | 1 passed, 0 failed |\n".into(),
+        "| Findings raised | 1, 0 blocking | 2, 1 blocking |\n".into(),
+        format!(
+            "| Input | {} | {} |\n",
+            env.run_dir(&run)
+                .join("workers/qa-run-1/input.md")
+                .display(),
+            env.run_dir(&id).join("workers/qa-run-1/input.md").display()
+        ),
+    ] {
+        assert!(result.contains(&row), "{row}\n{result}");
+        assert!(output.stdout.contains(&row), "{row}\n{}", output.stdout);
+    }
+    // Its own cost, not the whole of the other run's.
+    assert!(result.contains("\nCost: 0.01 USD, 1 turn\n"), "{result}");
+
+    // Recognisable, and nobody goes on with it.
+    assert_eq!(
+        env.state(&id)["again"],
+        json!({ "run": run, "stage": "qa-run", "round": 1, "head": env.state(&run)["head"] })
+    );
+    let status = env.ok(&["run", "status", &id]);
+    assert!(
+        status.contains(&format!("  rerun of {run}: qa-run, round 1\n")),
+        "{status}"
+    );
+    assert!(!status.contains("stage-started build"), "{status}");
+    for command in ["drive", "resume", "publish"] {
+        let refused = env.run(&["run", command, &id]);
+        assert_ne!(refused.code, 0, "{command}");
+        assert!(
+            refused.stderr.contains(&format!("is a rerun of {run}"))
+                && refused
+                    .stderr
+                    .contains(&format!("factory run again {run} qa-run --round 1")),
+            "{command}: {}",
+            refused.stderr
+        );
+    }
+    assert_eq!(env.git_in(&origin, &["for-each-ref"]), remote);
+    // Who names no run means the one that delivered.
+    let last = env.ok(&["run", "status"]);
+    assert!(last.starts_with(&format!("run {run}: done\n")), "{last}");
+}
+
+#[test]
+fn a_round_done_again_has_the_code_and_the_failed_check_of_its_start() {
+    let env = Env::new("again-round");
+    let run = delivered(&env);
+    let before = env.untouched(&run);
+    let commits = env.git(&["rev-list", "--reverse", &format!("main..factory/{run}")]);
+    let first = commits.lines().next().unwrap();
+    env.plays(json!({ "build": [{
+        "shell": "cat src/Price.kt status.txt",
+        "write": { "src/New.kt": "fun new() = 1\n" },
+    }] }));
+
+    // The last round: at the first commit, with what sent the run back.
+    let (output, id) = env.again(&run, "build", &[]);
+    assert_eq!(output.code, 0, "{}\n{}", output.stdout, output.stderr);
+    let input = env.input_as(&id, &run, "build-2");
+    assert!(input.contains("status is fail"), "{input}");
+    assert_eq!(input, env.input_as(&run, &run, "build-2"));
+    let seen = &env.calls("shell:build")[0]["stdout"];
+    assert_eq!(seen, "fun price() = 1\nfail\n");
+    assert_eq!(env.state(&id)["again"]["head"], first);
+    // Its work is on its own branch, on top of that commit.
+    let branch = format!("factory/{id}");
+    assert_eq!(env.git(&["rev-parse", &format!("{branch}^")]).trim(), first);
+    assert_eq!(
+        env.git(&["diff", "--name-only", first, &branch]).trim(),
+        "src/New.kt"
+    );
+    assert_eq!(env.started_here(&id), ["build-2"]);
+
+    // The first round started next to another stage and before any code.
+    env.plays(json!({ "build": [{ "shell": "ls" }] }));
+    let (output, id) = env.again(&run, "build", &["--round", "1"]);
+    assert_eq!(output.code, 0, "{}\n{}", output.stdout, output.stderr);
+    assert_eq!(env.calls("shell:build")[1]["stdout"], "README.md\n");
+    assert_eq!(env.started_here(&id), ["build-1"]);
+    let (old, new) = (
+        env.input_as(&run, &run, "build-1"),
+        env.input_as(&id, &run, "build-1"),
+    );
+    assert!(old.contains("acceptance-tests"), "{old}");
+    assert_ne!(old, new, "nobody works alongside it now");
+    let lines: Vec<&str> = old.lines().collect();
+    assert!(new.lines().all(|line| lines.contains(&line)), "{new}");
+    assert_eq!(env.untouched(&run), before);
+
+    // A rerun can itself be done again, by the same rules.
+    env.plays(json!({}));
+    let (output, third) = env.again(&id, "build", &[]);
+    assert_eq!(output.code, 0, "{}\n{}", output.stdout, output.stderr);
+    assert_eq!(env.input_as(&third, &run, "build-1"), new);
+}
+
+#[test]
+fn a_stage_done_again_is_judged_by_todays_factory() {
+    let env = Env::new("again-check");
+    let run = delivered(&env);
+    let before = env.untouched(&run);
+    let builds = env.calls("build").len();
+    let yaml = env.factory.join("factory.yaml");
+    let text = fs::read_to_string(&yaml).unwrap();
+    let text = text
+        .replace("x-version: \"2.0.0\"", "x-version: \"2.1.0\"")
+        .replace(&json!(CHECK).to_string(), "\"echo too slow; exit 1\"")
+        .replace("Summarise what changed", "Say in one line what changed");
+    fs::write(&yaml, text).unwrap();
+    env.plays(json!({}));
+
+    let (output, id) = env.again(&run, "verify-build", &[]);
+    assert_eq!(output.code, 1, "{}\n{}", output.stdout, output.stderr);
+    let input = env.input_as(&id, &run, "verify-build-2");
+    assert!(input.contains("Say in one line what changed"), "{input}");
+    // `onFail` is not followed.
+    assert_eq!(env.started_here(&id), ["verify-build-2"]);
+    assert_eq!(env.calls("build").len(), builds);
+    assert!(
+        output.stdout.contains(
+            "| Factory | flock-factory 2.0.0 | flock-factory 2.1.0 |\n\
+         | Outcome | passed | failed: `run: echo too slow; exit 1` failed |\n"
+        ),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        output.stdout.contains(
+            "| 1 passed, 0 failed | 0 passed, 1 failed: `run: echo too slow; exit 1` |\n"
+        ),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        env.ok(&["run", "status", &id]).contains("    too slow\n"),
+        "the output is in the status"
+    );
+    assert_eq!(env.untouched(&run), before);
+}
+
+#[test]
+fn a_stage_done_again_measures_the_code_anew() {
+    let env = Env::new("again-analyse");
+    env.analysing(
+        &[json!({ "id": "coverage", "run": coverage_command(), "tags": ["untested"], "timeout": 60 })],
+        REQUIRE,
+    );
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [build_play("first", REPORT),
+                  build_play("second", &REPORT.replace("ci=\"0\"", "ci=\"1\""))],
+        "risk": risk(0.8),
+    }));
+    let run = env.start(&[]);
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+    let before = env.untouched(&run);
+    let by_coverage = |run: &str| {
+        let log = env.review(run);
+        log.iter()
+            .filter(|e| e["actor"]["name"] == "coverage")
+            .count()
+    };
+    assert_eq!(by_coverage(&run), 4);
+
+    // What git ignores is not in a rerun's worktree: the report is made anew.
+    let report = env.root.join("report.xml");
+    fs::write(&report, REPORT).unwrap();
+    let yaml = env.factory.join("factory.yaml");
+    let text = fs::read_to_string(&yaml).unwrap();
+    let made = format!(
+        "mkdir -p reports && cp {} reports/ && {}",
+        report.display(),
+        coverage_command()
+    );
+    let text = text.replace(json!(coverage_command()).as_str().unwrap(), &made);
+    fs::write(&yaml, text).unwrap();
+    let (output, id) = env.again(&run, "risk", &["--round", "1"]);
+    assert_eq!(output.code, 1, "{}\n{}", output.stdout, output.stderr);
+    assert_eq!(by_coverage(&id), 2, "its own, and none of the old run's");
+    assert!(env.started_here(&id).is_empty());
+    let same = "failed: the worker did not start: `orf: tag-below untested 0.5` failed";
+    assert!(
+        output
+            .stdout
+            .contains(&format!("| Outcome | {same} | {same} |\n"))
+            && output
+                .stdout
+                .contains("| none: no worker started | none: no worker started |\n"),
+        "{}",
+        output.stdout
+    );
+    assert_eq!(env.untouched(&run), before);
+}
+
+#[test]
+fn questions_and_an_interrupt_end_a_stage_done_again() {
+    let env = Env::new("again-asks");
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [asks(json!(["Which currency?"])), done("tickets written")],
+    }));
+    let run = env.start(&[]);
+    let driver = env.spawn("drive", &run, &[]);
+    let question = env.wait_item(&run, "question", "ticket");
+    // It has not ended: its session goes on with the answer.
+    let refused = env.again_refused(&run, "ticket", &[]);
+    assert!(
+        refused.contains("`ticket` has not ended round 1"),
+        "{refused}"
+    );
+    env.answer(question["id"].as_str().unwrap(), "Euros", None);
+    let gate = env.wait_item(&run, "gate", "ticket");
+
+    // At its gate the stage has ended, though the run goes on.
+    env.plays(json!({ "ticket": [asks(json!(["Which currency?", "Which country?"]))] }));
+    let (output, id) = env.again(&run, "ticket", &[]);
+    assert_eq!(output.code, 1, "{}\n{}", output.stdout, output.stderr);
+    assert!(
+        output
+            .stdout
+            .contains("| Outcome | passed, in 2 starts | asked 2 questions |\n"),
+        "{}",
+        output.stdout
+    );
+    assert!(env.questions(&id).is_empty());
+    assert!(
+        env.state(&id)["failure"]
+            .as_str()
+            .unwrap()
+            .contains("Which country?"),
+        "{}",
+        env.state(&id)["failure"]
+    );
+    assert_eq!(
+        env.input_as(&id, &run, "ticket-1"),
+        env.input_as(&run, &run, "ticket-1")
+    );
+    env.plays(json!({ "ticket": [{ "exit": 143 }] }));
+    let (output, id) = env.again(&run, "ticket", &[]);
+    assert_eq!(output.code, 3, "{}\n{}", output.stdout, output.stderr);
+    assert!(
+        output
+            .stderr
+            .contains(&format!("factory run again {run} ticket --round 1")),
+        "{}",
+        output.stderr
+    );
+    assert!(
+        env.run(&["run", "resume", &id])
+            .stderr
+            .contains("is a rerun of")
+    );
+
+    // The run it was made from never noticed.
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    assert_eq!(driver.wait().code, 0);
+}
+
+#[test]
+fn a_stage_that_cannot_be_done_again_is_refused_before_anything_is_made() {
+    let env = Env::new("again-refused");
+    let run = delivered(&env);
+    let says = |why: String, part: &str| assert!(why.contains(part), "{part}\n{why}");
+    says(
+        env.again_refused("20200101-000000", "build", &[]),
+        "no run 20200101-000000",
+    );
+    says(
+        env.again_refused(&run, "nowhere", &[]),
+        "no stage `nowhere` started",
+    );
+    // A stage of the factory that this run went past.
+    says(
+        env.again_refused(&run, "review-light", &[]),
+        "no stage `review-light` started",
+    );
+    says(
+        env.again_refused(&run, "build", &["--round", "3"]),
+        "never started in round 3",
+    );
+
+    let yaml = env.factory.join("factory.yaml");
+    let text = fs::read_to_string(&yaml).unwrap();
+    let renamed = text.replace("qa-run", "qa-check");
+    fs::write(
+        &yaml,
+        renamed.replace("stages/qa-check.md", "stages/qa-run.md"),
+    )
+    .unwrap();
+    says(
+        env.again_refused(&run, "qa-run", &[]),
+        "flock-factory 2.0.0 has no stage `qa-run`",
+    );
+    fs::write(&yaml, text).unwrap();
+
+    let inside = env
+        .factory_command(&env.repo, &["run", "again", &run, "build"])
+        .env("CLAUDECODE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(inside.status.code(), Some(2));
+    says(
+        String::from_utf8(inside.stderr).unwrap(),
+        "CLAUDECODE is set",
+    );
+    // Without a stand-in it needs a sync, as every run does.
+    let unsynced = env.run(&["run", "again", &run, "build"]);
+    assert_eq!(unsynced.code, 2);
+    says(unsynced.stderr, "never synced");
+    assert_eq!(
+        fs::read_dir(env.repo.join(".factory/runs"))
+            .unwrap()
+            .count(),
+        1
+    );
+
+    let review = format!("refs/orf/{run}");
+    let log = env.git(&["rev-parse", &review]);
+    env.git(&["update-ref", "-d", &review]);
+    says(env.again_refused(&run, "build", &[]), "review of run");
+    env.git(&["update-ref", &review, log.trim()]);
+
+    env.git(&["branch", "-q", "-D", &format!("factory/{run}")]);
+    env.git(&["reflog", "expire", "--expire=now", "--all"]);
+    env.git(&["gc", "-q", "--prune=now"]);
+    says(
+        env.again_refused(&run, "qa-run", &[]),
+        "is gone from the repository",
+    );
 }

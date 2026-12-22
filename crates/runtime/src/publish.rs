@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::again::own;
 use crate::documents::StartDocuments;
 use crate::event::{AnalyserRan, CheckPurpose, CheckResult, Event, Record};
 use crate::findings::{FindingAt, Findings};
@@ -66,21 +67,37 @@ fn body(
     found: Option<&Findings>,
     published: bool,
 ) -> String {
+    let own = own(records);
+    let records = own.as_slice();
     let starts = starts(records);
     let numbers = numbers(state, records);
 
     let mut body = String::new();
-    let last = state.summaries.last();
+    // A rerun that did not end well has no summary: the last one is of a stage before it.
+    let last = state.summaries.last().filter(|last| {
+        let again = state.again.as_ref();
+        again.is_none_or(|again| last.stage == again.stage && last.round == again.round)
+    });
     if let Some(last) = last {
         let summary = closed(&demote(last.summary.trim(), 3));
         let _ = writeln!(body, "## Summary\n\n{summary}\n");
     }
-    body.push_str(&findings(review, found));
+    // A rerun's log begins with the other run's findings: they are not its own.
+    if state.again.is_none() {
+        body.push_str(&findings(review, found));
+    }
     body.push_str("## Run\n\n");
     if let Some(ticket) = &state.ticket {
         let _ = writeln!(body, "Ticket: {ticket}");
     }
     let _ = writeln!(body, "Run: {}", state.id);
+    if let Some(again) = &state.again {
+        let _ = writeln!(
+            body,
+            "Rerun of: {}, `{}`, round {}",
+            again.run, again.stage, again.round
+        );
+    }
     let _ = writeln!(body, "Cost: {}", numbers.spent);
     if let Some(failure) = &state.failure {
         let _ = writeln!(body, "Failed: {}", failure.trim().replace('\n', " / "));
@@ -545,17 +562,19 @@ fn title_of(input: &str, ticket: Option<&str>) -> String {
 }
 
 /// One start of a worker or of the foreman that has ended, with what its result said it cost.
-struct Start {
+pub(crate) struct Start {
     what: String,
-    cost_usd: Option<f64>,
-    turns: Option<u64>,
+    /// The stage and round of a worker's start.
+    pub(crate) of: Option<(String, u64)>,
+    pub(crate) cost_usd: Option<f64>,
+    pub(crate) turns: Option<u64>,
     /// The worker's own run time, else from its start to its exit record; parallel starts share
     /// the second, which is why the own time comes first.
-    seconds: Option<f64>,
-    denials: Vec<Denial>,
+    pub(crate) seconds: Option<f64>,
+    pub(crate) denials: Vec<Denial>,
 }
 
-fn starts(records: &[Record]) -> Vec<Start> {
+pub(crate) fn starts(records: &[Record]) -> Vec<Start> {
     let mut starts = Vec::new();
     // When each session started.
     let mut began: std::collections::BTreeMap<&str, &str> = Default::default();
@@ -589,6 +608,7 @@ fn starts(records: &[Record]) -> Vec<Start> {
                 }
                 starts.push(Start {
                     what,
+                    of: Some((stage.clone(), *round)),
                     cost_usd: *cost_usd,
                     turns: *turns,
                     seconds: own(*millis).or_else(|| since(&began, session, &record.at)),
@@ -614,6 +634,7 @@ fn starts(records: &[Record]) -> Vec<Start> {
                 }
                 starts.push(Start {
                     what,
+                    of: None,
                     cost_usd: *cost_usd,
                     turns: *turns,
                     seconds: own(*millis).or_else(|| since(&began, session, &record.at)),
@@ -628,7 +649,7 @@ fn starts(records: &[Record]) -> Vec<Start> {
 
 /// Four decimals, since one start of a small model costs a fraction of a cent, without the
 /// zeros past the second.
-fn usd(value: f64) -> String {
+pub(crate) fn usd(value: f64) -> String {
     let text = format!("{value:.4}");
     match text.strip_suffix("00") {
         Some(short) => short.to_string(),
