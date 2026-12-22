@@ -1,5 +1,5 @@
 //! The run directory of DESIGN §3, as files. The driver is the only writer of everything in it
-//! except `answers/`.
+//! except `answers/` and `closed/`.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};

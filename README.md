@@ -11,7 +11,7 @@ Install with `cargo install --path crates/cli --bin factory`.
 ```text
 factory orf …        append, fold, check and export review logs
 factory validate     check a factory tree against the specs
-factory run …        the controller: start, next, done, choose, answer, status
+factory run …        run a ticket or an idea through the factory: start, drive, resume, questions, answer, …
 factory watch        follow a run, and hear when it needs you
 factory sync         put agents, skills and hooks where Claude Code finds them
 factory hook …       entry points for Claude Code hooks
