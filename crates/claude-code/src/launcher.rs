@@ -18,8 +18,16 @@ use crate::lock::verify_worker;
 use crate::pattern::WritePolicy;
 use crate::{CLAUDE_CODE_VERSION, worker_dir};
 
-/// What turns Claude Code's auto memory off for a worker (DESIGN §4).
-pub const AUTO_MEMORY_OFF: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+/// What a worker's Claude Code is told by its environment (DESIGN §4).
+pub const WORKER_ENV: [(&str, &str); 3] = [
+    // Profile §9: nothing but the product's add-ons carries text from one run to the next.
+    ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+    // A worker that ends its turn to wait for a background command has to hand in its result
+    // there and then: a headless session has no later turn.
+    ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
+    // So a command is waited for. Ten minutes, the longest a worker may ask for itself.
+    ("BASH_DEFAULT_TIMEOUT_MS", "600000"),
+];
 
 /// Passed from the driver's environment to a confined worker where set (DESIGN §8): Claude
 /// Code's own ways to sign in. Where it signs in from `~/.claude.json`, as on the machine these
@@ -242,11 +250,10 @@ impl Launcher for ClaudeLauncher {
         };
         let line = self.command_line(&args);
         let mut command = Command::new(&self.program);
-        // Profile §9: nothing but the product's add-ons carries text from one run to the next.
         command
             .args(&args)
             .env_remove("CLAUDECODE")
-            .env(AUTO_MEMORY_OFF.0, AUTO_MEMORY_OFF.1);
+            .envs(WORKER_ENV);
         if let Some(path) = &self.path {
             command.env("PATH", path);
         }

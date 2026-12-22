@@ -185,7 +185,7 @@ The runtime starts each worker in the run's worktree with the stage prompt and i
 | `--session-id <uuid>` | Chosen and recorded by the runtime, new for every launch: Claude Code refuses an id that exists. `claude --resume <id>` opens any worker's session afterwards |
 | `--resume <session-id>` | Instead of `--session-id`, after a question gate: the same session goes on, with your answers on stdin. Every other flag is passed again |
 
-The process gets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, which turns Claude Code's auto memory off: add-ons are the only text that carries from one run to the next (profile §9).
+The process gets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, which turns Claude Code's auto memory off: add-ons are the only text that carries from one run to the next (profile §9). It gets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, so a worker can't put a command in the background: a headless session that ends its turn to wait has to hand in its result at once, and QA once rejected a good ticket that way, with its check still running. `BASH_DEFAULT_TIMEOUT_MS=600000` makes a slow check something it waits for.
 
 It starts in the run's confinement (section 8). Under `bwrap` it gets the base environment there, the variables Claude Code may sign in with where they are set (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`), the secrets the factory names for the worker, each `--env` name of the run, and the launcher's own; nothing else of the driver's. Claude Code signs in from `~/.claude.json`, which stays read-only, and writes its sessions to `~/.claude/projects`, the one folder of the home it may write; its own sandbox stays off.
 

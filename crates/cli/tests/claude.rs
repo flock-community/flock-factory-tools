@@ -369,24 +369,37 @@ fn a_stage_launch_passes_every_flag_and_the_input_on_stdin() {
     assert!(line.contains(&format!("--session-id {SESSION}")), "{line}");
 }
 
-/// Profile §9: add-ons are the only text that carries from one run to the next.
+/// No memory of other runs (profile §9), and nothing in the background: a worker that ends its
+/// turn to wait for a command has no later turn to see it in.
 #[test]
-fn every_launch_turns_claude_codes_auto_memory_off() {
-    assert!(
-        std::env::var_os("CLAUDE_CODE_DISABLE_AUTO_MEMORY").is_none(),
-        "the tests' own environment must not set it"
-    );
+fn every_launch_is_without_auto_memory_and_background_commands() {
+    let told = [
+        ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+        ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
+        ("BASH_DEFAULT_TIMEOUT_MS", "600000"),
+    ];
+    for (name, _) in told {
+        assert!(
+            std::env::var_os(name).is_none(),
+            "the tests' own environment must not set {name}"
+        );
+    }
+    let is_told = |call: &Value| {
+        for (name, value) in told {
+            assert_eq!(call["env"][name], value, "{name}");
+        }
+    };
     let env = Env::new("auto-memory");
     env.synced_in_process();
     let (_, call) = env.launch("builder", json!({}));
-    assert_eq!(call["auto_memory_off"], "1");
+    is_told(&call);
     let resume = Resume {
         session: "c3d1f1a0-5e1b-4f5e-8a77-0d0f2bd1e5a9".into(),
         answers: Vec::new(),
     };
     let request = env.request("writer", Purpose::Stage, Some(resume));
     env.launcher(Limits::default()).launch(&request);
-    assert_eq!(env.calls("writer")[0]["auto_memory_off"], "1");
+    is_told(&env.calls("writer")[0]);
 }
 
 #[test]

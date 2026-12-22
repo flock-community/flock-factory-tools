@@ -28,8 +28,7 @@
 //! set to another code than 0 every call fails with it.
 //!
 //! Called as `claude` it is a fake Claude Code: see [`claude`]. It records `{argv, stdin, cwd,
-//! session, auto_memory_off}` (`auto_memory_off` holds `CLAUDE_CODE_DISABLE_AUTO_MEMORY`) as
-//! the request and plays the same plays; `factory` in the script may be a plain name, found on
+//! session, env}` (`env` holds the variables Claude Code reads its settings from) as the request and plays the same plays; `factory` in the script may be a plain name, found on
 //! the `PATH` the launcher gave it.
 
 use std::fs::{self, OpenOptions};
@@ -217,13 +216,16 @@ fn claude(called: &Path) -> Result<u8, String> {
         .or_else(|| value("--resume"))
         .unwrap_or_default();
     let worktree = std::env::current_dir().map_err(|e| e.to_string())?;
-    let memory = std::env::var("CLAUDE_CODE_DISABLE_AUTO_MEMORY").ok();
+    let env: serde_json::Map<String, Value> = std::env::vars()
+        .filter(|(name, _)| name.starts_with("CLAUDE_CODE_DISABLE_") || name.starts_with("BASH_"))
+        .map(|(name, value)| (name, value.into()))
+        .collect();
     let request = json!({
         "argv": args,
         "stdin": stdin,
         "cwd": worktree,
         "session": session,
-        "auto_memory_off": memory,
+        "env": env,
     });
     let dir = script_path
         .parent()
