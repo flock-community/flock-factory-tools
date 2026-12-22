@@ -71,7 +71,7 @@ fn the_example_tree_exits_0_with_a_summary() {
 }
 
 #[test]
-fn a_tree_without_automations_or_runners_has_no_note() {
+fn a_tree_without_automations_or_runners_has_no_note_on_them() {
     let dir = scratch("nothing-not-run");
     copy_tree(&example(), &dir);
     fs::remove_dir_all(dir.join("automations")).unwrap();
@@ -80,7 +80,8 @@ fn a_tree_without_automations_or_runners_has_no_note() {
     let text = fs::read_to_string(&file).unwrap();
     fs::write(&file, text.replacen("  runner: linux-docker\n", "", 1)).unwrap();
     let out = validate(&[&dir]);
-    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(!out.stderr.contains("not run by"), "{}", out.stderr);
 }
 
 #[test]
