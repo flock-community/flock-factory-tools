@@ -90,7 +90,7 @@ State lives in `.factory/runs/<run-id>/` in the product repo's main checkout. It
 | `factory/` | The factory tree the run was started with, copied at `run start` without `.git` |
 | `synced/` | What `sync` wrote for the workers when the run started, at the same paths: `.factory/sync.lock`, `.factory/workers/<name>/`, `.claude/factory.json` |
 | `addons/` | The accepted add-ons of the commit the run started from, at their paths in the product repository |
-| `../../control/<session>.json` | Per control-room session, how many events of each run it has been shown. Written by the `user-prompt` hook |
+| `../../control/<session>.json` | Per control-room session, how many events of each run it has been shown, written by the `user-prompt` hook, and which waiting items were put off, written by the `post-tool` hook |
 | `worktree/` | The run's git worktree, on the run's branch. Removed when the run is `done` |
 | `result.md` | Written at `done` or `failed`: the last stage's summary, the run's ticket and id, the confinement its workers and checks ran in, every round of every stage, checks, routes, answers, review. The pull request's description |
 
