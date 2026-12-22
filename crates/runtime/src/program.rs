@@ -1,6 +1,7 @@
 //! The seams that run programs: `run` checks through `sh`, and workers through a launcher
 //! program (DESIGN §3, stepping rule 1).
 
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -28,10 +29,53 @@ pub const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
 /// Exit code for a worker program that could not be started, as a shell reports it.
 const NOT_STARTED: i32 = 127;
 
-fn read_all(mut reader: impl Read + Send + 'static) -> JoinHandle<io::Result<Vec<u8>>> {
+/// What is kept of a program's output: its first and its last bytes. All of it is read, so the
+/// program never blocks, but one that prints without end can't fill the memory or the disk.
+#[derive(Clone, Copy)]
+struct Keep {
+    first: usize,
+    last: usize,
+}
+
+/// A check's log, for people: how it began and, above all, how it ended.
+const LOG: Keep = Keep {
+    first: 64 * 1024,
+    last: 1024 * 1024,
+};
+/// A result read as one JSON document. Past this it is cut, and then refused as no JSON: never
+/// taken in part.
+const RESULT: Keep = Keep {
+    first: 32 * 1024 * 1024,
+    last: 0,
+};
+
+fn read_all(mut reader: impl Read + Send + 'static, keep: Keep) -> JoinHandle<io::Result<Vec<u8>>> {
     thread::spawn(move || {
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).map(|_| bytes)
+        let mut kept = Vec::new();
+        reader
+            .by_ref()
+            .take(keep.first as u64)
+            .read_to_end(&mut kept)?;
+        let mut end: VecDeque<u8> = VecDeque::new();
+        let mut dropped = 0;
+        let mut block = vec![0; 64 * 1024];
+        loop {
+            let read = match reader.read(&mut block) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            end.extend(&block[..read]);
+            let over = end.len().saturating_sub(keep.last);
+            end.drain(..over);
+            dropped += over;
+        }
+        if dropped > 0 {
+            kept.extend(format!("\n[factory: {dropped} bytes of output left out]\n").bytes());
+        }
+        kept.extend(end);
+        Ok(kept)
     })
 }
 
@@ -86,8 +130,8 @@ pub fn run_check(request: &CommandRequest, confinement: &Confinement) -> SeamRes
             let _ = stdin.write_all(input.as_bytes());
         });
     }
-    let reading = read_all(reader);
-    let printed = child.stdout.take().map(read_all);
+    let reading = read_all(reader, LOG);
+    let printed = child.stdout.take().map(|out| read_all(out, RESULT));
     let (status, timed_out) = finish(&mut child, limit, None)?;
     let stdout = match printed {
         Some(printed) => String::from_utf8_lossy(&joined(printed)?).into_owned(),
@@ -167,7 +211,7 @@ pub fn run_worker(
             let _ = stdin.write_all(&input);
         });
     }
-    let reading = read_all(stdout);
+    let reading = read_all(stdout, RESULT);
     // Without a start time the pid can't be told from a later process with the same id.
     if let Ok(Some(started)) = PsProcesses.start_time(child.id()) {
         let _ = write_whole(
@@ -315,4 +359,35 @@ fn append_line(path: &Path, line: &str) -> io::Result<()> {
     }
     let mut file: File = OpenOptions::new().append(true).create(true).open(path)?;
     writeln!(file, "{line}")
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    fn check(command: &str) -> CommandResult {
+        let request = CommandRequest {
+            command: command.to_string(),
+            worktree: std::env::temp_dir(),
+            ..CommandRequest::default()
+        };
+        run_check(&request, &Confinement::default()).unwrap()
+    }
+
+    #[test]
+    fn a_check_that_prints_without_measure_keeps_its_start_and_its_end() {
+        let result = check("echo the start; yes noise | head -c 60000000; echo the cause; exit 1");
+        assert!(!result.passed);
+        assert!(result.output.starts_with("the start\nnoise\n"));
+        assert!(result.output.ends_with("the cause\n"));
+        assert!(result.output.len() < 1_200_000, "{}", result.output.len());
+        assert!(result.output.contains("bytes of output left out]\n"));
+    }
+
+    #[test]
+    fn an_ordinary_output_is_kept_whole() {
+        let result = check("seq 1 30000");
+        let whole: String = (1..=30000).map(|n| format!("{n}\n")).collect();
+        assert_eq!(result.output, whole);
+    }
 }

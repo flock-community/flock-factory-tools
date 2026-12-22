@@ -42,6 +42,10 @@ const STOP_POLL: Duration = Duration::from_millis(50);
 
 /// What a failed `run` check passes on (Open Factory Profile §2).
 const TAIL_LINES: usize = 200;
+/// And at most this many characters, with no line longer than the second number: a worker pays
+/// for every one, and a line can hold a whole minified file.
+const TAIL_CHARS: usize = 16_000;
+const LINE_CHARS: usize = 1_000;
 
 /// Everything the driver does outside the run directory.
 #[derive(Clone, Copy)]
@@ -1077,12 +1081,24 @@ fn pretty(result: &LaunchResult) -> String {
 }
 
 fn tail(output: &str) -> String {
-    let lines: Vec<&str> = output.lines().collect();
-    let from = lines.len().saturating_sub(TAIL_LINES);
-    lines[from..]
-        .iter()
-        .map(|line| format!("{line}\n"))
-        .collect()
+    let mut lines: Vec<String> = Vec::new();
+    let mut size = 0;
+    for line in output.lines().rev().take(TAIL_LINES) {
+        let long = line.chars().count().saturating_sub(LINE_CHARS);
+        let line = match long {
+            0 => format!("{line}\n"),
+            _ => {
+                let start: String = line.chars().take(LINE_CHARS).collect();
+                format!("{start} [{long} more characters]\n")
+            }
+        };
+        size += line.chars().count();
+        if size > TAIL_CHARS {
+            break;
+        }
+        lines.push(line);
+    }
+    lines.into_iter().rev().collect()
 }
 
 impl Driver<'_> {
@@ -1226,5 +1242,30 @@ impl Driver<'_> {
                 ended.insert(held.pid);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tail_tests {
+    use super::*;
+
+    #[test]
+    fn the_end_of_a_long_output_is_what_a_worker_reads() {
+        let many: String = (0..5000).map(|n| format!("line {n}\n")).collect();
+        let cut = tail(&many);
+        assert_eq!(cut.lines().count(), TAIL_LINES);
+        assert!(cut.ends_with("line 4999\n"));
+
+        let wide = format!("{}\n", "é".repeat(500)).repeat(200);
+        let cut = tail(&format!("{wide}the cause\n"));
+        assert!(cut.chars().count() <= TAIL_CHARS, "{}", cut.chars().count());
+        assert!(cut.ends_with("the cause\n"));
+    }
+
+    #[test]
+    fn one_giant_line_does_not_hide_the_lines_around_it() {
+        let cut = tail(&format!("before\n{}\nafter\n", "x".repeat(3_000_000)));
+        assert!(cut.starts_with("before\nxxx"));
+        assert!(cut.contains(" [2999000 more characters]\nafter\n"), "{cut}");
     }
 }
