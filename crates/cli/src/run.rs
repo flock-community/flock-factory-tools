@@ -493,6 +493,12 @@ fn start(
     ticket: Option<&str>,
     isolation: &Isolation,
 ) -> Result<u8, Fail> {
+    if let Ok(Some(note)) = std::env::current_dir()
+        .map_err(Into::into)
+        .and_then(|here| runtime::other_checkout(&here))
+    {
+        eprintln!("note: {note}");
+    }
     let repo = product()?;
     // Read without judging: `synced_for_start` says what is wrong with the records.
     let recorded = claude_code::recorded_factory_path(&repo);

@@ -1093,6 +1093,24 @@ fn gitleaks_decides_by_its_exit_code() {
 }
 
 #[test]
+fn doctor_says_which_checkout_it_looks_at_from_another_worktree() {
+    let env = Env::passing("other-worktree");
+    let other = env.root.join("other");
+    let path = other.to_str().unwrap();
+    env.git(&["worktree", "add", "-q", "-b", "topic", path]);
+    let args = ["doctor", "--offline", "--no-run"];
+    let (_, _, stderr) = env.factory_in(&other, &args);
+    let main = env.repo.canonicalize().unwrap();
+    assert!(
+        stderr.contains("note: this is another worktree")
+            && stderr.contains(main.to_str().unwrap()),
+        "{stderr}"
+    );
+    let (_, _, stderr) = env.factory(&args);
+    assert!(!stderr.contains("another worktree"), "{stderr}");
+}
+
+#[test]
 fn doctor_needs_a_git_repository_and_a_factory() {
     let env = Env::empty("usage");
     let outside = env.root.join("not-a-repo");

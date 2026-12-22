@@ -14,7 +14,11 @@ fn repository(repo: Option<PathBuf>) -> Result<PathBuf, Fail> {
         Some(repo) => repo,
         None => std::env::current_dir().map_err(|e| Fail::usage(e.to_string()))?,
     };
-    runtime::product_repo(&here).map_err(|e| Fail::usage(e.to_string()))
+    let repo = runtime::product_repo(&here).map_err(|e| Fail::usage(e.to_string()))?;
+    if let Ok(Some(note)) = runtime::other_checkout(&here) {
+        eprintln!("note: {note}");
+    }
+    Ok(repo)
 }
 
 fn load(dir: &Path) -> Result<Factory, Fail> {

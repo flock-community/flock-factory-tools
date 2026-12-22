@@ -40,7 +40,7 @@ pub use event::{AnalyserRan, CheckPurpose, CheckResult, Event, Record, StartMode
 pub use findings::{FindingAt, Findings, ProposedCheck};
 pub use git::{
     GitWorkspace, RefReview, check_identity, exclude_run_directory, files_at, head_commit,
-    product_repo,
+    other_checkout, product_repo,
 };
 pub use input::{
     ADDONS, CHANGE_CHARS, REVIEW_BODY_CHARS, REVIEW_THREADS, answers_input, choice_input,

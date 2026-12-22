@@ -47,6 +47,22 @@ pub fn product_repo(dir: &Path) -> SeamResult<PathBuf> {
     }
 }
 
+/// What to tell a person who stands in another worktree than the main checkout: everything here
+/// starts from that one's commit and not from theirs.
+pub fn other_checkout(dir: &Path) -> SeamResult<Option<String>> {
+    let repo = product_repo(dir)?;
+    let here = git(dir, &["rev-parse", "--show-toplevel"])?;
+    if PathBuf::from(here.trim()).canonicalize()? == repo.canonicalize()? {
+        return Ok(None);
+    }
+    let at = git(&repo, &["log", "-1", "--format=%h %s"])?;
+    Ok(Some(format!(
+        "this is another worktree: a run starts from the main checkout {}, at {}",
+        repo.display(),
+        at.trim()
+    )))
+}
+
 /// Adds `.factory/` to the repository's `info/exclude`, once.
 pub fn exclude_run_directory(repo: &Path) -> SeamResult<()> {
     let path = git(repo, &["rev-parse", "--git-path", "info/exclude"])?;
