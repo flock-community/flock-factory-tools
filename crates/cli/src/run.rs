@@ -654,12 +654,10 @@ pub(crate) fn create_run(repo: &Path, s: &Starting<'_>) -> Result<(String, bool)
     // A rerun's worktree gets the synced files as they are, so a change can be tried uncommitted.
     let synced = synced_for_start(repo, s.factory, s.again.is_none())?;
     let seam = |e: runtime::SeamError| Fail::usage(e.to_string());
-    let commit = match s.again {
-        Some(rerun) => rerun.base.clone(),
-        None => runtime::start_commit(repo, None).map_err(start_failed)?,
-    };
-    // Refused before anything is written; `runtime::start` reads them again at the same commit.
-    runtime::addons_at(repo, &commit, s.factory).map_err(start_failed)?;
+    let head = runtime::start_commit(repo, None).map_err(start_failed)?;
+    let commit = s.again.map_or(&head, |rerun| &rerun.base).clone();
+    // Refused before anything is written; `runtime::start` reads them again at the same commits.
+    runtime::addons_at(repo, &head, s.factory).map_err(start_failed)?;
     runtime::documents_at(repo, &commit, s.factory, s.input).map_err(start_failed)?;
     // DESIGN §3: after `run start` a run reads nothing that can change under it.
     let keep = runtime::Keep {
@@ -1059,7 +1057,9 @@ fn again(run: &str, stage: &str, round: Option<u64>, how: LaunchArgs) -> Result<
             isolation: &rerun.run.isolation,
             again: Some(&rerun),
         },
-    )?;
+    )
+    // Here 1 says that the stage failed.
+    .map_err(|Fail(_, message)| Fail::usage(message))?;
     println!("{id}");
     let store = Store::open(runs_dir(&repo).join(&id));
     let state = store.state()?;

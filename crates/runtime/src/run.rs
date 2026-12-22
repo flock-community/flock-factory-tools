@@ -320,7 +320,7 @@ pub fn start(
     commit: &str,
     clock: &dyn Clock,
 ) -> Result<Store, Error> {
-    let kept = kept_at(new, repo, commit)?;
+    let kept = kept_at(new, repo, commit, commit)?;
     let store = create(
         runs,
         &NewRun {
@@ -339,13 +339,14 @@ pub fn start(
     Ok(store)
 }
 
-/// What the run keeps, with what the product gives its workers at `commit`.
-fn kept_at(new: &NewRun<'_>, repo: &Path, commit: &str) -> Result<Option<Keep>, Error> {
+/// What the run keeps, with what the product gives its workers: the documents at `commit`, the
+/// add-ons at `told`.
+fn kept_at(new: &NewRun<'_>, repo: &Path, commit: &str, told: &str) -> Result<Option<Keep>, Error> {
     let Some(keep) = new.keep else {
         return Ok(None);
     };
     Ok(Some(Keep {
-        addons: addons_at(repo, commit, new.factory)?,
+        addons: addons_at(repo, told, new.factory)?,
         documents: documents_at(repo, commit, new.factory, new.input)?,
         ..keep.clone()
     }))
@@ -362,8 +363,9 @@ pub fn start_again(
     prepare: &dyn Fn(&Path) -> Result<(), SeamError>,
     clock: &dyn Clock,
 ) -> Result<Store, Error> {
-    // The product's part is that of the old run's beginning, as it was for that run.
-    let kept = kept_at(new, repo, &rerun.base)?;
+    // The product's documents are its code's, so of then. Its add-ons are part of what a worker is
+    // told, as the factory's own text is, so of now: a lesson can be tried before a run has it.
+    let kept = kept_at(new, repo, &rerun.base, &start_commit(repo, None)?)?;
     let mut after = rerun.carried.clone();
     after.push(Record {
         at: clock.now(),

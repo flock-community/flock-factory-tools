@@ -4551,6 +4551,37 @@ fn a_stage_done_again_is_judged_by_todays_factory() {
 }
 
 #[test]
+fn a_stage_done_again_is_told_the_add_ons_of_now() {
+    let env = Env::with_addons("again-addons");
+    let run = delivered(&env);
+    let before = env.untouched(&run);
+    env.plays(json!({}));
+    let lesson = "factory/stages/qa-run/lesson-01-other-version.md";
+    env.commit_files(&[
+        (
+            lesson,
+            &addon("accepted", &format!("run: {run}\n"), "Try another version."),
+        ),
+        ("docs/later.md", "Written after the run.\n"),
+    ]);
+
+    let (output, id) = env.again(&run, "qa-run", &[]);
+    assert_eq!(output.code, 0, "{}\n{}", output.stdout, output.stderr);
+    let input = env.input_as(&id, &run, "qa-run-1");
+    assert!(input.contains("Try another version."), "{input}");
+    let old = env.input_as(&run, &run, "qa-run-1");
+    assert!(!old.contains("Try another version."), "{old}");
+    assert!(env.run_dir(&id).join("addons").join(lesson).is_file());
+    // The code is that of then: neither the lesson's file nor anything else came with it.
+    assert_eq!(env.state(&id)["again"]["head"], env.state(&run)["head"]);
+    assert_eq!(env.untouched(&run), before);
+
+    env.commit_files(&[(lesson, "no header\n")]);
+    let refused = env.again_refused(&run, "qa-run", &[]);
+    assert!(refused.contains(lesson), "{refused}");
+}
+
+#[test]
 fn a_stage_done_again_measures_the_code_anew() {
     let env = Env::new("again-analyse");
     env.analysing(
