@@ -4,8 +4,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use profile::{Check, HiddenTests};
-use runtime::{CommandRequest, Commands, Ending, Isolation, ItemKind, Store};
+use profile::{Check, Factory, HiddenTests};
+use runtime::{
+    CommandRequest, Commands, Ending, Findings, Isolation, ItemKind, RefReview, Review, Store,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -66,6 +68,10 @@ pub struct TrialResult {
     pub checks: Vec<CheckOutcome>,
     /// What each stage start was given.
     pub addons: Vec<StartAddons>,
+    /// What the run's reviews found, and what could have caught it. A result from before it was
+    /// counted has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings: Option<Findings>,
     /// The product's clone the run ran in.
     pub clone: PathBuf,
     /// The run's directory: its events, state and `result.md`.
@@ -144,7 +150,21 @@ pub(crate) fn commit_sync(clone: &Path, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// How the run in `run_dir` ended, with its numbers; the checks are added by [`check`].
+/// What the reviews of the run of `factory` in `run_dir` found, by the log its clone holds.
+pub(crate) fn findings(
+    run_dir: &Path,
+    factory: &Factory,
+    clone: &Path,
+) -> Result<Findings, String> {
+    let run = Store::open(run_dir).state().map_err(|e| e.to_string())?.id;
+    let log = RefReview::new(clone, &run)
+        .and_then(|review| review.read())
+        .map_err(|e| format!("the review of {run}: {e}"))?;
+    Ok(Findings::of(factory, &log))
+}
+
+/// How the run in `run_dir` ended, with its numbers; the checks are added by [`check`], what was
+/// found by [`findings`].
 pub(crate) fn read_run(
     run_dir: &Path,
     task: &str,
@@ -203,6 +223,7 @@ pub(crate) fn read_run(
                     addons: a.addons,
                 })
                 .collect(),
+            findings: None,
             clone: clone.to_path_buf(),
             run: run_dir.to_path_buf(),
             isolation: Some(state.isolation.clone()),

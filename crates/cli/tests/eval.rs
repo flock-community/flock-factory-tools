@@ -241,6 +241,43 @@ impl Env {
         self.plays(json!({ "builder": [ { "write": { "src/built.txt": "built\n" } } ] }));
     }
 
+    /// The factory's reviewer has a verdict to give, and its writer says what could have caught
+    /// what the reviewer found and saw fixed: five a trial, four a checker's.
+    fn classifies(&self) {
+        self.edit(
+            "factory.yaml",
+            "with `factory review append`.\n      to: end\n",
+            "with `factory review append`.\n      x-review: true\n      to: classify\n\n    \
+             classify:\n      worker: writer\n      prompt: Say what could have caught each \
+             finding.\n      x-classify: true\n      to: end\n",
+        );
+        let mut found = Vec::new();
+        let mut tags = Vec::new();
+        for n in 1..=5 {
+            let id = format!("f-{n}");
+            found.push(
+                json!({ "type": "comment", "comment": { "id": id, "kind": "issue",
+                "blocking": false, "path": "src/built.txt", "side": "RIGHT", "line": 1,
+                "body": "Wrong." } }),
+            );
+            found.push(json!({ "type": "status", "comment": id, "status": "resolved" }));
+            let tag = match n {
+                5 => json!({ "id": "catcher/test", "reason": "An empty file." }),
+                4 => json!({ "id": "catcher/architecture-test", "reason": "Why.",
+                             "x_rule": { "rule": "no-cycle", "file": "Arch.kt" } }),
+                _ => json!({ "id": "catcher/lint", "reason": "Why.",
+                             "x_rule": { "rule": "NoWrong", "file": "lint.yml" } }),
+            };
+            tags.push(json!({ "type": "tag", "target": format!("comment:{id}"), "tag": tag }));
+        }
+        found.push(json!({ "type": "review", "review": { "id": "r-1", "verdict": "APPROVE" } }));
+        self.plays(json!({
+            "builder": [ { "write": { "src/built.txt": "built\n" } } ],
+            "reviewer": [ { "orf": found } ],
+            "writer": [ { "orf": tags } ],
+        }));
+    }
+
     /// Two versions: `1.0.0`, and `1.1.0` with another builder prompt.
     fn two_versions(&self) -> (String, String) {
         let base = self.commit("1.0.0");
@@ -987,4 +1024,61 @@ fn a_result_kept_from_another_confinement_is_run_again() {
         "{}",
         old.2
     );
+}
+
+#[test]
+fn the_report_counts_what_was_found_and_what_could_have_caught_it() {
+    let env = Env::new("findings");
+    env.classifies();
+    let (base, head) = env.two_versions();
+    let first = env.eval(&["--base", &base, "--head", &head]);
+    ok(&first);
+    assert!(
+        first.1.contains(
+            "| 5.0/5.0/0.0 |\n\n## Findings\n\n\
+             - base: 10 raised, 10 fixed, 0 open. Fixed by catcher: lint 6, architecture-test 2, \
+             test 2. **Checkable share 0.80** (8 of 10). The gate comes before the reviewers: add \
+             these checks first.\n  \
+             - lint: `NoWrong` in `lint.yml`, for 6 findings\n  \
+             - architecture-test: `no-cycle` in `Arch.kt`, for 2 findings\n\
+             - head: 10 raised, "
+        ),
+        "{}",
+        first.1
+    );
+    for result in env.results() {
+        assert_eq!(result["findings"]["raised"], 5);
+        assert_eq!(result["findings"]["fixed"], 5);
+        assert_eq!(result["findings"]["open"], 0);
+        assert_eq!(
+            result["findings"]["catchers"],
+            json!({ "architecture-test": 1, "lint": 3, "test": 1 })
+        );
+    }
+    assert_eq!(env.report()["findings"]["head"]["checkable_share"], 0.8);
+
+    // A result kept from before this was counted is still one: it is said, and nothing runs.
+    let starts = env.starts("builder");
+    let verdict = env.report()["verdict"].clone();
+    for file in fs::read_dir(env.out.join("trials")).unwrap().flatten() {
+        let mut result: Value =
+            serde_json::from_str(&fs::read_to_string(file.path()).unwrap()).unwrap();
+        if result["trial"] == 2 {
+            result.as_object_mut().unwrap().remove("findings");
+            fs::write(file.path(), result.to_string()).unwrap();
+        }
+    }
+    let old = env.eval(&["--base", &base, "--head", &head]);
+    ok(&old);
+    assert_eq!(env.starts("builder"), starts);
+    assert!(
+        old.1.contains(
+            "(4 of 5). Too few to tell whether the gate comes before the reviewers: that takes 10 \
+             fixed findings with a catcher. Not in these numbers: 1 trial kept from before \
+             findings were counted.\n"
+        ),
+        "{}",
+        old.1
+    );
+    assert_eq!(verdict, env.report()["verdict"]);
 }

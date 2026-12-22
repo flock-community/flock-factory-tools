@@ -20,7 +20,10 @@ use profile::{AcceptRule, Check, Factory, SuiteTarget, Task};
 use runtime::{Commands, Isolation};
 
 pub use ground::Ground;
-pub use report::{Report, Stats, TaskRow, Trial, Verdict, Version, rule_name, verdict};
+pub use report::{
+    Found, FoundMeans, FoundPerVersion, Proposed, Report, Stats, TaskRow, Trial, Verdict, Version,
+    rule_name, verdict,
+};
 pub use trial::{CheckOutcome, StartAddons, TrialResult};
 pub use version::Ref;
 
@@ -349,6 +352,18 @@ pub fn evaluate(
         commit: s.commit.clone(),
         factory: format!("{} {}", s.factory.name, s.factory.version),
     };
+    let found = |version: &str| {
+        Found::of(
+            listed
+                .iter()
+                .filter(|t| t.version == version)
+                .map(|t| &t.result),
+        )
+    };
+    let findings = FoundPerVersion {
+        base: found("base"),
+        head: found("head"),
+    };
     let report = Report {
         factory: factory_dir.display().to_string(),
         suite: slug,
@@ -357,6 +372,7 @@ pub fn evaluate(
         base: side(&versions[0]),
         head: side(&versions[1]),
         tasks: rows,
+        findings,
         trials: listed,
         verdict,
     };
@@ -471,6 +487,7 @@ fn run_trial(
     let run_dir = runner.run(&side.dir, &side.factory, &clone, stage, &task.task.prompt)?;
     let (mut result, branch) =
         trial::read_run(&run_dir, &task.task.slug, number, identity, &clone)?;
+    result.findings = Some(trial::findings(&run_dir, &side.factory, &clone)?);
     if let Some(branch) = branch {
         let hidden = task
             .task

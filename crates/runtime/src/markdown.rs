@@ -79,7 +79,7 @@ pub(crate) fn fence(text: &str, least: usize) -> String {
 /// notifies nobody and no HTML tag or comment opens, by a character of no width after the `@`,
 /// the `<` and the `&` of a character's number. Also in code, where it can't be seen either:
 /// telling for certain what GitHub takes for code is what would go wrong.
-pub(crate) fn harmless(text: &str) -> String {
+pub fn harmless(text: &str) -> String {
     const NO_WIDTH: char = '\u{200b}';
     let mut out = String::with_capacity(text.len());
     let mut before: Option<char> = None;
@@ -110,7 +110,7 @@ pub(crate) fn harmless(text: &str) -> String {
 
 /// `text` as a code span of one line, whatever it holds: white space as single spaces, cut at
 /// `most` characters, and without the characters that turn the direction of what follows.
-pub(crate) fn code(text: &str, most: usize) -> String {
+pub fn code(text: &str, most: usize) -> String {
     let turns = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     let text: String = text
         .chars()

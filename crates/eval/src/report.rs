@@ -1,9 +1,11 @@
 //! The eval's report: per task and version the numbers, the trials that did not pass, and the
 //! verdict by `x-learning.accept.rule` (profile §8).
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use profile::AcceptRule;
+use profile::{AcceptRule, Catcher};
+use runtime::{code, harmless};
 use serde::{Deserialize, Serialize};
 
 use crate::trial::TrialResult;
@@ -11,6 +13,12 @@ use crate::trial::TrialResult;
 /// Lines of a failed check's output the markdown shows; `report.json` and the trial's own file
 /// have more.
 const MARKDOWN_LINES: usize = 15;
+/// Characters of a proposed check's rule or file the markdown shows.
+const WORD_CHARS: usize = 200;
+/// Fixed findings with a catcher from which the checkable share says something.
+const ENOUGH: u64 = 10;
+/// The checkable share, in tenths, from which the gate comes before the reviewers.
+const GATE_FIRST_TENTHS: u64 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
@@ -22,6 +30,9 @@ pub struct Report {
     pub base: Version,
     pub head: Version,
     pub tasks: Vec<TaskRow>,
+    /// What the trials' reviews found. The verdict does not look at it.
+    #[serde(default)]
+    pub findings: FoundPerVersion,
     /// Every trial, in the order they ran or were found.
     pub trials: Vec<Trial>,
     pub verdict: Verdict,
@@ -57,12 +68,207 @@ pub struct Stats {
     pub cost_usd: f64,
     pub turns: f64,
     pub minutes: f64,
+    /// Over the trials that counted them; none when no trial did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings: Option<FoundMeans>,
+}
+
+/// The means of a trial's findings.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct FoundMeans {
+    pub raised: f64,
+    pub fixed: f64,
+    pub open: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct FoundPerVersion {
+    pub base: Found,
+    pub head: Found,
+}
+
+/// What the reviews found in all trials of one version, and what could have caught it
+/// (profile §11 and §14).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Found {
+    /// Trials whose findings were counted.
+    pub trials: u64,
+    /// Trials kept from before they were counted: in none of the numbers.
+    pub uncounted: u64,
+    pub raised: u64,
+    pub fixed: u64,
+    pub open: u64,
+    /// Closed without a fix.
+    pub wontfix: u64,
+    /// The fixed ones by catcher, by the tag's id without `catcher/`.
+    pub catchers: BTreeMap<String, u64>,
+    /// Of the fixed ones with a catcher, the share a checker could have caught.
+    pub checkable_share: Option<f64>,
+    /// The checks the fixed findings ask for, the most frequent first.
+    pub proposed: Vec<Proposed>,
+}
+
+/// A check some trials' findings ask for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Proposed {
+    pub kind: String,
+    pub rule: String,
+    pub file: String,
+    /// The fixed findings it would have caught.
+    pub findings: u64,
+}
+
+impl Found {
+    pub fn of<'a>(results: impl IntoIterator<Item = &'a TrialResult>) -> Found {
+        let mut sum = Found::default();
+        let mut proposed: BTreeMap<(&str, &str, &str), u64> = BTreeMap::new();
+        for result in results {
+            let Some(found) = &result.findings else {
+                sum.uncounted += 1;
+                continue;
+            };
+            sum.trials += 1;
+            sum.raised += found.raised;
+            sum.fixed += found.fixed;
+            sum.open += found.open;
+            sum.wontfix += found.wontfix;
+            for (catcher, count) in &found.catchers {
+                *sum.catchers.entry(catcher.clone()).or_default() += count;
+            }
+            for check in &found.proposed {
+                *proposed
+                    .entry((&check.kind, &check.rule, &check.file))
+                    .or_default() += check.findings.len() as u64;
+            }
+        }
+        sum.proposed = proposed
+            .into_iter()
+            .map(|((kind, rule, file), findings)| Proposed {
+                kind: kind.into(),
+                rule: rule.into(),
+                file: file.into(),
+                findings,
+            })
+            .collect();
+        // Stable: by kind, rule and file where the count is the same.
+        sum.proposed
+            .sort_by_key(|check| std::cmp::Reverse(check.findings));
+        let classified = sum.classified();
+        sum.checkable_share = (classified > 0).then(|| sum.checkable() as f64 / classified as f64);
+        sum
+    }
+
+    /// The fixed findings with a catcher.
+    fn classified(&self) -> u64 {
+        self.catchers.values().sum()
+    }
+
+    /// Those a checker could have caught.
+    fn checkable(&self) -> u64 {
+        Catcher::ALL
+            .into_iter()
+            .filter(|catcher| matches!(catcher, Catcher::Checker(_)))
+            .filter_map(|catcher| self.catchers.get(catcher.word()))
+            .sum()
+    }
+
+    /// What the checkable share says about where to work next, when it says something.
+    pub fn advice(&self) -> Option<String> {
+        let (checkable, classified) = (self.checkable(), self.classified());
+        if classified == 0 {
+            None
+        } else if classified < ENOUGH {
+            Some(format!(
+                "Too few to tell whether the gate comes before the reviewers: that takes {ENOUGH} \
+                 fixed findings with a catcher."
+            ))
+        } else if checkable * 10 >= classified * GATE_FIRST_TENTHS {
+            Some("The gate comes before the reviewers: add these checks first.".into())
+        } else {
+            None
+        }
+    }
+
+    /// Its lines in the markdown; none when there is nothing to say.
+    fn lines(&self, version: &str) -> String {
+        let mut out = String::new();
+        if self.raised == 0 && self.uncounted == 0 {
+            return out;
+        }
+        let _ = write!(
+            out,
+            "- {version}: {} raised, {} fixed, {} open",
+            self.raised, self.fixed, self.open
+        );
+        if self.wontfix > 0 {
+            let _ = write!(out, ", {} closed without a fix", self.wontfix);
+        }
+        out.push('.');
+        let classified = self.classified();
+        if let Some(share) = self.checkable_share {
+            let mut by: Vec<String> = Catcher::ALL
+                .into_iter()
+                .filter_map(|catcher| {
+                    let count = self.catchers.get(catcher.word())?;
+                    Some(format!("{} {count}", catcher.word()))
+                })
+                .collect();
+            if self.fixed > classified {
+                by.push(format!("not classified {}", self.fixed - classified));
+            }
+            let _ = write!(
+                out,
+                " Fixed by catcher: {}. **Checkable share {}** ({} of {classified}).",
+                by.join(", "),
+                rate(share),
+                self.checkable()
+            );
+        } else if self.fixed > 0 {
+            out.push_str(" None of the fixed ones is classified.");
+        }
+        if let Some(advice) = self.advice() {
+            let _ = write!(out, " {advice}");
+        }
+        if self.uncounted > 0 {
+            let _ = write!(
+                out,
+                " Not in these numbers: {} kept from before findings were counted.",
+                trials(self.uncounted)
+            );
+        }
+        out.push('\n');
+        let word = |text: &str| harmless(&code(text, WORD_CHARS));
+        for check in &self.proposed {
+            let _ = writeln!(
+                out,
+                "  - {}: {} in {}, for {} finding{}",
+                check.kind,
+                word(&check.rule),
+                word(&check.file),
+                check.findings,
+                if check.findings == 1 { "" } else { "s" }
+            );
+        }
+        out
+    }
+}
+
+fn trials(count: u64) -> String {
+    format!("{count} trial{}", if count == 1 { "" } else { "s" })
 }
 
 impl Stats {
     pub fn of<'a>(results: impl IntoIterator<Item = &'a TrialResult>) -> Stats {
         let mut stats = Stats::default();
+        let mut found = FoundMeans::default();
+        let mut counted = 0.0;
         for result in results {
+            if let Some(findings) = &result.findings {
+                counted += 1.0;
+                found.raised += findings.raised as f64;
+                found.fixed += findings.fixed as f64;
+                found.open += findings.open as f64;
+            }
             stats.trials += 1;
             stats.passed += u64::from(result.passed);
             stats.restarts += result.restarts as f64;
@@ -80,6 +286,11 @@ impl Stats {
             stats.turns /= n;
             stats.minutes /= n;
         }
+        stats.findings = (counted > 0.0).then(|| FoundMeans {
+            raised: found.raised / counted,
+            fixed: found.fixed / counted,
+            open: found.open / counted,
+        });
         stats
     }
 }
@@ -225,14 +436,14 @@ impl Report {
         let _ = writeln!(out, "{line}\n");
         let _ = writeln!(
             out,
-            "| Task | Version | Passed | Restarts | Escalations | Cost (USD) | Turns | Minutes |"
+            "| Task | Version | Passed | Restarts | Escalations | Cost (USD) | Turns | Minutes | Findings raised/fixed/open |"
         );
-        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|");
+        let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|");
         for row in &self.tasks {
             for (name, s) in [("base", &row.base), ("head", &row.head)] {
                 let _ = writeln!(
                     out,
-                    "| {} | {name} | {}/{} ({}) | {:.1} | {:.1} | {:.2} | {:.1} | {:.1} |",
+                    "| {} | {name} | {}/{} ({}) | {:.1} | {:.1} | {:.2} | {:.1} | {:.1} | {} |",
                     row.task,
                     s.passed,
                     s.trials,
@@ -241,9 +452,17 @@ impl Report {
                     s.escalations,
                     s.cost_usd,
                     s.turns,
-                    s.minutes
+                    s.minutes,
+                    s.findings.as_ref().map_or_else(
+                        || "not counted".to_string(),
+                        |f| format!("{:.1}/{:.1}/{:.1}", f.raised, f.fixed, f.open)
+                    )
                 );
             }
+        }
+        let found = self.findings.base.lines("base") + &self.findings.head.lines("head");
+        if !found.is_empty() {
+            let _ = write!(out, "\n## Findings\n\n{found}");
         }
         let failed: Vec<&Trial> = self.trials.iter().filter(|t| !t.result.passed).collect();
         let _ = writeln!(out, "\n## Did not pass\n");
@@ -409,6 +628,68 @@ mod tests {
             assert_eq!(verdict.worse, worse, "{rule:?} {rows:?}");
             assert_eq!(verdict.rule, rule_name(rule));
         }
+    }
+
+    /// A version whose trials' fixed findings had these catchers.
+    fn found(catchers: &[(&str, u64)]) -> Found {
+        let catchers: BTreeMap<String, u64> = catchers
+            .iter()
+            .map(|(word, count)| (word.to_string(), *count))
+            .collect();
+        let classified: u64 = catchers.values().sum();
+        let mut found = Found {
+            trials: 1,
+            raised: classified,
+            fixed: classified,
+            catchers,
+            ..Found::default()
+        };
+        found.checkable_share =
+            (classified > 0).then(|| found.checkable() as f64 / classified as f64);
+        found
+    }
+
+    #[test]
+    fn the_checkable_share_says_when_the_gate_comes_first() {
+        const FIRST: &str = "The gate comes before";
+        const FEW: &str = "Too few to tell";
+        for (catchers, says) in [
+            (vec![("lint", 1), ("coverage", 2), ("test", 7)], Some(FIRST)),
+            (
+                vec![("static-analysis", 2), ("test", 5), ("review", 3)],
+                None,
+            ),
+            // 0.29…: not rounded up to 0.3.
+            (vec![("architecture-test", 5), ("review", 12)], None),
+            (vec![("lint", 9)], Some(FEW)),
+            (vec![("test", 1)], Some(FEW)),
+            (vec![], None),
+        ] {
+            let advice = found(&catchers).advice();
+            assert_eq!(advice.is_some(), says.is_some(), "{catchers:?}: {advice:?}");
+            assert!(
+                advice
+                    .unwrap_or_default()
+                    .starts_with(says.unwrap_or_default()),
+                "{catchers:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_proposed_check_is_one_line_whatever_its_worker_wrote() {
+        let mut found = found(&[("lint", 1)]);
+        found.proposed = vec![Proposed {
+            kind: "lint".into(),
+            rule: "a`b\n## @ann".into(),
+            file: "x.yml".into(),
+            findings: 1,
+        }];
+        let lines = found.lines("head");
+        assert_eq!(
+            lines.lines().nth(1).unwrap(),
+            "  - lint: ``a`b ## @\u{200b}ann`` in `x.yml`, for 1 finding"
+        );
     }
 
     #[test]

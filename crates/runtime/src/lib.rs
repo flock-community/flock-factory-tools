@@ -47,6 +47,7 @@ pub use input::{
     render_causes, review_input, run_context, stage_ending, stage_input, stage_input_with,
     tag_text,
 };
+pub use markdown::{code, harmless};
 pub use program::{
     CHECK_TIMEOUT, ConfinedCommands, INTERRUPT_GRACE, ProgramLauncher, ShellCommands,
     WORKER_TIMEOUT, WorkerRun, not_started, run_check, run_worker,
