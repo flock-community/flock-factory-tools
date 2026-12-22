@@ -4,7 +4,9 @@ Tools that run the Flock software factory: runtime CLI, Open Review Format tool,
 
 They run factories defined with [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) v0.2.0 + [Open Factory Profile](https://github.com/flock-community/open-factory-profile) 0.1, and record reviews in [Open Review Format](https://github.com/flock-community/open-review-format) 0.1. The factory itself lives in [flock-factory](https://github.com/flock-community/flock-factory).
 
-Status: **design only**. Read [DESIGN.md](DESIGN.md); implementation follows its milestones M1–M7.
+Status: in use on its first product. [DESIGN.md](DESIGN.md) says how it works and what is not built yet.
+
+Install with `cargo install --path crates/cli --bin factory`.
 
 ```text
 factory orf …        append, fold, check and export review logs
