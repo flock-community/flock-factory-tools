@@ -10,6 +10,7 @@ A profile of the [Open Factory Spec](https://github.com/warpdotdev/open-factory-
 - versions for the factory, its workers and its skills, and a changelog;
 - a learning loop: lessons become pull requests on the factory, accepted only when the eval holds;
 - product add-ons: text a product adds to the factory's prompts, loaded by the runtime;
+- the size of a ticket: counted by the runtime, never estimated by a worker;
 - documents: the product's decisions, glossary and specifications in a worker's context, whole, put there by the runtime;
 - stacks: the checks a product on a stack must have, verified by the runtime;
 - analysers: commands without a model that state facts about each hunk before a stage's worker starts, and checks on those facts;
@@ -23,7 +24,7 @@ Everything is an OFS `x-` extension, so a factory using this profile is still a 
 
 `factory.yaml` declares `x-profile: "open-factory-profile@0.1"`.
 
-A runtime that implements this profile MUST enforce every profile key that governs a run (checks, stage, gate and edge keys, analysers, skill sources, add-ons, documents, hooks), or reject the run before any worker starts. `x-learning` and the benchmark keys govern how the factory changes, not a run; `x-stacks` governs a product repository, not a run. A runtime that doesn't implement it will ignore the `x-` keys (OFS lets it), so authors SHOULD back their most important checks with [hooks](#10-hook-format-claude-code) as well, which OFS runtimes must enforce or reject.
+A runtime that implements this profile MUST enforce every profile key that governs a run (checks, stage, gate and edge keys, analysers, skill sources, add-ons, documents, size of a ticket, hooks), or reject the run before any worker starts. `x-learning` and the benchmark keys govern how the factory changes, not a run; `x-stacks` governs a product repository, not a run. A runtime that doesn't implement it will ignore the `x-` keys (OFS lets it), so authors SHOULD back their most important checks with [hooks](#10-hook-format-claude-code) as well, which OFS runtimes must enforce or reject.
 
 ## 2. Checks
 
@@ -37,6 +38,7 @@ A **check** is evaluated by the runtime, never by a worker. One of:
 | `{ orf: { tagBelow: { id: "<tag>", value: <0–1> } } }` | The tag has at least one value that counts, and every such value is below `value`: strictly less, from every `by`, for exactly that tag id. What counts: the tags on the diff and on annotations that were given to the diff's current head, and the tags on open thread roots. A tag of an earlier head is stale and doesn't count, nor does a tag without a value. So a grade stops deciding an edge as soon as a later stage changes the code |
 | `{ orf: { hasTag: "<tag>" } }` | The tag has at least one value that counts, as for `tagBelow`. For a stage whose job is to grade: without it a worker that wrote nothing passes unnoticed. As an edge condition it asks whether the grades are still those of the current head |
 | `{ orf: { everyHunk: "<tag>" } }` | Every hunk of the run's diff (base to the current head, as `git diff` shows it with its default context) has at least one current annotation anchored on a line of that hunk, on that line's side, that carries a value for the tag. And a value for the tag on the diff itself, of the current head, is not below the highest of those. For a stage whose job is to grade every hunk; the failure names the hunks without a grade. A binary or hunk-less file needs no grade; a diff without hunks still needs the value on the diff |
+| `{ tickets: "sized" }` | The run added or changed at least one ticket file, and each of those has at least one example and at most `maxExamples` ([section 16](#16-size-of-a-ticket)). For a stage that writes tickets; the failure names each file with its count |
 
 The output of a failed `run` check (last 200 lines) and the failing ORF threads are passed as input to the stage that handles the failure.
 
@@ -480,7 +482,29 @@ The run's record and its result list for every start the documents it was given,
 
 A runtime MUST refuse to start a run, naming the file, when a `file` without a wildcard that is given `always` is not in the start commit. A symbolic link is not a document. A doctor reports a missing file before a run, and one that is given `always` and is too long to give.
 
-## 16. Out of scope
+## 16. Size of a ticket
+
+A worker cannot tell how long work takes, so a limit in days or points means nothing. The examples of a ticket can be counted, and each is behaviour someone has to build, test and review.
+
+```yaml
+x-tickets:
+  files: "docs/tickets/*.md"
+  maxExamples: 10
+```
+
+- `files`: a path pattern in the product repository, read as `when` of a [stack](#12-stacks-and-their-gate).
+- `maxExamples`: 1 or more.
+
+**An example** is a top-level item of a list in the ticket's examples: what stands under a heading `Examples`, up to the next heading of the same or a higher level, or after a paragraph that is only `**Examples**`, up to the next heading or the next paragraph that starts with bold text. A colon after the word and the case of its letters don't matter. A nested item belongs to its example.
+
+The runtime counts at two moments:
+
+- A stage with the check `{ tickets: "sized" }` fails when a ticket is too big or has no example, and its worker splits or completes it. A gate on that stage opens only after the check holds, so a person is never asked to approve such a ticket.
+- A runtime MUST refuse to start a run with a ticket key when its input has no example or more than `maxExamples`, and name the count and the limit. A run without a ticket key is not counted.
+
+A factory with the check but without `x-tickets` is an error.
+
+## 17. Out of scope
 
 Run state, evidence storage, the controller's API, and the GitHub or Jira wiring are runtime concerns. This profile defines files, not tooling.
 

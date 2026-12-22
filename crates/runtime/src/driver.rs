@@ -31,6 +31,7 @@ use crate::seam::{
 };
 use crate::state::{ClosedThread, DriveOptions, RunState, Status};
 use crate::store::{LockFile, Store};
+use crate::tickets::unfit;
 
 /// An outbox request, written whole by `factory review append` in a confined worker.
 pub const REQUEST: &str = ".request.json";
@@ -920,6 +921,9 @@ impl<'a> Driver<'a> {
                     };
                     (result.passed, tail)
                 }
+                Check::TicketsSized => {
+                    self.tickets_sized(diff.get_or_insert_with(|| self.run_diff()))?
+                }
                 orf_check => {
                     if view.is_none() {
                         let text = self.seams.review.read().map_err(seam("review"))?;
@@ -952,6 +956,48 @@ impl<'a> Driver<'a> {
             });
         }
         Ok(results)
+    }
+
+    /// Profile §16: every ticket file of the run's diff, with what is wrong with its size.
+    fn tickets_sized(
+        &self,
+        diff: &Result<orf::UnifiedDiff, String>,
+    ) -> Result<(bool, String), Error> {
+        let Some(tickets) = &self.factory.tickets else {
+            return Ok((false, "the factory has no x-tickets".into()));
+        };
+        let diff = match diff {
+            Ok(diff) => diff,
+            Err(why) => return Ok((false, format!("the run's diff can't be read: {why}"))),
+        };
+        // A deleted file has no new path.
+        let paths: Vec<&str> = diff
+            .files
+            .iter()
+            .filter_map(|file| file.new_path.as_deref())
+            .filter(|path| profile::matches(&tickets.files, path))
+            .collect();
+        if paths.is_empty() {
+            return Ok((
+                false,
+                format!(
+                    "the run added or changed no file `{}`: write the ticket there",
+                    tickets.files
+                ),
+            ));
+        }
+        let mut wrong = Vec::new();
+        for path in paths {
+            let files = self.seams.workspace.files(path);
+            let mut files = files.map_err(seam("workspace"))?.into_iter();
+            // One that can't be found, such as a link to nowhere, has no example: it must not pass.
+            let ticket = files.find(|(found, _)| found == path);
+            let text = ticket.map(|(_, bytes)| bytes).unwrap_or_default();
+            if let Some(why) = unfit(&String::from_utf8_lossy(&text), tickets) {
+                wrong.push(format!("{path}: {why}"));
+            }
+        }
+        Ok((wrong.is_empty(), wrong.join("\n")))
     }
 
     /// Profile §13: runs the analysers on every hunk of the run's diff and writes what they

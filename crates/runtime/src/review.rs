@@ -18,6 +18,7 @@ pub(crate) fn label(check: &Check) -> String {
         Check::TagBelow { id, value } => format!("orf: tag-below {id} {value}"),
         Check::HasTag { id } => format!("orf: has-tag {id}"),
         Check::EveryHunk { id } => format!("orf: every-hunk {id}"),
+        Check::TicketsSized => "tickets: sized".to_string(),
     }
 }
 
@@ -104,7 +105,7 @@ pub(crate) fn judge(
             (false, format!("{missing} {how}"))
         }
         Check::EveryHunk { .. } => (false, "every-hunk needs the run's diff".to_string()),
-        Check::Run { .. } => (false, "not a review check".to_string()),
+        Check::Run { .. } | Check::TicketsSized => (false, "not a review check".to_string()),
     }
 }
 

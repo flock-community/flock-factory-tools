@@ -34,7 +34,8 @@ pub enum RunCommand {
     /// When the repository was synced, the synced files must match `.claude/factory.json` and
     /// `.factory/sync.lock`, be for this factory and version, and be committed.
     ///
-    /// Exit codes: 0 created; 1 the factory has errors, or the ticket has an unfinished run;
+    /// Exit codes: 0 created; 1 the factory has errors, the ticket has an unfinished run, or the
+    /// input of a run with a ticket key has no example or too many for the factory's `x-tickets`;
     /// 2 not in a git repository, the synced files refused, usage, or another error.
     Start {
         /// The directory holding `factory.yaml` [default: the one `factory sync` last used here].

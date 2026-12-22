@@ -518,6 +518,15 @@ fn case(rule: Rule) -> Case {
             );
             ("factory.yaml", Some(128))
         }
+        Rule::MissingXTickets => {
+            edit(
+                &dir,
+                "factory.yaml",
+                "      x-questions: true\n",
+                "      x-questions: true\n      x-check: { checks: [{ tickets: sized }] }\n",
+            );
+            ("factory.yaml", Some(84))
+        }
         Rule::UnknownSkill => {
             edit(
                 &dir,
@@ -664,4 +673,5 @@ rule_tests! {
     analyser_tag_undefined => AnalyserTagUndefined,
     reserved_tag => ReservedTag,
     classify_with_judgement => ClassifyWithJudgement,
+    missing_x_tickets => MissingXTickets,
 }

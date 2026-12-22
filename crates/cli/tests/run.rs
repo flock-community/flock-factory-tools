@@ -4117,3 +4117,121 @@ fn on_a_terminal_a_new_question_rings_and_notifies() {
     assert!(!screen().contains("noise"), "{}", screen());
     assert!(!env.repo.join("pwned").exists());
 }
+
+// ---- the size of a ticket (profile §16)
+
+/// The factory copy with at most two examples a ticket, and the check on its `ticket` stage.
+fn limit_tickets(env: &Env) {
+    let yaml = env.factory.join("factory.yaml");
+    let mut text = fs::read_to_string(&yaml).unwrap();
+    for (after, added) in [
+        (
+            "x-version: \"2.0.0\"\n",
+            "x-tickets: { files: \"docs/tickets/*.md\", maxExamples: 2 }\n",
+        ),
+        (
+            "      x-questions: true\n",
+            "      x-check: { checks: [{ tickets: sized }] }\n",
+        ),
+    ] {
+        assert_eq!(text.matches(after).count(), 1);
+        text = text.replace(after, &format!("{after}{added}"));
+    }
+    fs::write(&yaml, text).unwrap();
+}
+
+fn ticket(examples: usize) -> String {
+    format!(
+        "# Prices\n\n**Examples**\n{}",
+        "- **One.** Given.\n".repeat(examples)
+    )
+}
+
+#[test]
+fn start_with_a_ticket_key_refuses_an_input_without_examples_or_with_too_many() {
+    let env = Env::new("tickets-start");
+    limit_tickets(&env);
+    let factory = env.factory.to_str().unwrap();
+    let start = |input: &str, extra: &[&str]| {
+        let mut args = vec!["run", "start", factory, "--idea", input];
+        args.extend_from_slice(extra);
+        env.run(&args)
+    };
+    for (examples, said) in [
+        (3, "ticket PRICE-1: 3 examples, at most 2: split it"),
+        (0, "ticket PRICE-1: 0 examples, at least 1 and at most 2: "),
+    ] {
+        let refused = start(&ticket(examples), &["--ticket", "PRICE-1"]);
+        assert_eq!(refused.code, 1, "{}", refused.stderr);
+        assert!(refused.stderr.contains(said), "{}", refused.stderr);
+        assert_eq!(refused.stdout, "");
+    }
+    assert!(!env.repo.join(".factory/runs").exists());
+
+    let fits = start(&ticket(2), &["--ticket", "PRICE-1"]);
+    assert_eq!(fits.code, 0, "{}", fits.stderr);
+    // Without a key the input is an idea, not a ticket.
+    let idea = start(&ticket(3), &[]);
+    assert_eq!(idea.code, 0, "{}", idea.stderr);
+}
+
+#[test]
+fn the_tickets_a_run_adds_or_changes_are_counted_and_no_others() {
+    let env = Env::new("tickets-check");
+    limit_tickets(&env);
+    let big = ticket(3);
+    env.commit_files(&[
+        ("docs/tickets/untouched.md", &big),
+        ("docs/tickets/deleted.md", &big),
+        ("docs/tickets/changed.md", &ticket(1)),
+        (
+            "docs/tickets/moved.md",
+            &format!("{}{}", ticket(3), "Text.\n".repeat(20)),
+        ),
+    ]);
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [
+            {
+                "write": {
+                    "docs/tickets/new.md": big,
+                    "docs/tickets/naïve plan.md": big,
+                    "docs/tickets/changed.md": big,
+                    "docs/tickets/deleted.md": null,
+                    "docs/notes.md": big,
+                },
+                "shell": "git mv docs/tickets/moved.md docs/tickets/renamed.md",
+            },
+            { "write": {
+                "docs/tickets/new.md": ticket(2),
+                "docs/tickets/naïve plan.md": ticket(1),
+                "docs/tickets/changed.md": ticket(2),
+                "docs/tickets/renamed.md": null,
+            } },
+        ],
+    }));
+    let run = env.start(&[]);
+    let drove = env.drive("drive", &run, &["--no-wait"]);
+    assert_eq!(drove.code, 4, "{}\n{}", drove.stdout, drove.stderr);
+    env.wait_item(&run, "gate", "ticket");
+
+    let checked = env.of(&run, "checks-evaluated");
+    let details: Vec<&str> = checked
+        .iter()
+        .map(|e| e["results"][0]["detail"].as_str().unwrap())
+        .collect();
+    assert_eq!(details.len(), 2);
+    let mut lines: Vec<&str> = details[0].lines().collect();
+    lines.sort();
+    assert_eq!(
+        lines,
+        ["changed", "naïve plan", "new", "renamed"]
+            .map(|name| format!("docs/tickets/{name}.md: 3 examples, at most 2: split it"))
+    );
+    assert_eq!(details[1], "");
+    let second = env.calls("ticket")[1]["input"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(second.contains(details[0]), "{second}");
+}

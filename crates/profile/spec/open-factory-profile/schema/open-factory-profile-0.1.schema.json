@@ -164,6 +164,18 @@
               ]
             }
           }
+        },
+        {
+          "type": "object",
+          "required": [
+            "tickets"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "tickets": {
+              "const": "sized"
+            }
+          }
         }
       ]
     },
@@ -602,6 +614,28 @@
               "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
             }
           }
+        }
+      }
+    },
+    "x-tickets": {
+      "appliesTo": [
+        "factory.yaml"
+      ],
+      "description": "Where a product's tickets are, and how many examples one may have",
+      "type": "object",
+      "required": [
+        "files",
+        "maxExamples"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "type": "string",
+          "pattern": "^(?![/~])(?!.*(^|/)\\.\\.(/|$))(?!.*//)(?!.*/$).+$"
+        },
+        "maxExamples": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     },

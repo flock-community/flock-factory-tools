@@ -66,6 +66,8 @@ pub struct Factory {
     pub shared_guides: Vec<(String, Vec<String>)>,
     /// `x-documents`, in the order written; empty when omitted.
     pub documents: Vec<Document>,
+    /// `x-tickets`; `None` without it, and then no ticket is counted.
+    pub tickets: Option<Tickets>,
     /// `x-stacks`, in the order written; `None` without `x-stacks`.
     pub stacks: Option<Vec<Stack>>,
     /// `x-analysers`, in the order written; empty when omitted.
@@ -83,6 +85,15 @@ pub struct Document {
     pub given: Given,
     /// `workers`: who is given it.
     pub workers: Vec<String>,
+}
+
+/// `x-tickets` (profile §16).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tickets {
+    /// `files`: a path pattern, read as [`crate::matches`] does.
+    pub files: String,
+    /// `maxExamples`, 1 or more.
+    pub max_examples: u64,
 }
 
 /// When a worker is given a document.
@@ -584,6 +595,9 @@ pub enum Check {
         /// The exact tag id.
         id: String,
     },
+    /// `{ tickets: sized }`: the run added or changed a ticket file, and each of those has at
+    /// least one example and at most [`Tickets::max_examples`].
+    TicketsSized,
 }
 
 /// `x-learning.accept` (profile §8).

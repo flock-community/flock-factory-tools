@@ -326,7 +326,7 @@ fn the_prompt_lists_the_workers_skills_and_that_it_never_commits() {
     let repo = temp("repo");
     sync(&load(&sources.factory), &repo, &options(sources.repos)).unwrap();
     let prompt = read(&repo, ".factory/workers/ticket-writer/prompt.md");
-    assert!(prompt.starts_with("Turn the idea into tickets a builder can finish in one day.\n"));
+    assert!(prompt.starts_with("Turn the idea into tickets that each change one thing.\n"));
     assert!(prompt.contains(
         "## Skills to open when you need them\n\n\
          - `domain-modeling`: engineering/domain-modeling, first\n\

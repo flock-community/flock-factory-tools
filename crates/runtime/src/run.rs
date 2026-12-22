@@ -19,6 +19,7 @@ use crate::publish::{pull_request, result, stage_checks, title};
 use crate::seam::{Clock, Processes, Publication, PublishRequest, Publisher, Review};
 use crate::state::{AnswerSource, ClosedThread, FactoryRef, Item, RunState, Status, rebuild};
 use crate::store::{AnswerFile, CloseFile, Store, exclusive};
+use crate::tickets::unfit;
 
 /// A run to create.
 #[derive(Debug, Clone, Copy)]
@@ -154,8 +155,8 @@ pub struct FailedCheck {
 }
 
 /// Creates the run's directory under `runs` with its first event. Refused while another run
-/// with the same ticket key is unfinished. The branch, the worktree and the ORF ref are the
-/// caller's to make.
+/// with the same ticket key is unfinished, and for a ticket whose size is not that of the
+/// factory's `x-tickets`. The branch, the worktree and the ORF ref are the caller's to make.
 pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store, Error> {
     let io_error = |path: &Path| {
         let path = path.to_path_buf();
@@ -173,6 +174,13 @@ pub fn create(runs: &Path, new: &NewRun<'_>, clock: &dyn Clock) -> Result<Store,
     {
         return Err(Error::Refused(format!(
             "the run can't enter at `{entry}`: the blueprint has no such stage"
+        )));
+    }
+    if let (Some(ticket), Some(tickets)) = (new.ticket, &new.factory.tickets)
+        && let Some(why) = unfit(new.input, tickets)
+    {
+        return Err(Error::Refused(format!(
+            "ticket {ticket}: {why}, then start again (x-tickets, profile §16)"
         )));
     }
     fs::create_dir_all(runs).map_err(io_error(runs))?;

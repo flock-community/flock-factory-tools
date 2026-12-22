@@ -201,6 +201,9 @@ rules! {
     /// `classify-with-judgement`: a stage with `x-classify` also has `x-review` or a gate
     /// (profile §14).
     ClassifyWithJudgement => "classify-with-judgement", Error;
+    /// `missing-x-tickets`: the blueprint has the check `{ tickets: sized }` and `factory.yaml`
+    /// no `x-tickets` to say which files and how many examples (profile §16).
+    MissingXTickets => "missing-x-tickets", Error;
 }
 
 /// One finding: which rule, where, and a one-sentence explanation.

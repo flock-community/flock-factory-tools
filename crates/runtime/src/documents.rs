@@ -307,7 +307,7 @@ fn beside(from: &str, link: &str) -> Option<String> {
 }
 
 /// As GitHub reads a file: links in a table are links.
-fn parser(text: &str) -> Parser<'_> {
+pub(crate) fn parser(text: &str) -> Parser<'_> {
     Parser::new_ext(text, Options::ENABLE_TABLES)
 }
 

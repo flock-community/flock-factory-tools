@@ -216,6 +216,8 @@ pub struct FakeWorkspace {
     /// What `diff` and `changed_files` answer, for any two commits.
     diff: Mutex<String>,
     changed: Mutex<Vec<ChangedFile>>,
+    /// What `files` answers for a path.
+    files: Mutex<HashMap<String, String>>,
     /// Every `(from, to)` asked of `diff` and `changed_files`.
     compared: Mutex<Vec<(String, String)>>,
 }
@@ -277,6 +279,12 @@ impl FakeWorkspace {
     /// From now on `diff` answers this text.
     pub fn set_diff(&self, text: &str) {
         *self.diff.lock().unwrap() = text.to_string();
+    }
+
+    /// From now on the worktree holds this file.
+    pub fn set_file(&self, path: &str, text: &str) {
+        let mut files = self.files.lock().unwrap();
+        files.insert(path.to_string(), text.to_string());
     }
 
     /// From now on `changed_files` answers these.
@@ -346,10 +354,15 @@ impl Workspace for FakeWorkspace {
             .push((from.to_string(), to.to_string()));
         Ok(self.changed.lock().unwrap().clone())
     }
-    // The fake worktree holds no files: the add-on folder's quiet-point check is tested with
-    // git, in the command line's tests.
-    fn files(&self, _path: &str) -> SeamResult<Vec<(String, Vec<u8>)>> {
-        Ok(Vec::new())
+    // Only by its whole path: the add-on folder's quiet-point check is tested with git, in the
+    // command line's tests.
+    fn files(&self, path: &str) -> SeamResult<Vec<(String, Vec<u8>)>> {
+        let files = self.files.lock().unwrap();
+        let found = files.get(path);
+        Ok(found
+            .map(|text| (path.to_string(), text.as_bytes().to_vec()))
+            .into_iter()
+            .collect())
     }
 
     fn in_commit(&self, _commit: &str, _path: &str) -> SeamResult<bool> {
@@ -858,6 +871,7 @@ impl World {
             frozen: AtomicBool::new(false),
             diff: Mutex::new(String::new()),
             changed: Mutex::new(Vec::new()),
+            files: Mutex::new(HashMap::new()),
             compared: Mutex::new(Vec::new()),
         });
         World {

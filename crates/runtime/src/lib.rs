@@ -27,6 +27,7 @@ mod run;
 mod seam;
 mod state;
 mod store;
+mod tickets;
 mod worker;
 
 pub use addons::{accepted_addons, kept_addons};

@@ -10,8 +10,8 @@ use serde_json::{Map, Value};
 use crate::model::{
     self, Accept, AcceptRule, Analyse, Analyser, Band, Blueprint, Catcher, Check, Edge, Edges,
     Factory, Gate, Given, Harness, HiddenTests, HookDir, Kind, Loaded, NotRun, RepoRef,
-    Requirement, Stack, Stage, StageCheck, Suite, SuiteTarget, TagDefinition, Target, Task, When,
-    Worker,
+    Requirement, Stack, Stage, StageCheck, Suite, SuiteTarget, TagDefinition, Target, Task,
+    Tickets, When, Worker,
 };
 use crate::rule::{self, Diagnostic, Rule};
 use crate::schema;
@@ -168,6 +168,9 @@ impl Cx<'_> {
                     self.flow(&source, bp, &entries);
                 }
                 self.foreman(&source, &bp.worker, &workers);
+                if value.get("x-tickets").is_none() {
+                    self.sized_without_tickets(&source, bp);
+                }
             }
             blueprint
         } else {
@@ -207,6 +210,10 @@ impl Cx<'_> {
                 .map(|path| path.trim_end_matches('/').to_string()),
             shared_guides,
             documents,
+            tickets: value.get("x-tickets").map(|t| Tickets {
+                files: str_at(t, "/files"),
+                max_examples: t["maxExamples"].as_u64().unwrap_or_default(),
+            }),
             stacks,
             analysers,
             not_run,
@@ -1378,6 +1385,33 @@ impl Cx<'_> {
         }
     }
 
+    /// Profile §16: the check needs to know which files are tickets and how many examples fit.
+    fn sized_without_tickets(&mut self, source: &Source<'_>, bp: &Blueprint) {
+        let mut checks = edge_checks("/blueprint/start/to", &bp.start);
+        for stage in &bp.stages {
+            let base = format!("/blueprint/stages/{}", escape(&stage.name));
+            let own = stage.check.as_ref().map(|c| ("x-check", &c.checks));
+            let before = stage
+                .analyse
+                .as_ref()
+                .map(|a| ("x-analyse/require", &a.require));
+            for (key, list) in own.into_iter().chain(before) {
+                let at = |i| format!("{base}/{key}/checks/{i}");
+                checks.extend(list.iter().enumerate().map(|(i, check)| (at(i), check)));
+            }
+            checks.extend(edge_checks(&format!("{base}/to"), &stage.to));
+        }
+        for (pointer, _) in checks.iter().filter(|(_, c)| **c == Check::TicketsSized) {
+            self.at(
+                Rule::MissingXTickets,
+                source,
+                pointer,
+                "the check `tickets: sized` needs `x-tickets`, with `files` and `maxExamples`"
+                    .into(),
+            );
+        }
+    }
+
     /// `entries`: the stages an automation or a benchmark suite starts at (PROFILE §3).
     fn flow(&mut self, source: &Source<'_>, bp: &Blueprint, entries: &BTreeSet<String>) {
         for stage in bp.stages.iter().filter(|s| s.parallel) {
@@ -2152,6 +2186,20 @@ fn edge_pointers<'e>(pointer: &str, edges: &'e Edges) -> Vec<(String, &'e Target
     }
 }
 
+/// The checks edges have as their `x-when`.
+fn edge_checks<'e>(pointer: &str, edges: &'e Edges) -> Vec<(String, &'e Check)> {
+    let Edges::When(list) = edges else {
+        return Vec::new();
+    };
+    list.iter()
+        .enumerate()
+        .filter_map(|(i, edge)| match &edge.x_when {
+            Some(When::Check(check)) => Some((format!("{pointer}/{i}/x-when"), check)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The smallest ORF view that holds these definitions, for the ORF module to judge.
 fn definitions_view(tags: &[Value]) -> Value {
     serde_json::json!({
@@ -2254,6 +2302,10 @@ fn check(value: &Value) -> Check {
             command: command.to_string(),
             timeout: value.get("timeout").and_then(Value::as_u64),
         };
+    }
+    // The schema allows one value, `sized`.
+    if value.get("tickets").is_some() {
+        return Check::TicketsSized;
     }
     if let Some(id) = value.pointer("/orf/everyHunk") {
         return Check::EveryHunk {

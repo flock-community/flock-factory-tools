@@ -115,6 +115,7 @@ fn factory(start: Edges, stages: Vec<Stage>) -> Factory {
         addons: None,
         shared_guides: Vec::new(),
         documents: Vec::new(),
+        tickets: None,
         stacks: None,
         analysers: Vec::new(),
         not_run: Default::default(),
