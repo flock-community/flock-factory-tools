@@ -17,7 +17,7 @@ use crate::analyse;
 use crate::confine::IsolationKind;
 use crate::error::Error;
 use crate::event::{AnalyserRan, CheckResult, Event, Record};
-use crate::findings::{self, findings};
+use crate::findings::{self, Findings, findings};
 use crate::input::{
     Change, findings_input, hunks_input, review_input, run_context, since_verdict_input,
     stage_ending,
@@ -431,11 +431,13 @@ impl<'a> Driver<'a> {
     /// nothing has lost its review ref by the time its publication is recorded.
     fn write_result_with(&self, review: &str) -> Result<(String, String, PathBuf), Error> {
         let records = self.store.events()?;
-        let review = review.to_string();
-        let (title, body) = pull_request(&self.state, &records, &review);
+        let found = Findings::of(self.factory, review);
+        let (title, body) = pull_request(&self.state, &records, review, Some(&found));
         let body_file = self.store.dir().join("result.md");
-        self.store
-            .write(&body_file, &result(&self.state, &records, &review))?;
+        self.store.write(
+            &body_file,
+            &result(&self.state, &records, review, Some(&found)),
+        )?;
         Ok((title, body, body_file))
     }
 

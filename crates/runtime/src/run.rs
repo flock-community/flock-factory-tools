@@ -10,6 +10,7 @@ use crate::addons::accepted_addons;
 use crate::confine::Isolation;
 use crate::error::Error;
 use crate::event::{Event, Record};
+use crate::findings::Findings;
 use crate::git::{GitWorkspace, files_at, git, head_commit};
 use crate::machine::check_answer;
 use crate::publish::{pull_request, result, stage_checks, title};
@@ -375,10 +376,12 @@ pub fn close(
 /// `run publish` (DESIGN §3 rule 11): calls the publisher again for a run that is done, with
 /// its result as the pull request's body. The publisher does what the remote lacks; an event
 /// is added only when that changed something or what is missing is no longer what was
-/// recorded, and then `result.md` is written again to say so. Refused for a run that is not
+/// recorded, and then `result.md` is written again to say so. `factory` is the run's; without it
+/// the findings are not counted, which is no reason to publish nothing. Refused for a run that is not
 /// done, and while its driver still has it.
 pub fn publish(
     store: &Store,
+    factory: Option<&Factory>,
     publisher: &dyn Publisher,
     review: &dyn Review,
     processes: &dyn Processes,
@@ -414,12 +417,13 @@ pub fn publish(
             ..Publication::default()
         });
     }
-    // The pull request's body is the result without what an earlier publication recorded.
+    // The pull request's text is the result without what an earlier publication recorded.
     let review = review.read().map_err(|source| Error::Seam {
         seam: "review",
         source,
     })?;
-    let (_, body) = pull_request(&state, &store.events()?, &review);
+    let found = factory.map(|factory| Findings::of(factory, &review));
+    let (_, body) = pull_request(&state, &store.events()?, &review, found.as_ref());
     let request = PublishRequest {
         run: state.id.clone(),
         branch: state.branch.clone(),
@@ -447,7 +451,10 @@ pub fn publish(
         store.append(std::slice::from_ref(&record))?;
         state.apply(&record.event);
         store.write_state(&state)?;
-        store.write(&body_file, &result(&state, &store.events()?, &review))?;
+        store.write(
+            &body_file,
+            &result(&state, &store.events()?, &review, found.as_ref()),
+        )?;
     }
     Ok(publication)
 }

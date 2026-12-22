@@ -374,9 +374,9 @@ pub struct PublishRequest {
     pub ticket: Option<String>,
     /// The pull request's title.
     pub title: String,
-    /// The pull request's body, also written to `body_file`.
+    /// The pull request's text: what `body_file` holds, harmless on GitHub.
     pub body: String,
-    /// `result.md` in the run directory: the run's result, and the pull request's body.
+    /// `result.md` in the run directory: the run's result.
     pub body_file: PathBuf,
 }
 

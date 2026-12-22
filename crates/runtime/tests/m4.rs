@@ -721,7 +721,7 @@ fn a_pull_request_without_answers_has_no_answers_section() {
         isolation: Default::default(),
     };
     let state = runtime::rebuild([&created]).unwrap();
-    let (_, body) = runtime::pull_request(&state, &[], "");
+    let (_, body) = runtime::pull_request(&state, &[], "", None);
     assert!(!body.contains("## Answers"), "{body}");
     assert!(
         body.contains("## Checks\n\nNone ran.\n\n## Denials\n\nNone.\n\n## Review\n"),
@@ -816,7 +816,7 @@ fn parallel_starts_show_their_own_minutes_and_an_old_record_the_time_between_rec
         exited("2026-12-21T08:06:00Z", "b", "sb", Some(90_000)),
         exited("2026-12-21T08:06:00Z", "c", "sc", None),
     ];
-    let result = runtime::result(&state, &records, "");
+    let result = runtime::result(&state, &records, "", None);
     assert!(
         result.contains("| `a`, round 1 | 0.50 | 3 | 6.0 |\n"),
         "{result}"
@@ -899,7 +899,7 @@ fn the_result_of_a_real_run_lists_denials_minutes_publication_and_every_verdict_
         .output()
         .unwrap();
     let review = String::from_utf8(review.stdout).unwrap();
-    let result = runtime::result(&state, &records, &review);
+    let result = runtime::result(&state, &records, &review, None);
     for part in [
         // The start's minutes: from its start to its worker's exit.
         "| Start | Cost (USD) | Turns | Minutes |\n",
@@ -923,7 +923,7 @@ fn the_result_of_a_real_run_lists_denials_minutes_publication_and_every_verdict_
         assert!(result.contains(part), "{part}\n---\n{result}");
     }
     // The pull request's body says nothing of the publication.
-    let (title, body) = runtime::pull_request(&state, &records, &review);
+    let (title, body) = runtime::pull_request(&state, &records, &review, None);
     assert_eq!(
         title,
         "SR-1: Parse a unified diff into files, hunks and lines"

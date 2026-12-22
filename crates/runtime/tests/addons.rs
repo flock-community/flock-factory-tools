@@ -282,7 +282,7 @@ fn an_older_run_reads_as_given_none() {
     assert!(addons.is_empty());
     let w = World::new("addons-old");
     let state = w.state();
-    let result = runtime::result(&state, &[record], "");
+    let result = runtime::result(&state, &[record], "", None);
     assert!(result.ends_with("\n## Add-ons\n\nNone.\n"), "{result}");
 }
 

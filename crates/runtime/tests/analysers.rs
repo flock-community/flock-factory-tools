@@ -297,7 +297,7 @@ fn require_starts_the_worker_only_when_its_checks_hold() {
     let qa = &w.launcher.stage("qa-run")[0].input;
     assert!(!qa.contains("could not start"), "{qa}");
 
-    let shown = runtime::result(&w.state(), &w.records(), &w.review.text());
+    let shown = runtime::result(&w.state(), &w.records(), &w.review.text(), None);
     for line in [
         "### `risk`, round 1\n\nThe worker did not start: `orf: tag-below untested 0.5` failed.\n",
         "- `risk`, round 1, before its worker: `orf: tag-below untested 0.5` failed in 0 s\n",

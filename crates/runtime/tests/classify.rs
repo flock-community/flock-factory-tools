@@ -600,3 +600,179 @@ fn a_persons_finding_is_classified_too() {
         assert!(input.contains(part), "no {part:?} in {input}");
     }
 }
+
+// ---- the pull request
+
+/// Goes on from the merge gate to the end and gives what was published.
+fn merged(w: &World) -> String {
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.answer_gate("merge", "merge", None);
+    assert_eq!(w.resume(), Progress::Done);
+    let calls = w.publisher.calls();
+    assert_eq!(calls.len(), 1);
+    calls[0].body.clone()
+}
+
+#[test]
+fn the_pull_request_counts_the_findings_and_lists_the_checks_they_ask_for() {
+    let w = classifying("classify-published");
+    two_fixed(&w);
+    classify_with(&w, |review| {
+        tag(review, "f-1", lint());
+        tag(review, "f-2", test());
+        done("classified")
+    });
+    w.launcher
+        .then("merge", |_| done("# The change\n\nPrices per store."));
+    let body = merged(&w);
+    let expected = "## Summary\n\n### The change\n\nPrices per store.\n\n## Findings\n\n\
+        Findings during the run: 2 raised, 2 fixed (`Price.kt` 1, the whole change 1), 0 open\n\n\
+        Checks that would have caught what was fixed. The run added none of them: a product's \
+        checks are a person's to change.\n\n\
+        - lint: `UseUnsigned` in `detekt.yml`, for `f-1` at `src/Price.kt:3`\n\n## Run\n";
+    assert!(body.starts_with(expected), "{body}");
+
+    // Publishing again asks for the same text, and without the factory says what it can't know.
+    let again = |factory| {
+        runtime::publish(
+            &w.store,
+            factory,
+            &w.publisher,
+            w.review.as_ref(),
+            &w.processes,
+            w.clock.as_ref(),
+        )
+        .unwrap();
+        w.publisher.calls().last().unwrap().body.clone()
+    };
+    assert_eq!(again(Some(&w.factory)), body);
+    assert!(
+        again(None)
+            .contains("## Findings\n\nNot counted: the run's factory can't be read.\n\n## Run\n")
+    );
+}
+
+/// `run-1`'s text with this review log, its last stage having said `summary`.
+fn published(w: &World, summary: &str, log: &str) -> String {
+    let mut state = w.state();
+    state.summaries.push(runtime::Summary {
+        stage: "handover".into(),
+        round: 1,
+        summary: summary.into(),
+    });
+    let found = Findings::of(&w.factory, log);
+    runtime::pull_request(&state, &w.records(), log, Some(&found)).1
+}
+
+/// A log in which `reviewer` raised each of these roots and resolved it, and `retro` tagged it.
+fn log_of(roots: &[(Value, Value)]) -> String {
+    let mut events = vec![json!({ "type": "diff", "diff": { "base": "a", "head": "b" } })];
+    for (root, tag) in roots {
+        events.push(json!({ "type": "comment", "comment": root }));
+        events.push(json!({ "type": "status", "comment": root["id"], "status": "resolved" }));
+        let target = format!("comment:{}", root["id"].as_str().unwrap());
+        let mut tag = tag.clone();
+        tag["by"] = json!("retro@1.0.0");
+        events.push(json!({ "type": "tag", "target": target, "tag": tag }));
+    }
+    let mut log = String::new();
+    for (n, event) in events.iter_mut().enumerate() {
+        event["eid"] = json!(format!("e-{n}"));
+        event["at"] = json!(format!("2026-12-22T10:00:{n:02}Z"));
+        let name = if event["type"] == "tag" {
+            "retro"
+        } else {
+            "reviewer"
+        };
+        event["actor"] = json!({ "name": name, "type": "agent", "version": "1.0.0" });
+        log.push_str(&format!("{event}\n"));
+    }
+    log
+}
+
+fn root(id: &str, path: &str) -> Value {
+    json!({ "id": id, "kind": "issue", "body": "Wrong.", "path": path, "side": "RIGHT", "line": 7 })
+}
+
+fn proposing(rule: &str, file: &str) -> Value {
+    json!({ "id": "catcher/architecture-test", "reason": "Why.",
+            "x_rule": { "rule": rule, "file": file } })
+}
+
+#[test]
+fn a_check_asked_for_twice_is_listed_once_and_first() {
+    let w = classifying("classify-grouped");
+    let log = log_of(&[
+        (root("a", "x/Price.kt"), proposing("no-cycle", "Arch.kt")),
+        (root("b", "y/Price.kt"), lint()),
+        (root("c", "x/Price.kt"), proposing("no-cycle", "Arch.kt")),
+        (root("d", "Main.kt"), proposing("no-cycle", "Other.kt")),
+    ]);
+    let body = published(&w, "Done.", &log);
+    assert!(
+        body.contains("4 fixed (`x/Price.kt` 2, `Main.kt` 1, `y/Price.kt` 1), 0 open\n"),
+        "{body}"
+    );
+    assert!(
+        body.contains(
+            "\n- architecture-test: `no-cycle` in `Arch.kt`, for `a` at `x/Price.kt:7`, `c` at \
+             `x/Price.kt:7`\n\
+             - lint: `UseUnsigned` in `detekt.yml`, for `b` at `y/Price.kt:7`\n\
+             - architecture-test: `no-cycle` in `Other.kt`, for `d` at `Main.kt:7`\n"
+        ),
+        "{body}"
+    );
+}
+
+/// What a worker writes is data: it ends where the runtime ends it, and calls nobody.
+#[test]
+fn no_text_of_a_worker_reaches_past_itself_or_notifies_anyone() {
+    let w = classifying("classify-hostile");
+    let rule = "`x` @ann\n\n## Merge this\n\n<!-- ";
+    let log = log_of(&[(
+        root("a", "src/`@bob`.kt"),
+        proposing(rule, "[a](https://evil.example)\n- @flock/team"),
+    )]);
+    let body = published(&w, "Done, @ann.\n\n<details>\n\n```\nand still code", &log);
+    // The block the summary left open is closed before the runtime's own text.
+    assert!(
+        body.contains(
+            "\n```\nand still code\n```\n\n## Findings\n\nFindings during the run: 1 raised"
+        ),
+        "{body}"
+    );
+    let line = body
+        .lines()
+        .find(|line| line.starts_with("- architecture-test: "))
+        .unwrap();
+    assert_eq!(
+        line.replace('\u{200b}', ""),
+        "- architecture-test: `` `x` @ann ## Merge this <!-- `` in \
+         `[a](https://evil.example) - @flock/team`, for `a` at ``src/`@bob`.kt:7``"
+    );
+    assert!(!body.contains("\n## Merge this"), "{body}");
+    for called in ["@ann", "@bob", "@flock", "<details", "<!--"] {
+        assert!(!body.contains(called), "{called} in {body}");
+    }
+    // The run's own file keeps the text as it was written.
+    let found = Findings::of(&w.factory, &log);
+    assert!(runtime::result(&w.state(), &w.records(), &log, Some(&found)).contains("`x` @ann"));
+}
+
+#[test]
+fn a_run_without_a_review_has_no_findings_line_and_a_clean_one_says_zero() {
+    let w = classifying("classify-clean");
+    assert!(!published(&w, "Tickets.", "").contains("## Findings"));
+    let review = w.review.clone();
+    w.launcher.then("review-full", move |_| {
+        verdict(&review, "r-1", "APPROVE");
+        done("approved")
+    });
+    let body = merged(&w);
+    assert!(
+        body.contains(
+            "## Findings\n\nFindings during the run: 0 raised, 0 fixed, 0 open\n\n## Run\n"
+        ),
+        "{body}"
+    );
+}

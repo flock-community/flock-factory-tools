@@ -12,9 +12,10 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::event::{AnalyserRan, CheckPurpose, CheckResult, Event, Record};
+use crate::findings::{FindingAt, Findings};
 use crate::git::git;
 use crate::input::route_text;
-use crate::markdown::demote;
+use crate::markdown::{closed, code, demote, harmless};
 use crate::process::unlocated;
 use crate::review;
 use crate::seam::{Denial, Missing, Publication, PublishRequest, Publisher, SeamResult};
@@ -26,32 +27,54 @@ const TITLE_CHARS: usize = 100;
 /// Notes longer than this are cut in the pull request; the events keep them whole.
 const NOTES_CHARS: usize = 200;
 
-/// The pull request's title and the run's result, `result.md`, which is the pull request's body.
-/// The title is the ticket key, when there is one, and the first line of the run's input. The
-/// body starts with the summary of the last stage that ended, under `## Summary`, which a
-/// factory can make the pull request's description; then the ticket key, the run id, why a
-/// failed run failed, every round of every stage in full, every check that ran with its result,
-/// the routes edge conditions chose, every answer with its question and where it came from, the
-/// threads a person closed, and a summary of the review.
-pub fn pull_request(state: &RunState, records: &[Record], review: &str) -> (String, String) {
-    (title(state), body(state, records, review, false))
+/// The pull request's title and its text: the run's result, `result.md`, with what a worker
+/// wrote made harmless on GitHub, where an `@name` would notify someone and a tag could hide
+/// what follows. The title is the ticket key, when there is one, and the first line of the run's
+/// input. The text starts with the summary of the last stage that ended, under `## Summary`,
+/// which a factory can make the pull request's description; then what the run's reviews found
+/// and the checks that would have caught it, the ticket key, the run id, why a failed run
+/// failed, every round of every stage in full, every check that ran with its result, the routes
+/// edge conditions chose, every answer with its question and where it came from, the threads a
+/// person closed, and a summary of the review. `found` is `None` when the run's factory can't
+/// be read, which says whose threads are findings.
+pub fn pull_request(
+    state: &RunState,
+    records: &[Record],
+    review: &str,
+    found: Option<&Findings>,
+) -> (String, String) {
+    let body = body(state, records, review, found, false);
+    (title(state), harmless(&body))
 }
 
-/// The run's `result.md`: the pull request's body, and in `## Run` what the last publication
-/// pushed and opened and what it could not.
-pub fn result(state: &RunState, records: &[Record], review: &str) -> String {
-    body(state, records, review, true)
+/// The run's `result.md`: the pull request's text as the workers wrote it, and in `## Run` what
+/// the last publication pushed and opened and what it could not.
+pub fn result(
+    state: &RunState,
+    records: &[Record],
+    review: &str,
+    found: Option<&Findings>,
+) -> String {
+    body(state, records, review, found, true)
 }
 
-fn body(state: &RunState, records: &[Record], review: &str, published: bool) -> String {
+fn body(
+    state: &RunState,
+    records: &[Record],
+    review: &str,
+    found: Option<&Findings>,
+    published: bool,
+) -> String {
     let starts = starts(records);
     let numbers = numbers(state, records);
 
     let mut body = String::new();
     let last = state.summaries.last();
     if let Some(last) = last {
-        let _ = writeln!(body, "## Summary\n\n{}\n", demote(last.summary.trim(), 3));
+        let summary = closed(&demote(last.summary.trim(), 3));
+        let _ = writeln!(body, "## Summary\n\n{summary}\n");
     }
+    body.push_str(&findings(review, found));
     body.push_str("## Run\n\n");
     if let Some(ticket) = &state.ticket {
         let _ = writeln!(body, "Ticket: {ticket}");
@@ -111,7 +134,7 @@ fn body(state: &RunState, records: &[Record], review: &str, published: bool) -> 
             "### `{}`, round {}\n\n{}",
             round.stage,
             round.round,
-            demote(round.text.trim(), 4)
+            closed(&demote(round.text.trim(), 4))
         );
     }
 
@@ -174,6 +197,93 @@ fn body(state: &RunState, records: &[Record], review: &str, published: bool) -> 
     body.push_str(&review_summary(review));
     body.push_str(&addons_given(&numbers.addons));
     body
+}
+
+/// Characters of one word of a worker's shown among the findings.
+const WORD_CHARS: usize = 200;
+
+/// DESIGN §9 item 8 and §11 part 3, under the worker's own description: what the run's reviews
+/// found, counted by code, and the checks that would have caught what was fixed. Nothing for a
+/// run nobody reviewed.
+fn findings(review: &str, found: Option<&Findings>) -> String {
+    let mut text = String::from("## Findings\n\n");
+    let Some(found) = found else {
+        if review.is_empty() {
+            return String::new();
+        }
+        text.push_str("Not counted: the run's factory can't be read.\n\n");
+        return text;
+    };
+    if found.verdicts == 0 && found.raised == 0 {
+        return String::new();
+    }
+    let _ = write!(
+        text,
+        "Findings during the run: {} raised, {} fixed",
+        found.raised, found.fixed
+    );
+    let files = fixed_files(found);
+    if !files.is_empty() {
+        let _ = write!(text, " ({})", files.join(", "));
+    }
+    let _ = write!(text, ", {} open", found.open);
+    if found.wontfix > 0 {
+        let _ = write!(text, ", {} closed without a fix", found.wontfix);
+    }
+    text.push_str("\n\n");
+    if found.proposed.is_empty() {
+        return text;
+    }
+    text.push_str(
+        "Checks that would have caught what was fixed. The run added none of them: a product's \
+         checks are a person's to change.\n\n",
+    );
+    let word = |text: &str| code(text, WORD_CHARS);
+    let place = |at: &FindingAt| {
+        let id = word(&at.id);
+        match (&at.path, at.line) {
+            (Some(path), Some(line)) => format!("{id} at {}", word(&format!("{path}:{line}"))),
+            (Some(path), None) => format!("{id} at {}", word(path)),
+            _ => format!("{id} on the whole change"),
+        }
+    };
+    for check in &found.proposed {
+        let caught: Vec<String> = check.findings.iter().map(place).collect();
+        let _ = writeln!(
+            text,
+            "- {}: {} in {}, for {}",
+            check.kind,
+            word(&check.rule),
+            word(&check.file),
+            caught.join(", ")
+        );
+    }
+    text.push('\n');
+    text
+}
+
+/// The files with fixed findings, the most first, by name alone where that says which it is.
+fn fixed_files(found: &Findings) -> Vec<String> {
+    let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
+    let mut files: Vec<(&String, &u64)> = found.files.iter().collect();
+    files.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+    let mut shown: Vec<String> = files
+        .iter()
+        .map(|(path, count)| {
+            let same = found.files.keys().filter(|p| name(p) == name(path)).count();
+            let short = if same == 1 {
+                name(path)
+            } else {
+                path.to_string()
+            };
+            format!("{} {count}", code(&short, WORD_CHARS))
+        })
+        .collect();
+    let whole = found.fixed - found.files.values().sum::<u64>();
+    if whole > 0 {
+        shown.push(format!("the whole change {whole}"));
+    }
+    shown
 }
 
 /// The checks of one event that a stage can fail on.

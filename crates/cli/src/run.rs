@@ -1014,11 +1014,22 @@ fn publish(run: Option<String>) -> Result<u8, Fail> {
     let state = store.state()?;
     let review = RefReview::new(&repo, &state.id).map_err(|e| Fail::usage(e.to_string()))?;
     let before = store.events()?.len();
-    let publication = runtime::publish(&store, &publisher, &review, &PsProcesses, &SystemClock)
-        .map_err(|error| match error {
-            Error::Refused(message) => Fail(1, message),
-            other => other.into(),
-        })?;
+    let factory = run_factory(&store, &state);
+    if let Err(why) = &factory {
+        eprintln!("factory run: the findings are not counted: {why}");
+    }
+    let publication = runtime::publish(
+        &store,
+        factory.as_ref().ok(),
+        &publisher,
+        &review,
+        &PsProcesses,
+        &SystemClock,
+    )
+    .map_err(|error| match error {
+        Error::Refused(message) => Fail(1, message),
+        other => other.into(),
+    })?;
     let events = store.events()?;
     match events.get(before..) {
         Some([record]) => println!("{}", describe(record)),

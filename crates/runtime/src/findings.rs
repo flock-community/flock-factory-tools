@@ -147,6 +147,16 @@ fn author_of(tag: &Value) -> &str {
     by.split('@').next().unwrap_or_default()
 }
 
+/// Whether this author's threads are findings: a person's and a reviewing worker's are.
+fn reviews(factory: &Factory, author: &Value) -> bool {
+    author["type"] == "human"
+        || factory
+            .blueprint
+            .stages
+            .iter()
+            .any(|stage| stage.review && author["name"] == stage.worker.as_str())
+}
+
 /// The run's findings in the order of the log. A log that doesn't fold cleanly gives what is
 /// readable of it: the checks that decide an edge are the ones that refuse such a log.
 pub(crate) fn findings(factory: &Factory, log: &str) -> Vec<Finding> {
@@ -154,19 +164,13 @@ pub(crate) fn findings(factory: &Factory, log: &str) -> Vec<Finding> {
     let Some(view) = orf::fold(&events).view else {
         return Vec::new();
     };
-    let reviews = |author: &Value| {
-        author["type"] == "human"
-            || factory
-                .blueprint
-                .stages
-                .iter()
-                .any(|stage| stage.review && author["name"] == stage.worker.as_str())
-    };
     let past = Past::of(&events);
     let comments: Vec<Value> = view["comments"].as_array().cloned().unwrap_or_default();
     comments
         .iter()
-        .filter(|c| c["reply_to"].is_null() && !orf::is_annotation(c) && reviews(&c["author"]))
+        .filter(|c| {
+            c["reply_to"].is_null() && !orf::is_annotation(c) && reviews(factory, &c["author"])
+        })
         .map(|root| {
             let id = root["id"].as_str().unwrap_or_default();
             let raised = past.raised.get(id).cloned().unwrap_or_default();
@@ -345,6 +349,9 @@ pub(crate) fn meaning(catcher: Catcher) -> &'static str {
 /// The findings of one run, or of several added up.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct Findings {
+    /// The verdicts of those whose threads are findings: with none, nobody looked.
+    #[serde(default)]
+    pub verdicts: u64,
     /// How many there are.
     pub raised: u64,
     /// Those that are `resolved`.
@@ -354,6 +361,9 @@ pub struct Findings {
     /// Those closed as `wontfix`.
     #[serde(default)]
     pub wontfix: u64,
+    /// The fixed ones by file. One on the whole change is in none of them.
+    #[serde(default)]
+    pub files: BTreeMap<String, u64>,
     /// The fixed ones by what could have caught them, by the tag id without `catcher/`. A
     /// fixed finding nobody classified is in none of them.
     #[serde(default)]
@@ -392,7 +402,15 @@ pub struct FindingAt {
 impl Findings {
     /// The findings in a run's review log.
     pub fn of(factory: &Factory, log: &str) -> Findings {
-        let mut sum = Findings::default();
+        let (events, _) = orf::parse_log(log);
+        let verdicts = events
+            .iter()
+            .filter(|event| event["type"] == "review" && reviews(factory, &event["actor"]))
+            .count();
+        let mut sum = Findings {
+            verdicts: verdicts as u64,
+            ..Findings::default()
+        };
         let mut proposed: BTreeMap<(Catcher, String, String), Vec<FindingAt>> = BTreeMap::new();
         for finding in findings(factory, log) {
             sum.raised += 1;
@@ -403,6 +421,9 @@ impl Findings {
             }
             if !finding.fixed() {
                 continue;
+            }
+            if let Some(path) = finding.root["path"].as_str() {
+                *sum.files.entry(path.into()).or_default() += 1;
             }
             let Some(caught) = finding.catcher() else {
                 continue;

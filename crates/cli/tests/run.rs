@@ -3561,6 +3561,13 @@ fn classifies(env: &Env, run: &str) {
     ] {
         assert!(drove.stdout.contains(line), "{line}\n{}", drove.stdout);
     }
+    let result = fs::read_to_string(env.run_dir(run).join("result.md")).unwrap();
+    for part in [
+        "Findings during the run: 1 raised, 1 fixed (`Price.kt` 1), 0 open\n",
+        "- lint: `UseUnsignedPrice` in `config/detekt.yml`, for `f-1` at `src/Price.kt:1`\n",
+    ] {
+        assert!(result.contains(part), "{part}\n{result}");
+    }
     let again = starts[1]["input"].as_str().unwrap();
     assert!(
         again.contains("- `f-1`: it has no `catcher/*` tag of yours.\n"),
