@@ -2,6 +2,7 @@
 //! first run. Nothing here knows a language or a build tool by name beyond the generic lists of
 //! manifests: what to look for comes from the factory.
 
+mod clean;
 mod gate;
 mod github;
 mod gitleaks;
@@ -18,6 +19,8 @@ use std::process::{Command, Stdio};
 use profile::{Check, Edges, Factory, Given};
 use runtime::{CommandRequest, Commands, ConfinedCommands, Confinement, Isolation, IsolationKind};
 use serde_json::Value;
+
+use clean::Clean;
 
 pub use claude_code::protected_paths;
 pub use github::{Meets, gaps, repository};
@@ -167,12 +170,13 @@ pub fn doctor(
     emit(secrets_set(factory, |name| {
         std::env::var_os(name).is_some_and(|v| !v.is_empty())
     }));
+    let mut clean = Clean::new(repo);
     let checks = run_checks(factory);
     if checks.is_empty() {
         emit(Item::note("run checks", "the factory has none"));
     }
     for (command, timeout) in checks {
-        let (program, passes) = run_check(repo, &command, timeout, options);
+        let (program, passes) = run_check(repo, &mut clean, &command, timeout, options);
         emit(program);
         emit(passes);
     }
@@ -184,7 +188,8 @@ pub fn doctor(
             emit(program_item(repo, "analyser", &analyser.run));
         }
     }
-    gate::gate(factory, repo, options, &mut emit);
+    gate::gate(factory, repo, &mut clean, options, &mut emit);
+    drop(clean);
     emit(write_folders(factory, repo));
     emit(addons(factory, repo));
     if !factory.documents.is_empty() {
@@ -467,13 +472,27 @@ fn run_checks(factory: &Factory) -> Vec<(String, u64)> {
     found
 }
 
-/// The program a shell command starts: its first word after any `NAME=value` assignments.
+/// The program a shell command starts first: its first word after the shell's own grammar and any
+/// `NAME=value` assignments.
 fn program_of(command: &str) -> Option<&str> {
-    command.split_whitespace().find(|word| {
-        !word
-            .split_once('=')
-            .is_some_and(|(name, _)| !name.is_empty() && !name.contains('/'))
-    })
+    const GRAMMAR: [&str; 7] = ["", "{", "!", "if", "while", "until", "time"];
+    command
+        .split_whitespace()
+        .map(|word| word.trim_start_matches('('))
+        .find(|word| {
+            let assigns = word
+                .split_once('=')
+                .is_some_and(|(name, _)| !name.is_empty() && !name.contains('/'));
+            !assigns && !GRAMMAR.contains(word)
+        })
+}
+
+/// Whether `sh` can start it: a program on the PATH or one of the shell's own, such as `cd`.
+fn shell_has(program: &str) -> bool {
+    Command::new("sh")
+        .args(["-c", "command -v -- \"$1\"", "sh", program])
+        .output()
+        .is_ok_and(|output| output.status.success())
 }
 
 /// Whether the program that `command` starts is there, for a run's worktree as for `repo`.
@@ -484,7 +503,7 @@ fn program_item(repo: &Path, what: &str, command: &str) -> Item {
     let found = if own {
         executable(&repo.join(program))
     } else {
-        on_path(program).is_some()
+        shell_has(program)
     };
     if found {
         return Item::ok(name);
@@ -497,9 +516,15 @@ fn program_item(repo: &Path, what: &str, command: &str) -> Item {
     Item::fail(name, format!("`{program}` was not found"), fix)
 }
 
-/// A check's program must be there, and under `options.isolation` the check must pass: run
-/// through the runtime's own check runner, as a run's check would be.
-fn run_check(repo: &Path, command: &str, timeout: u64, options: &Options) -> (Item, Item) {
+/// A check's program must be there, and under `options.isolation` the check must pass on `HEAD`:
+/// run through the runtime's own check runner, as a run's check would be.
+fn run_check(
+    repo: &Path,
+    clean: &mut Clean,
+    command: &str,
+    timeout: u64,
+    options: &Options,
+) -> (Item, Item) {
     let program = program_item(repo, "check", command);
     let passes_item = format!("check passes `{command}`");
     if program.failed() {
@@ -508,10 +533,14 @@ fn run_check(repo: &Path, command: &str, timeout: u64, options: &Options) -> (It
     if options.no_run {
         return (program, Item::skip(passes_item, "--no-run"));
     }
+    let worktree = match clean.head() {
+        Ok(path) => path.to_path_buf(),
+        Err(error) => return (program, clean::cannot(passes_item, &error)),
+    };
     let request = CommandRequest {
         command: command.to_string(),
         timeout: Some(timeout),
-        worktree: repo.to_path_buf(),
+        worktree,
         ..CommandRequest::default()
     };
     let commands = ConfinedCommands(Confinement {
@@ -530,11 +559,11 @@ fn run_check(repo: &Path, command: &str, timeout: u64, options: &Options) -> (It
             },
             match options.isolation.kind {
                 IsolationKind::Bwrap => format!(
-                    "make it pass on the default branch: every run's checks start from there; it ran as a run's check would, in bwrap ({}), so a folder it writes outside the repository needs `--writable` and a variable it reads `--env`, here and at `run start`",
+                    "make it pass on the default branch: every run's checks start from there; it ran in a clean copy of HEAD as a run's check would, in bwrap ({}), so a folder it writes outside the repository needs `--writable` and a variable it reads `--env`, here and at `run start`",
                     options.isolation.describe()
                 ),
                 IsolationKind::None => {
-                    "make it pass on the default branch: every run's checks start from there"
+                    "make it pass on the default branch: every run's checks start from there; it ran in a clean copy of HEAD"
                         .to_string()
                 }
             },
@@ -1051,6 +1080,10 @@ mod tests {
         assert_eq!(program_of("  make  "), Some("make"));
         assert_eq!(program_of("./a=b/run"), Some("./a=b/run"));
         assert_eq!(program_of(""), None);
+        let shell = "{ test -f report.xml || ./gradlew report; } && factory analyse";
+        assert_eq!(program_of(shell), Some("test"));
+        assert_eq!(program_of("(cd web && npm test)"), Some("cd"));
+        assert_eq!(program_of("! A=1 grep x y"), Some("grep"));
     }
 
     #[test]

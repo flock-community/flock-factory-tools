@@ -741,7 +741,7 @@ fn a_check_that_cannot_run_confined_fails_the_doctor_as_it_would_fail_a_run() {
     let failed = block(&stdout, "check passes `./check.sh`");
     assert!(failed.contains("Read-only file system"), "{failed}");
     assert!(
-        failed.contains("it ran as a run's check would, in bwrap (bwrap), so a folder it writes outside the repository needs `--writable` and a variable it reads `--env`"),
+        failed.contains("it ran in a clean copy of HEAD as a run's check would, in bwrap (bwrap), so a folder it writes outside the repository needs `--writable` and a variable it reads `--env`"),
         "{failed}"
     );
     assert!(
@@ -896,6 +896,29 @@ fn a_check_program_must_exist_and_pass() {
     );
     assert_eq!(status(&stdout, "check passes `./check.sh`"), "skip");
     assert!(stdout.contains("skip check passes `./check.sh` (no program)"));
+}
+
+/// A run starts from the commit, so neither an old build output nor a file nobody committed
+/// decides what the doctor says.
+#[test]
+fn a_check_runs_on_the_commit_and_not_on_what_only_this_checkout_has() {
+    let env = Env::passing("clean-check");
+    env.write(".gitignore", "build/\n");
+    env.executable(CHECK, "#!/bin/sh\ntest ! -e build/old && touch made\n");
+    env.commit("fails on an old build");
+    env.write("build/old", "");
+    let before = env.git(&["status", "--porcelain", "--ignored"]);
+    let (code, stdout) = env.doctor(&["--offline"]);
+    assert_eq!(code, 0, "{stdout}");
+    // Nothing of the check stays behind.
+    assert_eq!(env.git(&["status", "--porcelain", "--ignored"]), before);
+    assert!(!env.repo.join(".factory/doctor").exists());
+
+    env.executable(CHECK, "#!/bin/sh\ntest -e needed.txt\n");
+    env.commit("needs a file");
+    env.write("needed.txt", "never committed\n");
+    let text = env.only_failure("check passes `./check.sh`");
+    assert!(text.contains("clean copy of HEAD"), "{text}");
 }
 
 #[test]
@@ -1964,6 +1987,7 @@ fn an_analysers_program_must_exist_and_is_not_run() {
   - { id: area, run: \"touch ran\", tags: [attention] }
   - { id: coverage, run: \"A=1 no-such-analyser --all\", tags: [untested] }
   - { id: size, run: \"touch ran\", tags: [attention] }
+  - { id: shell, run: \"{ test -f report || touch ran; } && cd build\", tags: [attention] }
 ",
     );
     let (code, stdout) = env.doctor(&["--offline"]);

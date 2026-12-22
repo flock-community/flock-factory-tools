@@ -1,15 +1,14 @@
 //! The gate a stack owes (profile §12, DESIGN §11.1): every requirement of every stack that
-//! applies runs as a run's check would, in a worktree of `HEAD` made for it and removed after.
+//! applies runs as a run's check would, in a clean copy of `HEAD`.
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use profile::{Factory, Requirement, Stack};
-use runtime::{
-    CommandRequest, Commands, ConfinedCommands, Confinement, GitWorkspace, IsolationKind, Workspace,
-};
+use runtime::{CommandRequest, Commands, ConfinedCommands, Confinement, IsolationKind};
 
+use crate::clean::{self, Clean};
 use crate::{Item, Options, git, one_line};
 
 const NAME: &str = "gate";
@@ -18,7 +17,13 @@ const NAME: &str = "gate";
 /// file of the factory.
 const FACTORY_DIR: &str = "FACTORY_DIR";
 
-pub(crate) fn gate(factory: &Factory, repo: &Path, options: &Options, emit: &mut dyn FnMut(Item)) {
+pub(crate) fn gate(
+    factory: &Factory,
+    repo: &Path,
+    clean: &mut Clean,
+    options: &Options,
+    emit: &mut dyn FnMut(Item),
+) {
     let Some(stacks) = &factory.stacks else {
         emit(Item::note(NAME, "the factory declares none"));
         return;
@@ -57,7 +62,6 @@ pub(crate) fn gate(factory: &Factory, repo: &Path, options: &Options, emit: &mut
         ));
         return;
     }
-    let mut worktree = None;
     for (stack, _) in &applying {
         let missing: Vec<&str> = stack.not_required().iter().map(|k| k.word()).collect();
         let note = if missing.is_empty() {
@@ -76,21 +80,10 @@ pub(crate) fn gate(factory: &Factory, repo: &Path, options: &Options, emit: &mut
                 emit(Item::skip(name, "--no-run"));
                 continue;
             }
-            if worktree.is_none() {
-                match Worktree::create(repo) {
-                    Ok(made) => worktree = Some(made),
-                    Err(error) => {
-                        emit(Item::fail(
-                            name,
-                            format!("cannot make a worktree of HEAD: {}", one_line(&error)),
-                            "commit at least once, and check that `git worktree add` works in this repository",
-                        ));
-                        return;
-                    }
-                }
-            }
-            let Some(made) = &worktree else { return };
-            emit(run(factory, repo, made, stack, requirement, options));
+            emit(match clean.head() {
+                Ok(worktree) => run(factory, repo, worktree, stack, requirement, options),
+                Err(error) => clean::cannot(name, &error),
+            });
         }
     }
 }
@@ -108,19 +101,12 @@ fn item_name(stack: &Stack, requirement: &Requirement) -> String {
 fn run(
     factory: &Factory,
     repo: &Path,
-    worktree: &Worktree,
+    worktree: &Path,
     stack: &Stack,
     requirement: &Requirement,
     options: &Options,
 ) -> Item {
     let name = item_name(stack, requirement);
-    if let Err(error) = worktree.reset() {
-        return Item::fail(
-            name,
-            format!("cannot put the worktree back to HEAD: {}", one_line(&error)),
-            "check that `git` works in this repository",
-        );
-    }
     // A relative factory path would name nothing from the worktree.
     let factory_dir = fs::canonicalize(&factory.root).unwrap_or_else(|_| factory.root.clone());
     let request = CommandRequest {
@@ -130,7 +116,7 @@ fn run(
                 .timeout
                 .unwrap_or(runtime::CHECK_TIMEOUT.as_secs()),
         ),
-        worktree: worktree.path.clone(),
+        worktree: worktree.to_path_buf(),
         env: vec![(FACTORY_DIR.into(), OsString::from(factory_dir))],
         ..CommandRequest::default()
     };
@@ -167,85 +153,5 @@ fn run(
             format!("cannot run it: {error}"),
             "check that `sh` is installed",
         ),
-    }
-}
-
-/// A detached worktree of `HEAD` under the repository's `.factory/`, where `run start` keeps a
-/// run's: there the confinement binds it writable inside a read-only repository. Removed when
-/// dropped, also after a failure.
-struct Worktree {
-    repo: PathBuf,
-    path: PathBuf,
-    head: String,
-    /// `.factory/` was not there before, so it goes too.
-    made_factory_dir: bool,
-}
-
-impl Worktree {
-    fn create(repo: &Path) -> Result<Worktree, String> {
-        let head = runtime::head_commit(repo).map_err(|e| e.to_string())?;
-        let factory_dir = repo.join(".factory");
-        let made_factory_dir = !factory_dir.exists();
-        let path = factory_dir
-            .join("doctor")
-            .join(format!("gate-{}", std::process::id()));
-        let worktree = Worktree {
-            repo: repo.to_path_buf(),
-            path,
-            head,
-            made_factory_dir,
-        };
-        // Left by a doctor that was killed: its pid is ours now.
-        worktree.remove();
-        let path = worktree
-            .path
-            .to_str()
-            .ok_or("the repository's path is not UTF-8")?;
-        git(
-            repo,
-            &[
-                "worktree",
-                "add",
-                "--quiet",
-                "--detach",
-                path,
-                &worktree.head,
-            ],
-        )?;
-        Ok(worktree)
-    }
-
-    /// Tracked changes reverted and untracked files removed; ignored files stay, so a build's
-    /// output is shared between commands.
-    fn reset(&self) -> Result<(), String> {
-        // Under `none` a command can move HEAD; it goes back first.
-        git(
-            &self.path,
-            &["checkout", "--quiet", "--force", "--detach", &self.head],
-        )?;
-        GitWorkspace::open(&self.path, "")
-            .restore()
-            .map_err(|e| e.to_string())
-    }
-
-    fn remove(&self) {
-        if self.path.exists() {
-            let removed = GitWorkspace::open(&self.path, "").finish(false);
-            if removed.is_err() || self.path.exists() {
-                let _ = fs::remove_dir_all(&self.path);
-            }
-        }
-        let _ = git(&self.repo, &["worktree", "prune"]);
-        let doctor = self.repo.join(".factory/doctor");
-        let _ = fs::remove_dir(&doctor);
-        if self.made_factory_dir {
-            let _ = fs::remove_dir(self.repo.join(".factory"));
-        }
-    }
-}
-
-impl Drop for Worktree {
-    fn drop(&mut self) {
-        self.remove();
     }
 }
