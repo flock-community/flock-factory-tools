@@ -84,3 +84,41 @@ pub fn answer(
 ) -> Result<(), Error> {
     runtime::answer(&store_of(repo, id)?, id, answer, notes, source)
 }
+
+/// Answers with what a person typed in the control room: a gate's answer is one word with notes
+/// after it; a question's answer is all of `typed`. Returns the two as recorded.
+pub fn answer_typed<'a>(
+    repo: &Path,
+    id: &str,
+    typed: &'a str,
+    session: &str,
+) -> Result<(&'a str, Option<&'a str>), Error> {
+    let question = runtime::look(&store_of(repo, id)?)?.is_some_and(|look| {
+        let mut all = look.run.items.iter();
+        all.any(|item| item.id == id && item.answers.is_empty())
+    });
+    let (given, notes) = if question {
+        (typed.trim(), None)
+    } else {
+        let (given, notes) = word(typed);
+        (given, Some(notes.trim()).filter(|n| !n.is_empty()))
+    };
+    answer(repo, id, given, notes, &control_room(session))?;
+    Ok((given, notes))
+}
+
+/// Where an answer given in a session's prompt or question box comes from.
+pub fn control_room(session: &str) -> AnswerSource {
+    AnswerSource::ControlRoom {
+        session: session.to_string(),
+    }
+}
+
+/// The first word, and the rest after the whitespace that follows it.
+pub fn word(text: &str) -> (&str, &str) {
+    let text = text.trim_start();
+    match text.find(char::is_whitespace) {
+        Some(end) => (&text[..end], text[end..].trim_start()),
+        None => (text, ""),
+    }
+}

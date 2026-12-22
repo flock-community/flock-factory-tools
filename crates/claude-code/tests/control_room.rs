@@ -1,4 +1,4 @@
-//! `.claude/commands/` and the two hooks in `.claude/settings.json`.
+//! `.claude/commands/` and the three hooks in `.claude/settings.json`.
 
 mod common;
 
@@ -7,7 +7,7 @@ use common::*;
 use serde_json::json;
 
 #[test]
-fn a_fresh_repository_gets_both_hooks_and_both_commands() {
+fn a_fresh_repository_gets_the_hooks_and_both_commands() {
     let dir = factory_without_sources();
     let repo = temp("repo");
     sync(&load(&dir), &repo, &no_sources()).unwrap();
@@ -31,6 +31,17 @@ fn a_fresh_repository_gets_both_hooks_and_both_commands() {
           {
             "type": "command",
             "command": "factory hook pre-tool"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "factory hook post-tool"
           }
         ]
       }
@@ -73,6 +84,18 @@ fn a_fresh_repository_gets_both_hooks_and_both_commands() {
     assert!(!factory.contains(&root), "{factory}");
     assert!(factory.contains("    factory run drive\n"));
     assert!(factory.contains("`factory run status` and `factory run questions`"));
+    // The watch in the background, after the run was started and never instead of `drive`.
+    assert!(factory.contains(
+        "allowed-tools: Bash(factory run start:*), Bash(factory run status:*), \
+             Bash(factory run questions:*), Bash(factory watch:*)\n"
+    ));
+    let at = |text: &str| {
+        factory
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}\n{factory}"))
+    };
+    assert!(at("`factory run start --idea") < at("    factory watch <run> --until-waiting\n"));
+    assert!(factory.contains("`run_in_background: true`"));
     let gate = read(&repo, ".claude/commands/gate.md");
     assert!(gate.starts_with("---\ndisable-model-invocation: true\n"));
     // The hook answers `/gate` and blocks the prompt; the command only exists for its hint.
@@ -143,7 +166,10 @@ fn an_existing_settings_file_keeps_everything_else() {
     assert_eq!(after["zz-unknown"], json!({ "keep": true }));
     assert_eq!(after["model"], "opus");
     let hook_keys: Vec<&String> = after["hooks"].as_object().unwrap().keys().collect();
-    assert_eq!(hook_keys, ["PreToolUse", "Stop", "UserPromptSubmit"]);
+    assert_eq!(
+        hook_keys,
+        ["PreToolUse", "Stop", "UserPromptSubmit", "PostToolUse"]
+    );
     assert_eq!(
         after["hooks"]["PreToolUse"],
         json!([
@@ -162,7 +188,7 @@ fn an_existing_settings_file_keeps_everything_else() {
 fn hooks_already_there_in_another_entry_are_not_added_again() {
     let dir = factory_without_sources();
     let repo = temp("repo");
-    let mine = "{\"hooks\":{\"UserPromptSubmit\":[{\"matcher\":\"\",\"hooks\":[{\"type\":\"command\",\"command\":\"factory hook user-prompt\",\"timeout\":5}]}],\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"factory hook pre-tool\"}]}]}}";
+    let mine = "{\"hooks\":{\"UserPromptSubmit\":[{\"matcher\":\"\",\"hooks\":[{\"type\":\"command\",\"command\":\"factory hook user-prompt\",\"timeout\":5}]}],\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"factory hook pre-tool\"}]}],\"PostToolUse\":[{\"matcher\":\"AskUserQuestion|ExitPlanMode\",\"hooks\":[{\"type\":\"command\",\"command\":\"factory hook post-tool\"}]}]}}";
     write(&repo, ".claude/settings.json", mine);
     // A factory that denies no path to every worker leaves `permissions` out entirely.
     write(&dir, "hooks/claude-code/guard/settings.json", "{}\n");
@@ -172,6 +198,33 @@ fn hooks_already_there_in_another_entry_are_not_added_again() {
         json(&repo, ".claude/factory.json")["settingsDeny"],
         json!([])
     );
+}
+
+#[test]
+fn a_repository_synced_before_the_question_box_gets_its_hook_added() {
+    let dir = factory_without_sources();
+    let repo = temp("repo");
+    sync(&load(&dir), &repo, &no_sources()).unwrap();
+    let whole = json(&repo, ".claude/settings.json");
+    // As the version before wrote it, and with a hook of a person's own on the same tool.
+    let mine = json!({ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "./log.sh" }] });
+    let mut before = whole.clone();
+    before["hooks"]["PostToolUse"] = json!([mine]);
+    write(&repo, ".claude/settings.json", &before.to_string());
+
+    sync(&load(&dir), &repo, &no_sources()).unwrap();
+    let after = json(&repo, ".claude/settings.json");
+    assert_eq!(
+        after["hooks"]["PostToolUse"],
+        json!([mine, whole["hooks"]["PostToolUse"][0]])
+    );
+    for event in ["UserPromptSubmit", "PreToolUse"] {
+        assert_eq!(after["hooks"][event], whole["hooks"][event]);
+    }
+    let once = read(&repo, ".claude/settings.json");
+    sync(&load(&dir), &repo, &no_sources()).unwrap();
+    assert_eq!(read(&repo, ".claude/settings.json"), once);
+    claude_code::verify(&repo, &repo).unwrap();
 }
 
 const DETEKT: &str = r#""Edit(config/detekt/**)", "Write(config/detekt/**)","#;

@@ -1114,7 +1114,7 @@ fn a_finished_run_takes_no_answer_and_a_half_written_line_is_not_read() {
         let mut torn = whole.clone().into_bytes();
         torn.extend(&failed.as_bytes()[..end]);
         fs::write(&log, torn).unwrap();
-        assert_eq!(w.open(), [gate.clone()], "cut at {end}");
+        assert_eq!(w.only(ItemKind::Gate), gate, "cut at {end}");
         let look = runtime::look(&w.store).unwrap().unwrap();
         assert_eq!(look.events.len(), whole.lines().count());
     }

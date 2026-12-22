@@ -1,4 +1,4 @@
-//! `factory hook user-prompt` and `factory hook pre-tool` end to end: the real binary, fed the
+//! `factory hook …` end to end: the real binary, fed the
 //! JSON Claude Code gives a hook, in a product repository with runs driven by the scripted
 //! worker program.
 
@@ -570,7 +570,7 @@ fn a_gate_answered_in_the_control_room_records_its_session() {
     assert!(next.contains(&line), "{line}\n---\n{next}");
 }
 
-// ---- both hooks inside a worker
+// ---- the hooks inside a worker
 
 #[test]
 fn inside_a_worker_the_prompt_hook_is_silent_and_pre_tool_guards_by_input() {
@@ -725,6 +725,7 @@ fn pre_tool_denies_the_human_commands_in_every_form() {
         "factory run start /factory --idea 'Add a price endpoint.'",
         "factory run status",
         "factory run questions --json",
+        "factory watch 20261218-153000 --until-waiting --skip 20261218-153000.1",
         "factory review append '{\"type\":\"comment\"}'",
         "echo 'factory run answer is for people'",
         "git commit -m \"factory run drive docs\"",
@@ -824,6 +825,504 @@ fn pre_tool_denies_writes_under_factory_and_allows_the_rest() {
             "{tool} {input}"
         );
     }
+}
+
+// ---- the question box
+//
+// The shapes are those of an interactive Claude Code 2.1.354: a call's `tool_input`, and as
+// `tool_response` the questions shown with `answers` by question text.
+
+/// A call as the watch's output asks a model for it: ids, and options that mean nothing.
+fn call(ids: &[&str]) -> Value {
+    let options = json!([
+        { "label": "a", "description": "Option a" }, { "label": "b", "description": "Option b" }
+    ]);
+    let questions: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({ "question": id, "header": "item 1", "options": options, "multiSelect": false }))
+        .collect();
+    json!({ "questions": questions })
+}
+
+impl Env {
+    /// `PreToolUse` for `AskUserQuestion`: the call as the hook rewrote it.
+    fn asks(&self, ids: &[&str]) -> Value {
+        let out = self.tool(&self.repo, "AskUserQuestion", call(ids));
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+        let said: Value = serde_json::from_str(&out.stdout).unwrap();
+        let said = &said["hookSpecificOutput"];
+        assert_eq!(said["hookEventName"], "PreToolUse");
+        // With a decision Claude Code would take the hook for the person.
+        assert_eq!(said.get("permissionDecision"), None);
+        let input = said["updatedInput"].clone();
+        assert_eq!(input.as_object().unwrap().len(), 1, "{input}");
+        input["questions"].clone()
+    }
+
+    fn denied(&self, tool_input: Value) -> String {
+        let out = self.tool(&self.repo, "AskUserQuestion", tool_input.clone());
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{tool_input}");
+        assert!(out.stderr.starts_with("factory: not asked: "));
+        out.stderr
+    }
+
+    fn post_input(&self, session: &str, response: &Value) -> String {
+        json!({
+            "session_id": session,
+            "transcript_path": "/home/you/.claude/projects/product/s1.jsonl",
+            "cwd": self.repo,
+            "permission_mode": "default",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "AskUserQuestion",
+            "tool_input": { "questions": response["questions"] },
+            "tool_response": response,
+            "tool_use_id": "toolu_1",
+        })
+        .to_string()
+    }
+
+    /// `PostToolUse` for the box: what the session is told.
+    fn chose(&self, response: Value) -> String {
+        let input = self.post_input("s1", &response);
+        let out = self.hook_raw("post-tool", &input, &self.hook_vars());
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{response}");
+        let said: Value = serde_json::from_str(&out.stdout).unwrap();
+        let said = &said["hookSpecificOutput"];
+        assert_eq!(said["hookEventName"], "PostToolUse");
+        said["additionalContext"].as_str().unwrap().to_string()
+    }
+}
+
+/// The tool's response for `questions`, answered in order; `null` for one left open.
+fn response(questions: &Value, answers: &[Value]) -> Value {
+    let given: serde_json::Map<String, Value> = questions
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(answers)
+        .filter(|(_, answer)| !answer.is_null())
+        .map(|(q, answer)| (q["question"].as_str().unwrap().to_string(), answer.clone()))
+        .collect();
+    json!({ "questions": questions, "answers": given, "annotations": {} })
+}
+
+fn labels(question: &Value) -> Vec<&str> {
+    let options = question["options"].as_array().unwrap();
+    options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap())
+        .collect()
+}
+
+/// From a worker's questions to its next start: the runtime's words are shown, the person's
+/// choices recorded with their session, and what was put off is passed by the next watch.
+#[test]
+fn the_box_shows_the_runtimes_questions_and_records_what_the_person_chose() {
+    let env = Env::new("box");
+    let run = env.asked(json!([
+        { "question": "Where does the key go?", "suggested": "At the end" },
+        "Which tax?", "Which stores?", "Which currency?"
+    ]));
+    let ids: Vec<String> = (1..=4).map(|n| format!("{run}.{n}")).collect();
+    let all: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let shown = env.asks(&all);
+    assert_eq!(
+        shown[0],
+        json!({
+            "question": format!("[{run}.1] Where does the key go?"),
+            "header": "ticket",
+            "multiSelect": false,
+            "options": [
+                { "label": "Use the suggestion", "description": "At the end" },
+                { "label": "Explain first", "description": "Nothing is recorded; Claude explains it and asks again." },
+                { "label": "Not now", "description": "Nothing is recorded; it stays open." },
+            ],
+        })
+    );
+    assert_eq!(labels(&shown[1]), ["Explain first", "Not now"]);
+
+    let said = env.chose(response(
+        &shown,
+        &[
+            json!("Use the suggestion"),
+            json!("21%, but 9% on food"),
+            json!("Not now"),
+            json!("Explain first"),
+        ],
+    ));
+    for expected in [
+        format!("recorded {run}.1: At the end (the worker's suggestion)\n"),
+        format!("recorded {run}.2: 21%, but 9% on food\n"),
+        format!("{run}.3 stays open: put off by the person\n"),
+        format!("{run}.4 stays open: to be explained first\n"),
+        format!("each id alone as a question's text: {run}.4."),
+    ] {
+        assert!(said.contains(&expected), "{expected}\n{said}");
+    }
+    assert!(
+        !said.contains("factory watch"),
+        "explaining comes first: {said}"
+    );
+    let open: Vec<Value> = env
+        .questions(&run)
+        .iter()
+        .map(|q| q["id"].clone())
+        .collect();
+    assert_eq!(open, [json!(ids[2]), json!(ids[3])]);
+
+    // Asked again after the explanation; the one put off before is still passed.
+    let said = env.chose(response(&env.asks(&[&ids[3]]), &[json!("EUR")]));
+    assert!(
+        said.contains(&format!(
+            "  factory watch {run} --until-waiting --skip {run}.3\n"
+        )),
+        "{said}"
+    );
+    // The session's own messages in between don't forget it, and answering it does.
+    env.prompt("s1", "and now?");
+    let said = env.chose(response(&env.asks(&[&ids[2]]), &[Value::Null]));
+    assert!(said.contains(&format!("--skip {run}.3\n")), "{said}");
+    let said = env.chose(response(&env.asks(&[&ids[2]]), &[json!("All")]));
+    assert!(
+        said.contains(&format!("  factory watch {run} --until-waiting\n")),
+        "{said}"
+    );
+
+    assert_eq!(env.drive_to_wait("resume", &run), 4);
+    let answers = env.calls("ticket")[1]["resume"]["answers"].clone();
+    assert_eq!(
+        answers,
+        json!([
+            { "question": "Where does the key go?", "answer": "At the end", "notes": "the worker's suggestion" },
+            { "question": "Which tax?", "answer": "21%, but 9% on food", "notes": null },
+            { "question": "Which stores?", "answer": "All", "notes": null },
+            { "question": "Which currency?", "answer": "EUR", "notes": null },
+        ])
+    );
+    let answered = env
+        .events(&run)
+        .into_iter()
+        .find(|e| e["type"] == "item-answered")
+        .unwrap();
+    assert_eq!(
+        answered["source"],
+        json!({ "kind": "control-room", "session": "s1" })
+    );
+
+    // Its gate: the gate's own answers and never a suggestion.
+    let gate = format!("{run}.5");
+    let shown = env.asks(&[&gate]);
+    assert_eq!(labels(&shown[0]), ["approved", "revise", "Not now"]);
+    for refused in ["Use the suggestion", "maybe", "Approved"] {
+        let said = env.chose(response(&shown, &[json!(refused)]));
+        assert!(said.contains("doesn't accept"), "{said}");
+        assert!(
+            said.contains(&format!(
+                "ask again with AskUserQuestion, each id alone as a question's text: {gate}."
+            )),
+            "{said}"
+        );
+    }
+    let said = env.chose(response(
+        &shown,
+        &[json!("revise  Add the currency.\nAnd tax.")],
+    ));
+    assert!(
+        said.contains(&format!(
+            "recorded {gate}: revise (Add the currency.\nAnd tax.)"
+        )),
+        "{said}"
+    );
+    let file = env
+        .repo
+        .join(format!(".factory/runs/{run}/answers/{gate}.json"));
+    let file: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(
+        (&file["answer"], &file["notes"]),
+        (&json!("revise"), &json!("Add the currency.\nAnd tax."))
+    );
+}
+
+#[test]
+fn only_the_runtime_words_a_runs_question() {
+    let env = Env::new("box-denied");
+    let run = env.asked(json!([
+        { "question": "Which stores?", "suggested": "Dutch stores" }, "Which tax?"
+    ]));
+    let (one, two) = (format!("{run}.1"), format!("{run}.2"));
+    let with = |key: &str, value: Value| {
+        let mut call = call(&[&one]);
+        call[key] = value;
+        call
+    };
+
+    let why = env.denied(with("answers", json!({ &one: "a" })));
+    assert!(why.contains("only a person answers"), "{why}");
+    env.denied(with(
+        "answers",
+        json!({ format!("[{one}] Which stores?"): "All" }),
+    ));
+    env.denied(with("answers", json!("a")));
+    env.denied(with("annotations", json!({ &one: { "notes": "sure" } })));
+    // An empty one says nothing, and is not passed on.
+    let out = env.tool(&env.repo, "AskUserQuestion", with("answers", json!({})));
+    assert_eq!(out.code, 0);
+    assert!(!out.stdout.contains("answers"), "{}", out.stdout);
+
+    let texts = [
+        format!("{one} Do you agree with Dutch stores?"),
+        format!("Shall I answer {one} with Dutch stores?"),
+        format!("[{one}] Which stores?"),
+        format!("../../{one}"),
+        format!("{one}/../{two}"),
+        format!("{one}{two}"),
+    ];
+    for text in &texts {
+        let why = env.denied(call(&[text]));
+        assert!(why.contains("its id alone"), "{text}: {why}");
+    }
+    let why = env.denied(call(&[&one, "Which colour?"]));
+    assert!(why.contains("its id alone"), "{why}");
+    let why = env.denied(call(&[&one, &two, &format!(" {one} ")]));
+    assert!(why.contains("twice"), "{why}");
+    // An id where the person would read it as the question's.
+    let mut header = call(&["Which colour?"]);
+    header["questions"][0]["options"][0]["description"] = json!(format!("answers {one}"));
+    env.denied(header);
+    env.denied(json!({ "questions": &one }));
+    env.denied(call(&[
+        &one,
+        &two,
+        "20261218-153000.1",
+        "20261218-153000.2",
+        "20261218-153000.3",
+    ]));
+
+    for unknown in [
+        "20200101-000000.1".to_string(),
+        format!("{run}.9"),
+        format!("{run}.01"),
+    ] {
+        let why = env.denied(call(&[&unknown]));
+        assert!(why.contains(&format!("What waits: {one}, {two}")), "{why}");
+    }
+
+    // Claude's own questions pass untouched: also with answers, and with what is no item's id.
+    let mut own = call(&["Which colour?", "../x.1", &format!("Is run {run} the one?")]);
+    own["answers"] = json!({ "Which colour?": "a" });
+    let out = env.tool(&env.repo, "AskUserQuestion", own);
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "", "")
+    );
+
+    // An answered item, and one of a run that is over, wait for nothing.
+    env.ok(&["run", "answer", &one, "All"]);
+    env.denied(call(&[&one]));
+    let log = env.repo.join(format!(".factory/runs/{run}/events.jsonl"));
+    let mut events = fs::OpenOptions::new().append(true).open(&log).unwrap();
+    writeln!(
+        events,
+        "{}",
+        json!({ "at": "t", "type": "run-failed", "reason": "stopped" })
+    )
+    .unwrap();
+    let why = env.denied(call(&[&two]));
+    assert!(why.contains("What waits: nothing"), "{why}");
+}
+
+/// Whatever goes wrong, a run's question is not shown and nothing is recorded, and the session
+/// is told so.
+#[test]
+fn a_question_hook_that_fails_lets_nothing_through() {
+    let env = Env::new("box-fails");
+    let run = env.asked(json!(["Which stores?"]));
+    let id = format!("{run}.1");
+    let shown = env.asks(&[&id]);
+    let good = response(&shown, &[json!("All")]);
+
+    let pre = |cwd: &Path, extra: Value| {
+        let mut input = json!({ "session_id": "s1", "cwd": cwd, "tool_name": "AskUserQuestion",
+            "tool_input": call(&[&id]) });
+        for (key, value) in extra.as_object().unwrap() {
+            input[key] = value.clone();
+        }
+        env.hook_raw("pre-tool", &input.to_string(), &env.hook_vars())
+    };
+    let outside = env.root.join("not-a-repo");
+    fs::create_dir_all(&outside).unwrap();
+    for out in [
+        pre(&outside, json!({})),
+        pre(&env.repo, json!({ "session_id": null })),
+        env.hook_raw(
+            "pre-tool",
+            &format!("{{\"tool_name\":\"AskUserQuestion\",\"x\":\"{id}"),
+            &env.hook_vars(),
+        ),
+    ] {
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+        assert!(
+            out.stderr.starts_with("factory: not asked: "),
+            "{}",
+            out.stderr
+        );
+    }
+
+    let input = env.post_input("s1", &good);
+    let repo = env.repo.to_str().unwrap();
+    let mut shapeless: Value = serde_json::from_str(&input).unwrap();
+    shapeless["tool_response"] = json!("Error: something");
+    let mut elsewhere: Value = serde_json::from_str(&input).unwrap();
+    elsewhere["cwd"] = json!(outside);
+    let hook = [("CLAUDE_PROJECT_DIR", repo), ("AI_AGENT", HOOK_AGENT)];
+    for (stdin, vars) in [
+        // A model that runs the hook itself.
+        (input.as_str(), vec![]),
+        (
+            &input,
+            vec![("CLAUDE_PROJECT_DIR", repo), ("AI_AGENT", TOOL_AGENT)],
+        ),
+        (&shapeless.to_string(), hook.to_vec()),
+        (&elsewhere.to_string(), hook.to_vec()),
+        ("not json", hook.to_vec()),
+    ] {
+        let out = env.hook_raw("post-tool", stdin, &vars);
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{stdin}");
+        assert!(
+            out.stderr.starts_with("factory: nothing was recorded: ")
+                && out.stderr.contains("/gate"),
+            "{}",
+            out.stderr
+        );
+    }
+    // Claude's own question is none of its business.
+    let own = response(
+        &call(&["Which colour?"])["questions"],
+        &[json!(format!("see {id}"))],
+    );
+    let out = env.hook_raw("post-tool", &env.post_input("s1", &own), &hook);
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "", "")
+    );
+
+    // The session of a worker the runtime started.
+    let worker = env
+        .events(&run)
+        .into_iter()
+        .find(|e| e["type"] == "stage-started")
+        .unwrap()["session"]
+        .clone();
+    let out = pre(&env.repo, json!({ "session_id": worker }));
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("status: questions"), "{}", out.stderr);
+    let out = env.hook_raw(
+        "post-tool",
+        &env.post_input(worker.as_str().unwrap(), &good),
+        &hook,
+    );
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert_eq!(env.questions(&run).len(), 1, "nothing was recorded");
+}
+
+#[test]
+fn an_answer_is_recorded_only_for_the_question_the_person_saw() {
+    let env = Env::new("box-response");
+    let run = env.asked(json!([
+        { "question": "Which stores?", "suggested": "Dutch stores" }, "Which tax?"
+    ]));
+    let (one, two) = (format!("{run}.1"), format!("{run}.2"));
+    let shown = env.asks(&[&one, &two]);
+    let nothing = |response: Value, why: &str| {
+        let said = env.chose(response);
+        assert!(!said.contains("recorded 2"), "{said}");
+        assert!(said.contains(why), "{why}\n{said}");
+        assert_eq!(env.questions(&run).len(), 2, "{said}");
+        said
+    };
+
+    // The box closed by itself, with an option highlighted; a reply to the box as a whole; and
+    // questions the person skipped.
+    let mut away = response(&shown, &[json!("Use the suggestion"), json!("21%")]);
+    away["afkTimeoutMs"] = json!(60000);
+    nothing(away, "the box closed by itself");
+    let mut reply = response(&shown, &[json!("Use the suggestion")]);
+    reply["response"] = json!("What is a store here?");
+    nothing(reply, "in their own words");
+    let mut skipped = response(&shown, &[json!("(skipped)"), json!("")]);
+    let text = shown[0]["question"].as_str().unwrap();
+    skipped["annotations"] = json!({ text: { "unanswered": "skipped" } });
+    let said = nothing(skipped, "put off by the person");
+    assert!(said.contains(&format!("--skip {one} {two}\n")), "{said}");
+
+    // Other words than the runtime's, in the text or in what a label says it means.
+    let unlike = |change: &dyn Fn(&mut Value)| {
+        let mut questions = json!([shown[0]]);
+        change(&mut questions[0]);
+        response(&questions, &[json!("Use the suggestion")])
+    };
+    let differs = "did not show it as the runtime recorded it";
+    nothing(
+        unlike(&|q| q["question"] = json!(format!("[{one}] Which stores"))),
+        differs,
+    );
+    nothing(
+        unlike(&|q| q["options"][0]["description"] = json!("Belgian stores")),
+        differs,
+    );
+    nothing(unlike(&|q| q["multiSelect"] = json!(true)), differs);
+    nothing(
+        unlike(&|q| q["question"] = json!(format!("{one} Which stores?"))),
+        "not a question as the runtime writes it",
+    );
+    nothing(
+        unlike(&|q| q["question"] = json!("[20200101-000000.1] Which stores?")),
+        "no gate or question has id",
+    );
+    nothing(
+        response(&shown, &[json!(["Use the suggestion"]), Value::Null]),
+        "is not a text",
+    );
+    // An option's label means the option, however it was typed; one that isn't offered can't.
+    nothing(
+        response(&shown, &[json!(" not now"), json!("EXPLAIN FIRST")]),
+        "to be explained first",
+    );
+    nothing(
+        response(&shown, &[Value::Null, json!("Use the suggestion")]),
+        "suggested nothing",
+    );
+
+    // Answered in a terminal while the box was open, and one question twice in a box.
+    env.ok(&["run", "answer", &one, "All"]);
+    let twice = json!([shown[0], shown[1], shown[1]]);
+    let said = env.chose(response(
+        &twice,
+        &[json!("Use the suggestion"), json!("21%")],
+    ));
+    assert!(
+        said.contains(&format!(
+            "nothing recorded for {one}: it was answered meanwhile"
+        )),
+        "{said}"
+    );
+    assert!(said.contains(&format!("recorded {two}: 21%\n")), "{said}");
+    assert!(
+        said.contains(&format!(
+            "nothing recorded for {two}: it was in the box twice"
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("  factory watch {run} --until-waiting\n")),
+        "{said}"
+    );
+    assert_eq!(env.drive_to_wait("resume", &run), 4);
+    let answers = env.calls("ticket")[1]["resume"]["answers"].clone();
+    assert_eq!(
+        (&answers[0]["answer"], &answers[1]["answer"]),
+        (&json!("All"), &json!("21%"))
+    );
 }
 
 // ---- failures never block

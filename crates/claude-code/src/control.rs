@@ -1,14 +1,20 @@
-//! The control room: the interactive session's two commands and two hooks.
+//! The control room: the interactive session's two commands and three hooks.
 
 use profile::Factory;
 use serde_json::{Map, Value, json};
 
 use crate::pattern::write_pattern;
 
-/// The two hooks sync adds to `.claude/settings.json`; their command identifies them.
-pub const CONTROL_HOOKS: [(&str, &str); 2] = [
-    ("UserPromptSubmit", "factory hook user-prompt"),
-    ("PreToolUse", "factory hook pre-tool"),
+/// The hooks sync adds to `.claude/settings.json`: event, matcher and command. The command
+/// identifies them.
+pub const CONTROL_HOOKS: [(&str, Option<&str>, &str); 3] = [
+    ("UserPromptSubmit", None, "factory hook user-prompt"),
+    ("PreToolUse", None, "factory hook pre-tool"),
+    (
+        "PostToolUse",
+        Some("AskUserQuestion"),
+        "factory hook post-tool",
+    ),
 ];
 
 /// `.claude/commands/factory.md`. It names no factory path, so it is the same on every machine:
@@ -18,11 +24,11 @@ pub(crate) const FACTORY_COMMAND: &str = r#"---
 disable-model-invocation: true
 description: Start a factory run from an idea or a file, or show what waits for you
 argument-hint: "[idea or file]"
-allowed-tools: Bash(factory run start:*), Bash(factory run status:*), Bash(factory run questions:*)
+allowed-tools: Bash(factory run start:*), Bash(factory run status:*), Bash(factory run questions:*), Bash(factory watch:*)
 ---
 Input: $ARGUMENTS
 
-If the input is empty, run `factory run status` and `factory run questions` and show the user their output as it is.
+If the input is empty, run `factory run status` and `factory run questions` and show the user their output as it is. When it lists an unfinished run, also start its watch as below.
 
 Otherwise start a run with the input as one quoted shell argument:
 
@@ -33,7 +39,13 @@ Then show the user the command that runs it, for a terminal of their own:
 
     factory run drive
 
-Do nothing else: the runtime runs the stages, not this session.
+And start the run's watch, with the id `run start` printed, using the Bash tool with `run_in_background: true` and `timeout: 7200000`:
+
+    factory watch <run> --until-waiting
+
+Then end your turn. The watch says nothing until the run needs the user or ends, and its exit wakes you: read its output then and do what it says. Don't poll it. When it was stopped for its time limit, start it again.
+
+Do nothing else: the runtime runs the stages, not this session, and only the user answers. Never answer a question of a run, reword it or guess what the user would say.
 "#;
 
 /// `.claude/commands/gate.md`.
@@ -79,7 +91,7 @@ pub(crate) struct Settings {
     pub owned_deny: Vec<String>,
 }
 
-/// `.claude/settings.json` with the two control-room hooks and the `deny` rules added, and the
+/// `.claude/settings.json` with the control-room hooks and the `deny` rules added, and the
 /// deny rules sync wrote before (`owned_before`) but no longer wants removed. Everything else in
 /// the file is kept as it is; an unchanged file keeps its exact bytes.
 pub(crate) fn settings(
@@ -101,7 +113,7 @@ pub(crate) fn settings(
         return Err("`hooks` must be an object".to_string());
     };
     let mut changed = false;
-    for (event, command) in CONTROL_HOOKS {
+    for (event, matcher, command) in CONTROL_HOOKS {
         let entries = hooks
             .entry(event)
             .or_insert_with(|| Value::Array(Vec::new()));
@@ -114,7 +126,15 @@ pub(crate) fn settings(
                 .is_some_and(|hs| hs.iter().any(|h| h["command"] == command))
         });
         if !present {
-            entries.push(json!({ "hooks": [{ "type": "command", "command": command }] }));
+            let mut entry = Map::new();
+            if let Some(matcher) = matcher {
+                entry.insert("matcher".to_string(), json!(matcher));
+            }
+            entry.insert(
+                "hooks".to_string(),
+                json!([{ "type": "command", "command": command }]),
+            );
+            entries.push(Value::Object(entry));
             changed = true;
         }
     }

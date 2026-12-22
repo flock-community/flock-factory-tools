@@ -10,6 +10,7 @@ Status: **design only**. Read [DESIGN.md](DESIGN.md); implementation follows its
 factory orf …        append, fold, check and export review logs
 factory validate     check a factory tree against the specs
 factory run …        the controller: start, next, done, choose, answer, status
+factory watch        follow a run, and hear when it needs you
 factory sync         put agents, skills and hooks where Claude Code finds them
 factory hook …       entry points for Claude Code hooks
 factory doctor       is this repo factory-ready?

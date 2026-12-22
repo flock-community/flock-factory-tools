@@ -1,9 +1,10 @@
-//! `factory hook …`: the control room's two Claude Code hooks (DESIGN §4). Claude Code runs them
+//! `factory hook …`: the control room's Claude Code hooks (DESIGN §4). Claude Code runs them
 //! with the hook's JSON on stdin. A hook that fails must never block the person's session, so
-//! every failure is one line on stderr and exit 0: Claude Code then goes on as if there was no
-//! hook (exit 2 would block the prompt, checked against 2.1.352).
+//! a failure is one line on stderr and exit 0: Claude Code then goes on as if there was no
+//! hook (exit 2 would block the prompt, checked against 2.1.352). A run's question in the
+//! question box is the exception: it is only asked and recorded by a hook that worked.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Read;
@@ -11,10 +12,11 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Subcommand;
-use runtime::{AnswerSource, Error, Event, Item, ItemKind, PsProcesses, Record, RunState};
+use runtime::{Error, Event, Item, ItemKind, PsProcesses, Record, RunState};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::items;
+use crate::{ask, items};
 
 /// Lines `user-prompt` adds to a message at most.
 const MAX_LINES: usize = 60;
@@ -33,7 +35,14 @@ pub enum HookCommand {
     /// `resume` or `factory hook`, or writes under `.factory/` outside the caller's own run worktree.
     ///
     /// Exit codes: 2 denied, with the reason on stderr; 0 anything else, also on a failure.
+    /// A call of `AskUserQuestion` whose questions are ids of what waits is rewritten: the
+    /// question as the runtime recorded it, with its own answers.
     PreTool,
+    /// `PostToolUse` on `AskUserQuestion`: records what the person chose for a run's questions
+    /// and tells the session what to do next.
+    ///
+    /// Exit codes: 2 nothing was recorded, with why on stderr for the session; 0 anything else.
+    PostTool,
 }
 
 enum Verdict {
@@ -46,8 +55,34 @@ enum Verdict {
 
 pub fn run(command: HookCommand) -> ExitCode {
     let (name, result) = match command {
-        HookCommand::UserPrompt => ("user-prompt", read_input().and_then(|i| user_prompt(&i))),
-        HookCommand::PreTool => ("pre-tool", read_input().and_then(|i| pre_tool(&i))),
+        HookCommand::UserPrompt => (
+            "user-prompt",
+            read_stdin()
+                .and_then(|text| parse(&text))
+                .and_then(|i| user_prompt(&i)),
+        ),
+        HookCommand::PreTool => (
+            "pre-tool",
+            read_stdin().and_then(|text| match parse(&text) {
+                Ok(input) => pre_tool(&input),
+                Err(why) if text.contains(ask::TOOL) && ask::holds_id(&text) => {
+                    Ok(Verdict::Block(format!("factory: not asked: {why}")))
+                }
+                Err(why) => Err(why),
+            }),
+        ),
+        HookCommand::PostTool => (
+            "post-tool",
+            Ok(read_stdin()
+                .and_then(|text| parse(&text))
+                .and_then(|i| post_tool(&i))
+                .unwrap_or_else(|why| {
+                    Verdict::Block(format!(
+                        "factory: nothing was recorded: {why}. The questions are still open: tell \
+                         the person, who can answer with `/gate <id> <answer>`"
+                    ))
+                })),
+        ),
     };
     match result {
         Ok(Verdict::Silent) => ExitCode::SUCCESS,
@@ -66,20 +101,24 @@ pub fn run(command: HookCommand) -> ExitCode {
     }
 }
 
-/// The fields both hooks use.
+/// The fields every hook uses.
 struct Input {
     session: String,
     cwd: PathBuf,
     raw: Value,
 }
 
-fn read_input() -> Result<Input, String> {
+fn read_stdin() -> Result<String, String> {
     let mut text = String::new();
     std::io::stdin()
         .read_to_string(&mut text)
         .map_err(|e| format!("stdin: {e}"))?;
+    Ok(text)
+}
+
+fn parse(text: &str) -> Result<Input, String> {
     let raw: Value =
-        serde_json::from_str(&text).map_err(|e| format!("stdin is not the hook's JSON: {e}"))?;
+        serde_json::from_str(text).map_err(|e| format!("stdin is not the hook's JSON: {e}"))?;
     let field = |key: &str| {
         raw[key]
             .as_str()
@@ -93,7 +132,7 @@ fn read_input() -> Result<Input, String> {
     })
 }
 
-/// DESIGN §4: both hooks do nothing for a worker, found by its process tree or by a session
+/// DESIGN §4: the hooks answer nothing for a worker, found by its process tree or by a session
 /// the runtime recorded for it.
 fn in_worker(repo: &Path, session: &str) -> Result<bool, String> {
     if runtime::find_worker(repo, &PsProcesses)
@@ -103,7 +142,8 @@ fn in_worker(repo: &Path, session: &str) -> Result<bool, String> {
         return Ok(true);
     }
     Ok(items::runs(repo).iter().any(|(_, store)| {
-        store.events().is_ok_and(|events| {
+        runtime::look(store).is_ok_and(|look| {
+            let events = look.map_or_else(Vec::new, |look| look.events);
             events.iter().any(|record| match &record.event {
                 Event::StageStarted { session: s, .. }
                 | Event::WorkerExited { session: s, .. }
@@ -157,7 +197,7 @@ fn from_claude_code_hook() -> bool {
 }
 
 fn gate(repo: &Path, args: &str, session: &str) -> String {
-    let (id, rest) = word(args);
+    let (id, rest) = items::word(args);
     if id.is_empty() || rest.trim().is_empty() {
         return format!(
             "factory: /gate needs an id and an answer: /gate <id> <answer> [notes]\n{}",
@@ -168,7 +208,7 @@ fn gate(repo: &Path, args: &str, session: &str) -> String {
         Ok(id) => id,
         Err(error) => return format!("factory: /gate refused: {error}\n{}", waiting_block(repo)),
     };
-    match answer_item(repo, &id, rest, session) {
+    match items::answer_typed(repo, &id, rest, session) {
         Ok((answer, notes)) => format!(
             "factory: accepted {id}: {answer}{}. The run's `factory run drive` goes on; \
              if none is running, start one in a terminal.\n",
@@ -184,45 +224,37 @@ fn gate(repo: &Path, args: &str, session: &str) -> String {
     }
 }
 
-/// The first word, and the rest after the whitespace that follows it.
-fn word(text: &str) -> (&str, &str) {
-    let text = text.trim_start();
-    match text.find(char::is_whitespace) {
-        Some(end) => (&text[..end], text[end..].trim_start()),
-        None => (text, ""),
+/// `.factory/control/<session>.json`: what the runs' files can't tell about a session.
+#[derive(Serialize, Deserialize, Default)]
+struct Control {
+    /// Per run, how many of its events the session has seen; `None` before its first message.
+    #[serde(default)]
+    shown: Option<BTreeMap<String, usize>>,
+    /// Questions the person answered "Not now" to: the session's next watch passes them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    put_off: BTreeSet<String>,
+}
+
+impl Control {
+    fn read(path: &Path) -> Control {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, path: &Path) -> Result<(), String> {
+        let dir = path.parent().unwrap_or(path);
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        // Two prompts of one session at once must not leave half a file.
+        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let text = json!(self).to_string() + "\n";
+        fs::write(&temp, text).map_err(|e| format!("{}: {e}", temp.display()))?;
+        fs::rename(&temp, path).map_err(|e| format!("{}: {e}", path.display()))
     }
 }
 
-/// What `factory run answer` does, without its refusal of a Claude Code process: a hook is the
-/// one way in that a person's own words take. A gate's answer is one word with notes after it;
-/// a question's answer is all of `rest`.
-fn answer_item<'a>(
-    repo: &Path,
-    id: &str,
-    rest: &'a str,
-    session: &str,
-) -> Result<(&'a str, Option<&'a str>), Error> {
-    let question = runtime::look(&items::store_of(repo, id)?)?.is_some_and(|look| {
-        let mut all = look.run.items.iter();
-        all.any(|item| item.id == id && item.answers.is_empty())
-    });
-    let (answer, notes) = if question {
-        (rest.trim(), None)
-    } else {
-        let (answer, notes) = word(rest);
-        (answer, Some(notes.trim()).filter(|n| !n.is_empty()))
-    };
-    items::answer(repo, id, answer, notes, &control_room(session))?;
-    Ok((answer, notes))
-}
-
-fn control_room(session: &str) -> AnswerSource {
-    AnswerSource::ControlRoom {
-        session: session.to_string(),
-    }
-}
-
-/// `.factory/control/<session>.json`: per run, how many of its events this session has seen.
 fn control_file(repo: &Path, session: &str) -> Result<PathBuf, String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
     if session.is_empty() || session.len() > 128 || !session.chars().all(plain) {
@@ -245,7 +277,11 @@ fn begin_session(repo: &Path, session: &str) -> Result<(), String> {
         .iter()
         .filter_map(|(id, store)| Some((id.clone(), store.events().ok()?.len())))
         .collect();
-    save(&path, &shown)
+    Control {
+        shown: Some(shown),
+        ..Control::default()
+    }
+    .save(&path)
 }
 
 fn news(repo: &Path, session: &str) -> Result<Verdict, String> {
@@ -254,10 +290,10 @@ fn news(repo: &Path, session: &str) -> Result<Verdict, String> {
         return Ok(Verdict::Silent);
     }
     let path = control_file(repo, session)?;
-    let seen: Option<BTreeMap<String, usize>> = fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| serde_json::from_value(value["shown"].clone()).ok());
+    let Control {
+        shown: seen,
+        put_off,
+    } = Control::read(&path);
     let mut lines: Vec<String> = Vec::new();
     let mut shown = BTreeMap::new();
     let mut open: Vec<Item> = Vec::new();
@@ -294,7 +330,8 @@ fn news(repo: &Path, session: &str) -> Result<Verdict, String> {
         lines.push("waiting for you:".to_string());
         lines.extend(open.iter().flat_map(item_lines));
     }
-    save(&path, &shown)?;
+    let shown = Some(shown);
+    Control { shown, put_off }.save(&path)?;
     if lines.is_empty() {
         return Ok(Verdict::Silent);
     }
@@ -312,16 +349,6 @@ fn news(repo: &Path, session: &str) -> Result<Verdict, String> {
         let _ = writeln!(out, "… {more} more, see `factory run status`");
     }
     Ok(Verdict::Say(out))
-}
-
-fn save(path: &Path, shown: &BTreeMap<String, usize>) -> Result<(), String> {
-    let dir = path.parent().unwrap_or(path);
-    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    // Two prompts of one session at once must not leave half a file.
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let text = json!({ "shown": shown }).to_string() + "\n";
-    fs::write(&temp, text).map_err(|e| format!("{}: {e}", temp.display()))?;
-    fs::rename(&temp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn summary(state: &RunState) -> String {
@@ -447,8 +474,70 @@ fn pre_tool(input: &Input) -> Result<Verdict, String> {
                 "factory: {path} is under .factory/, which only the runtime and its workers write"
             )))
         }
+        ask::TOOL => Ok(before_question(input)),
         _ => Ok(Verdict::Silent),
     }
+}
+
+/// A call about what waits in a run is written by the runtime or denied, also when finding out
+/// fails: the box must never show a run's question in a model's words.
+fn before_question(input: &Input) -> Verdict {
+    let call = &input.raw["tool_input"];
+    if !ask::mentions_item(call) {
+        return Verdict::Silent;
+    }
+    let rewritten = product(&input.cwd).and_then(|repo| {
+        if in_worker(&repo, &input.session)? {
+            return Err("a worker asks by ending with `status: questions`".to_string());
+        }
+        ask::rewrite(&repo, call)
+    });
+    match rewritten {
+        // No `permissionDecision`: with "allow" Claude Code would take the call as answered by
+        // the hook and never show the box.
+        Ok(call) => Verdict::Say(
+            json!({ "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "updatedInput": call,
+            } })
+            .to_string(),
+        ),
+        Err(why) => Verdict::Block(format!("factory: not asked: {why}")),
+    }
+}
+
+// ---- post-tool
+
+/// Records the answers of a question box that asked what waits in a run. An error means that
+/// nothing was recorded; one question's own refusal is part of what is said.
+fn post_tool(input: &Input) -> Result<Verdict, String> {
+    let (call, response) = (&input.raw["tool_input"], &input.raw["tool_response"]);
+    let ours = ask::mentions_item(&call["questions"]) || ask::mentions_item(&response["questions"]);
+    if input.raw["tool_name"] != ask::TOOL || !ours {
+        return Ok(Verdict::Silent);
+    }
+    if !from_claude_code_hook() {
+        return Err("this is not a hook Claude Code started".to_string());
+    }
+    let repo = product(&input.cwd)?;
+    if in_worker(&repo, &input.session)? {
+        return Err("a worker answers nothing".to_string());
+    }
+    // What was put off is only for the next watch: failing to keep it costs no answer.
+    let path = control_file(&repo, &input.session);
+    let _ = begin_session(&repo, &input.session);
+    let mut control = path.as_deref().map(Control::read).unwrap_or_default();
+    let said = ask::record(&repo, response, &input.session, &mut control.put_off)?;
+    if let Ok(path) = &path {
+        let _ = control.save(path);
+    }
+    Ok(Verdict::Say(
+        json!({ "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": said,
+        } })
+        .to_string(),
+    ))
 }
 
 /// The path's components below the main checkout's `.factory/`, if it is there, also through
