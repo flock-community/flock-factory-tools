@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -15,7 +15,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -24,6 +24,8 @@ use profile::Factory;
 /// The longest request head read: a `CONNECT` line and a client's few headers.
 const HEAD_BYTES: usize = 16 * 1024;
 const DIAL: Duration = Duration::from_secs(20);
+/// How long an address gets before the next is tried beside it (RFC 8305).
+const HEAD_START: Duration = Duration::from_millis(250);
 /// How long a client gets to send its request, so one that says nothing holds nothing.
 const ASK: Duration = Duration::from_secs(30);
 
@@ -324,9 +326,9 @@ fn target(head: &str) -> Option<(String, u16, bool)> {
 
 fn dial(host: &str, port: u16, proxy: Option<&Proxy>) -> io::Result<TcpStream> {
     let Some(proxy) = proxy.filter(|proxy| !proxy.skips(host)) else {
-        return connect(&(host, port));
+        return connect(&resolve(&(host, port))?);
     };
-    let mut server = connect(&proxy.address)?;
+    let mut server = connect(&resolve(&proxy.address)?)?;
     let name = if host.contains(':') {
         format!("[{host}]:{port}")
     } else {
@@ -352,15 +354,52 @@ fn dial(host: &str, port: u16, proxy: Option<&Proxy>) -> io::Result<TcpStream> {
     }
 }
 
-fn connect(address: &impl ToSocketAddrs) -> io::Result<TcpStream> {
+fn resolve(address: &impl ToSocketAddrs) -> io::Result<Vec<SocketAddr>> {
+    Ok(address.to_socket_addrs()?.collect())
+}
+
+/// IPv6 and IPv4 by turns, the kind the system put first in front.
+fn in_turns(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let first = addresses.first().is_some_and(SocketAddr::is_ipv6);
+    let (one, other): (Vec<_>, Vec<_>) = addresses.into_iter().partition(|a| a.is_ipv6() == first);
+    let (mut one, mut other) = (one.into_iter(), other.into_iter());
+    let mut turns = Vec::new();
+    loop {
+        let pair = [one.next(), other.next()];
+        if pair == [None, None] {
+            return turns;
+        }
+        turns.extend(pair.into_iter().flatten());
+    }
+}
+
+/// The first of the addresses to answer. They are tried beside each other, each a moment after
+/// the one before: many a machine has an IPv6 address and no way out with it, and waiting for
+/// one such address after the other takes longer than a client does.
+fn connect(addresses: &[SocketAddr]) -> io::Result<TcpStream> {
+    let (tell, told) = mpsc::channel();
+    let mut left = in_turns(addresses.to_vec()).into_iter();
+    let mut trying = 0;
     let mut last = io::Error::other("no address found");
-    for address in address.to_socket_addrs()? {
-        match TcpStream::connect_timeout(&address, DIAL) {
-            Ok(stream) => return Ok(stream),
-            Err(error) => last = error,
+    loop {
+        if let Some(address) = left.next() {
+            let tell = tell.clone();
+            // One that answers after another did is closed as it is dropped.
+            thread::spawn(move || tell.send(TcpStream::connect_timeout(&address, DIAL)));
+            trying += 1;
+        } else if trying == 0 {
+            return Err(last);
+        }
+        let wait = if left.len() > 0 { HEAD_START } else { DIAL * 2 };
+        match told.recv_timeout(wait) {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(error)) => {
+                last = error;
+                trying -= 1;
+            }
+            Err(_) => {}
         }
     }
-    Err(last)
 }
 
 /// Passes bytes both ways until both sides are done.
@@ -482,6 +521,36 @@ mod tests {
         let _ = stream.shutdown(Shutdown::Write);
         let _ = stream.read_to_string(&mut answer);
         answer
+    }
+
+    /// A machine whose IPv6 leads nowhere: those addresses come first and never answer.
+    #[test]
+    fn addresses_that_never_answer_hold_nothing_up() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let alive = server.local_addr().unwrap();
+        // Set aside for documentation, so nothing is there.
+        let dead = |last: u8| SocketAddr::from(([192, 0, 2, last], 443));
+        let since = std::time::Instant::now();
+        let stream = connect(&[dead(1), dead(2), dead(3), dead(4), alive][..]).unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), alive);
+        assert!(since.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn when_no_address_answers_the_reason_is_told() {
+        let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
+        let refused = connect(&[gone.unwrap()][..]).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
+        assert!(connect(&[]).is_err());
+    }
+
+    #[test]
+    fn the_kinds_of_address_take_turns() {
+        let of = |text: &str| text.parse::<SocketAddr>().unwrap();
+        let (a6, b6, c6) = (of("[::1]:1"), of("[::2]:1"), of("[::3]:1"));
+        let (a4, b4) = (of("127.0.0.1:1"), of("127.0.0.2:1"));
+        assert_eq!(in_turns(vec![a6, b6, c6, a4, b4]), [a6, a4, b6, b4, c6]);
+        assert_eq!(in_turns(vec![a4, a6]), [a4, a6]);
     }
 
     #[test]
