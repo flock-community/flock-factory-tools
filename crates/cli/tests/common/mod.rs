@@ -174,11 +174,13 @@ impl Drop for Scratch {
 }
 
 /// The suite runs on machines with and without bubblewrap, so a run or eval it starts is
-/// unconfined unless the test names a kind itself: `--isolation none` is added to `run start`
-/// and `eval`.
+/// unconfined unless the test names a kind itself: `--isolation none` is added to `run start`,
+/// `queue run` and `eval`.
 pub fn unconfined<'a>(args: &[&'a str]) -> Vec<&'a str> {
     let mut args = args.to_vec();
-    let starts = args.starts_with(&["run", "start"]) || args.first() == Some(&"eval");
+    let starts = args.starts_with(&["run", "start"])
+        || args.starts_with(&["queue", "run"])
+        || args.first() == Some(&"eval");
     if starts && !args.contains(&"--isolation") {
         args.extend(["--isolation", "none"]);
     }

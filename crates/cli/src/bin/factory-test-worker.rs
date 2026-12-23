@@ -24,7 +24,8 @@
 //! `flock/price-service` with default branch `main`, or what `<log>.default-branch` holds: it
 //! appends `{args, stdin, cwd}` to
 //! `FACTORY_TEST_GH_LOG`, answers `repos/{owner}/{repo}`, lists the pull requests of a head
-//! and opens one, kept in `<log>.pulls` so a later call finds it. With `FACTORY_TEST_GH_EXIT`
+//! and opens one, kept in `<log>.pulls` so a later call finds it, shows and closes one, and takes
+//! a comment. With `FACTORY_TEST_GH_EXIT`
 //! set to another code than 0 every call fails with it.
 //!
 //! Called as `claude` it is a fake Claude Code: see [`claude`]. It records `{argv, stdin, cwd,
@@ -104,10 +105,35 @@ fn gh() -> Result<u8, String> {
             "number": number,
             "html_url": format!("https://github.example/flock/price-service/pull/{number}"),
             "head": { "ref": asked["head"] },
+            "base": { "ref": asked["base"] },
+            "state": "open",
+            "merged": false,
         });
         pulls.push(pull.clone());
         fs::write(&pulls_file, json!(pulls).to_string()).map_err(|e| e.to_string())?;
         pull
+    } else if let Some(number) = endpoint.strip_prefix(&format!("{REPOSITORY}/pulls/")) {
+        let pull = pulls
+            .iter_mut()
+            .find(|pull| pull["number"].to_string() == number)
+            .ok_or("gh: HTTP 404: Not Found")?;
+        if args.windows(2).any(|pair| pair == ["--method", "PATCH"]) {
+            let asked: Value = serde_json::from_str(&stdin).map_err(|e| e.to_string())?;
+            pull["state"] = asked["state"].clone();
+        }
+        let mut pull = pull.clone();
+        fs::write(&pulls_file, json!(pulls).to_string()).map_err(|e| e.to_string())?;
+        // Where the branch is on `origin`, as GitHub would say.
+        let branch = format!("refs/heads/{}", pull["head"]["ref"].as_str().unwrap_or(""));
+        let listed = Command::new("git")
+            .args(["ls-remote", "origin", &branch])
+            .output();
+        let listed =
+            String::from_utf8_lossy(&listed.map_err(|e| e.to_string())?.stdout).into_owned();
+        pull["head"]["sha"] = json!(listed.split('\t').next());
+        pull
+    } else if post && endpoint.starts_with(&format!("{REPOSITORY}/issues/")) {
+        json!({})
     } else {
         return Err(format!("no answer for `gh {}`", args.join(" ")));
     };

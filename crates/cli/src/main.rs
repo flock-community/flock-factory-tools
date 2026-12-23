@@ -14,6 +14,7 @@ mod doctor;
 mod eval;
 mod hook;
 mod items;
+mod queue;
 mod review;
 mod run;
 mod sync;
@@ -64,6 +65,11 @@ enum Command {
     Run {
         #[command(subcommand)]
         command: run::RunCommand,
+    },
+    /// Tickets in, their runs started one after another or a few at once; you answer and merge.
+    Queue {
+        #[command(subcommand)]
+        command: queue::QueueCommand,
     },
     /// Follow a run, or every unfinished run here, from its files. Changes nothing, so it can be
     /// closed and opened at will.
@@ -156,6 +162,7 @@ fn main() -> ExitCode {
         Command::Validate { dir } => validate(&dir),
         Command::Analyse { command } => analyse::run(command),
         Command::Run { command } => run::run(command),
+        Command::Queue { command } => queue::run(command),
         Command::Eval(args) => eval::eval(args),
         Command::Watch(args) => watch::run(&args),
         Command::Hook { command } => hook::run(command),

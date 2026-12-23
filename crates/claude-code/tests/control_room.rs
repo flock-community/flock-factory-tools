@@ -78,23 +78,26 @@ fn a_fresh_repository_gets_the_hooks_and_both_commands() {
     let factory = read(&repo, ".claude/commands/factory.md");
     // Typed by a person only: workers don't see the commands as skills.
     assert!(factory.starts_with("---\ndisable-model-invocation: true\n"));
-    // No path: the same file on every machine; `run start` takes the synced factory.
-    assert!(factory.contains("`factory run start --idea <input>`"));
-    assert!(factory.contains("`factory run start --input <file>`"));
+    // No path: the same file on every machine; the queue takes the synced factory.
+    assert!(factory.contains("`factory queue add --idea <input>`"));
+    assert!(factory.contains("`factory queue add --input <file>`"));
     assert!(!factory.contains(&root), "{factory}");
-    assert!(factory.contains("    factory run drive\n"));
+    assert!(factory.contains("    factory queue run\n"));
     assert!(factory.contains("`factory run status` and `factory run questions`"));
-    // The watch in the background, after the run was started and never instead of `drive`.
+    // A ticket's text goes through a file: in a shell command it could end its own quotes.
+    assert!(factory.contains("`factory queue add --input /tmp/factory-tickets/<KEY>.md`"));
+    // The watch in the background, after the ticket was added and never instead of the queue.
     assert!(factory.contains(
-        "allowed-tools: Bash(factory run start:*), Bash(factory run status:*), \
-             Bash(factory run questions:*), Bash(factory watch:*)\n"
+        "allowed-tools: Bash(factory queue add:*), Bash(factory queue list:*), \
+         Bash(factory run status:*), Bash(factory run questions:*), Bash(factory watch:*), \
+         Edit(//tmp/factory-tickets/**)\n"
     ));
     let at = |text: &str| {
         factory
             .find(text)
             .unwrap_or_else(|| panic!("{text}\n{factory}"))
     };
-    assert!(at("`factory run start --idea") < at("    factory watch <run> --until-waiting\n"));
+    assert!(at("`factory queue add --idea") < at("    factory watch --until-waiting\n"));
     assert!(factory.contains("`run_in_background: true`"));
     let gate = read(&repo, ".claude/commands/gate.md");
     assert!(gate.starts_with("---\ndisable-model-invocation: true\n"));

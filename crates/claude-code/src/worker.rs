@@ -13,6 +13,7 @@ use crate::pattern::write_pattern;
 /// forms that change something, as no allow rule covers them.
 pub const RUNTIME_DENY: &[&str] = &[
     "Bash(factory run:*)",
+    "Bash(factory queue:*)",
     "Bash(factory hook:*)",
     "Bash(factory orf:*)",
     "Bash(factory sync:*)",

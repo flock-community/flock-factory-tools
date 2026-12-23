@@ -37,7 +37,7 @@ When the factory suggested answers and you agree with all of them:
 factory run answer --suggested
 ```
 
-The terminal with `factory run drive` picks the answer up by itself.
+The queue picks the answer up by itself. While it waits for you it builds the next ticket.
 
 ## In Claude Code
 

@@ -9,7 +9,7 @@ use std::thread::{self, sleep};
 use std::time::Duration;
 
 use clap::Args;
-use runtime::{DriverLock, Item, Look, PsProcesses, Status, Store};
+use runtime::{DriverLock, Item, Look, PsProcesses, Queue, QueueFile, Status, Store};
 
 use crate::ask;
 use crate::items;
@@ -44,9 +44,25 @@ pub fn run(args: &WatchArgs) -> ExitCode {
     }
 }
 
-/// The command that watches `run` for an agent, past what the person put off.
+/// The watch an agent starts again after an answer in `run`. The queue's runs are watched
+/// together: while one goes on, the next thing that needs the person may be another's.
+pub fn next(repo: &Path, run: &str, put_off: &BTreeSet<String>) -> String {
+    let queue = QueueFile::of(repo).read().unwrap_or_default();
+    let mut tickets = queue.tickets.iter();
+    if tickets.any(|ticket| ticket.run.as_deref() == Some(run)) {
+        return command("", put_off);
+    }
+    let mine = put_off.iter().filter(|id| items::run_of(id) == run);
+    command(run, &mine.cloned().collect())
+}
+
+/// The command that watches `run`, or with none every run, for an agent, past what the person put
+/// off.
 pub fn command(run: &str, skip: &BTreeSet<String>) -> String {
-    let mut command = format!("factory watch {run} --until-waiting");
+    let mut command = match run {
+        "" => "factory watch --until-waiting".to_string(),
+        run => format!("factory watch {run} --until-waiting"),
+    };
     if !skip.is_empty() {
         command.push_str(" --skip");
     }
@@ -150,7 +166,7 @@ impl Runs {
             // so a run is never called abandoned for the moment in between.
             let seen = || -> Result<_, runtime::Error> {
                 let driver = match with_driver {
-                    true => Some(store.driver(&PsProcesses)?),
+                    true => Some(driver(&self.repo, &store)?),
                     false => None,
                 };
                 Ok((driver, runtime::look(&store)?))
@@ -177,12 +193,34 @@ impl Runs {
     }
 }
 
+/// Who drives the run. One of the queue that is worked through has a driver, though for a moment
+/// or until there is a place it may have none.
+fn driver(repo: &Path, store: &Store) -> Result<DriverLock, runtime::Error> {
+    let id = store
+        .dir()
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let driver = store.driver(&PsProcesses)?;
+    Ok(match driver {
+        DriverLock::Stale(pid) if QueueFile::of(repo).drives(&id) => DriverLock::Held(pid),
+        DriverLock::Absent if QueueFile::of(repo).drives(&id) => DriverLock::Held(0),
+        driver => driver,
+    })
+}
+
+/// Whether the queue has a ticket that is not merged: a run may come.
+fn queued(repo: &Path) -> bool {
+    let open = |queue: &Queue| queue.tickets.iter().any(|ticket| ticket.end.is_none());
+    QueueFile::of(repo).read().is_ok_and(|queue| open(&queue))
+}
+
 // ---- for an agent
 
 fn until_waiting(runs: &mut Runs, skip: &BTreeSet<String>) -> Result<u8, Fail> {
     loop {
         let seen = runs.look()?;
-        if seen.is_empty() && runs.named.is_none() {
+        if seen.is_empty() && runs.named.is_none() && !queued(&runs.repo) {
             return Err(Fail::usage(
                 "no unfinished run; start one with `factory run start`",
             ));
@@ -199,8 +237,11 @@ fn until_waiting(runs: &mut Runs, skip: &BTreeSet<String>) -> Result<u8, Fail> {
                 .collect();
             if run.ended() {
                 out.push_str(&ending(run));
+                if runs.named.is_none() && queued(&runs.repo) {
+                    out.push_str("The queue goes on: start the watch again, `factory watch --until-waiting`.\n");
+                }
             } else if !waiting.is_empty() {
-                let driver = run.store.driver(&PsProcesses)?;
+                let driver = driver(&runs.repo, &run.store)?;
                 out.push_str(&headline(&run.look.run, Some(driver)));
                 for item in &waiting {
                     out.push_str(&show_item(item));
@@ -349,7 +390,7 @@ fn follow(runs: &mut Runs) -> Result<u8, Fail> {
     }
 }
 
-fn how_to_answer(item: &Item) -> String {
+pub(crate) fn how_to_answer(item: &Item) -> String {
     let id = &item.id;
     if !item.answers.is_empty() {
         let answers = item.answers.join("|");
@@ -366,7 +407,7 @@ fn how_to_answer(item: &Item) -> String {
 }
 
 /// Workers' texts go to a terminal: a control sequence in one must not reach it.
-fn printable(text: &str) -> String {
+pub(crate) fn printable(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             '\n' | '\t' => c,
@@ -378,7 +419,7 @@ fn printable(text: &str) -> String {
 
 /// A desktop notification where the system has a program for it. It is an extra: whatever goes
 /// wrong with it is no reason to say or stop anything.
-fn notify(text: &str) {
+pub(crate) fn notify(text: &str) {
     let Some(path) = std::env::var_os("PATH") else {
         return;
     };

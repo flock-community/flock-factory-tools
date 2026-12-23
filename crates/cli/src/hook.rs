@@ -190,7 +190,7 @@ fn user_prompt(input: &Input) -> Result<Verdict, String> {
                 Verdict::Say(format!(
                     "{outcome}Tell the person that in one line. Then, unless a watch of this run \
                      is still running, start it in the background and end your turn:\n  {}\n",
-                    watch::command(run, &BTreeSet::new())
+                    watch::next(&repo, run, &BTreeSet::new())
                 ))
             }
             _ => Verdict::Block(outcome),
@@ -772,6 +772,7 @@ fn forbidden_command(words: &[String], depth: usize) -> Option<String> {
                         sub @ ("again" | "answer" | "close" | "drive" | "resume"),
                         ..,
                     ] => Some(format!("factory run {sub}")),
+                    ["queue", "run", ..] => Some("factory queue run".to_string()),
                     ["hook", ..] => Some("factory hook".to_string()),
                     _ => None,
                 };

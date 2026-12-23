@@ -813,6 +813,7 @@ fn pre_tool_denies_the_human_commands_in_every_form() {
         "bash -lc \"cd . && factory run drive\"",
         "./target/debug/factory run answer x y",
         "/usr/local/bin/factory hook pre-tool < input.json",
+        "FACTORY_PARALLEL=2 factory queue run",
         "eval 'factory run answer x y'",
         "exec factory run drive",
         "nohup factory run drive > drive.log 2>&1 &",

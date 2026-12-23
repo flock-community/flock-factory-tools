@@ -316,13 +316,12 @@ pub fn record(
         out,
         "Now start the watch again in the background, as before, and end your turn:"
     );
-    for run in runs {
-        let skip = put_off
-            .iter()
-            .filter(|id| items::run_of(id) == run)
-            .cloned()
-            .collect();
-        let _ = writeln!(out, "  {}", watch::command(run, &skip));
+    let watches: BTreeSet<String> = runs
+        .iter()
+        .map(|run| watch::next(repo, run, put_off))
+        .collect();
+    for watch in watches {
+        let _ = writeln!(out, "  {watch}");
     }
     Ok(out)
 }

@@ -30,7 +30,7 @@ pub(crate) fn unlocated(command: &mut Command) -> &mut Command {
 }
 
 /// Starts the command as the leader of a new process group: the group id is its pid.
-pub(crate) fn spawn_group(command: &mut Command) -> io::Result<Child> {
+pub fn spawn_group(command: &mut Command) -> io::Result<Child> {
     unlocated(command).process_group(0).spawn()
 }
 
@@ -226,6 +226,11 @@ fn process_alive(pid: u32) -> io::Result<bool> {
         .output()?;
     let stat = String::from_utf8_lossy(&output.stdout).trim().to_string();
     Ok(!stat.is_empty() && !stat.starts_with('Z'))
+}
+
+/// Ctrl-C for one process. False when it is gone.
+pub fn interrupt(pid: u32) -> io::Result<bool> {
+    signal(pid, "INT", false)
 }
 
 /// Signals a whole group, or one process, with the `kill` program: std signals only its own

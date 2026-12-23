@@ -24,12 +24,14 @@ mod markdown;
 mod process;
 mod program;
 mod publish;
+mod queue;
 mod review;
 mod run;
 mod seam;
 mod state;
 mod store;
 mod tickets;
+mod upstream;
 mod worker;
 
 pub use addons::{accepted_addons, kept_addons};
@@ -57,13 +59,17 @@ pub use input::{
     stage_input, stage_input_with, tag_text,
 };
 pub use markdown::{code, harmless};
+pub use process::{interrupt, spawn_group};
 pub use program::{
     CHECK_TIMEOUT, ConfinedCommands, INTERRUPT_GRACE, NETWORK, ProgramLauncher, ShellCommands,
     WORKER_TIMEOUT, WorkerRun, not_started, run_check, run_worker,
 };
 pub use publish::{
-    Ending, GitPublisher, NoPublisher, RunNumbers, Spent, StartAddons, numbers, pull_request,
+    Ending, GitPublisher, NoPublisher, Pull, RunNumbers, Spent, StartAddons, numbers, pull_request,
     result,
+};
+pub use queue::{
+    End, Queue, QueueFile, REBUILDS, Stand, Step, Ticket, answered, needs_refining, stand, steps,
 };
 pub use review::{
     Appender, NotAppended, append_as, current_annotations, fill_head, open_threads, sign,
@@ -84,4 +90,5 @@ pub use state::{
     rebuild,
 };
 pub use store::{DriverLock, Store};
+pub use upstream::{Upstream, changed, conflicts, default_branch, holds, same_as};
 pub use worker::{WorkerProcess, find_worker, find_worker_patiently};

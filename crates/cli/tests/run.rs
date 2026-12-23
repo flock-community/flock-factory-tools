@@ -2,6 +2,8 @@
 //! worker program `factory-test-worker` as the launcher.
 
 mod common;
+#[path = "run/queue.rs"]
+mod queue;
 
 use std::cell::Cell;
 use std::fs::{self, File};

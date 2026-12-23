@@ -15,9 +15,9 @@ use runtime::egress::{factory_network, worker_networks};
 use runtime::{
     AnswerSource, AnyPath, CheckPurpose, ConfinedCommands, Confinement, DriveOptions, Driver,
     DriverLock, Error, Event, GitPublisher, GitWorkspace, Isolation, IsolationKind, Item, ItemKind,
-    Launcher, NETWORK, NewRun, Outcome, ProgramLauncher, Progress, PsProcesses, RandomIds, Record,
-    RefReview, Rerun, Seams, StartMode, Status, Store, SystemClock, WORKER_TIMEOUT, WaitingAt,
-    WriteRules,
+    Launcher, NETWORK, NewRun, Outcome, ProgramLauncher, Progress, PsProcesses, QueueFile,
+    RandomIds, Record, RefReview, Rerun, Seams, StartMode, Status, Store, SystemClock,
+    WORKER_TIMEOUT, WaitingAt, WriteRules,
 };
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -300,7 +300,7 @@ pub struct DriveArgs {
 }
 
 /// What runs the workers, and how far.
-#[derive(Args, Debug, Default)]
+#[derive(Args, Debug, Default, Clone)]
 pub struct LaunchArgs {
     /// The program that runs each worker: the request as JSON on stdin, the result as JSON on
     /// stdout.
@@ -321,15 +321,31 @@ pub struct LaunchArgs {
 }
 
 /// The limits a drive runs with: given, else the last drive's, else the defaults.
-struct Limits {
+pub(crate) struct Limits {
     worker_timeout: f64,
     max_turns: u32,
     max_budget_usd: f64,
 }
 
 impl LaunchArgs {
+    /// The options that give another `factory` the same.
+    pub(crate) fn as_options(&self) -> Vec<std::ffi::OsString> {
+        let mut options = Vec::new();
+        let mut give = |name: &str, value: Option<std::ffi::OsString>| {
+            if let Some(value) = value {
+                options.extend([name.into(), value]);
+            }
+        };
+        give("--launcher", self.launcher.clone().map(Into::into));
+        let number = |n: &dyn ToString| n.to_string().into();
+        give("--worker-timeout", self.worker_timeout.map(|n| number(&n)));
+        give("--max-turns", self.max_turns.map(|n| number(&n)));
+        give("--max-budget-usd", self.max_budget_usd.map(|n| number(&n)));
+        options
+    }
+
     /// Checked, so that nothing is made for a drive that can't start.
-    fn checked_limits(&self, last: Option<&DriveOptions>) -> Result<Limits, Fail> {
+    pub(crate) fn checked_limits(&self, last: Option<&DriveOptions>) -> Result<Limits, Fail> {
         let limits = self.limits(last);
         if !(limits.worker_timeout.is_finite() && limits.worker_timeout > 0.0) {
             return Err(Fail::usage(
@@ -444,7 +460,7 @@ pub fn run(command: RunCommand) -> ExitCode {
 }
 
 /// DESIGN §4: only a human answers and drives, whatever a worker's deny rules say.
-fn human() -> Result<(), Fail> {
+pub(crate) fn human() -> Result<(), Fail> {
     // Inside a confinement the walk up the parent processes ends before the driver.
     if std::env::var_os(runtime::CONFINED).is_some() {
         return Err(Fail::usage(
@@ -544,7 +560,7 @@ pub(crate) fn resolve(repo: &Path, run: Option<String>) -> Result<Store, Fail> {
     }
 }
 
-fn load(dir: &Path, errors_code: u8) -> Result<Factory, Fail> {
+pub(crate) fn load(dir: &Path, errors_code: u8) -> Result<Factory, Fail> {
     let loaded = profile::load(dir);
     for diagnostic in &loaded.diagnostics {
         eprintln!("{diagnostic}");
@@ -598,6 +614,13 @@ fn start(
         eprintln!("note: {note}");
     }
     let repo = product()?;
+    if let (Some(here), Some(main)) = (started_from(&repo), runtime::default_branch(&repo))
+        && here != main
+    {
+        eprintln!(
+            "note: this checkout is on `{here}`: the run starts from it, and its pull request goes there when `origin` has it, not to `{main}`"
+        );
+    }
     // Read without judging: `synced_for_start` says what is wrong with the records.
     let recorded = claude_code::recorded_factory_path(&repo);
     let factory_dir = match (factory_dir, recorded) {
@@ -638,6 +661,7 @@ fn start(
             entry: None,
             isolation,
             again: None,
+            at: None,
         },
     )?;
     println!("{id}");
@@ -666,6 +690,8 @@ pub(crate) struct Starting<'a> {
     pub isolation: &'a Isolation,
     /// The start of another run it does again, from where that one began.
     pub again: Option<&'a Rerun>,
+    /// The commit and the branch the run starts from; `None` for what is checked out.
+    pub at: Option<(&'a str, &'a str)>,
 }
 
 /// Creates the run at `repo`'s HEAD, as `run start` does, or where a rerun begins; its id, and
@@ -689,9 +715,9 @@ pub(crate) fn create_run(repo: &Path, s: &Starting<'_>) -> Result<(String, bool)
         )));
     }
     // A rerun's worktree gets the synced files as they are, so a change can be tried uncommitted.
-    let synced = synced_for_start(repo, s.factory, s.again.is_none())?;
+    let synced = synced_for_start(repo, s.factory, s.again.is_none(), s.at)?;
     let seam = |e: runtime::SeamError| Fail::usage(e.to_string());
-    let head = runtime::start_commit(repo, None).map_err(start_failed)?;
+    let head = runtime::start_commit(repo, s.at.map(|(commit, _)| commit)).map_err(start_failed)?;
     let commit = s.again.map_or(&head, |rerun| &rerun.base).clone();
     // Refused before anything is written; `runtime::start` reads them again at the same commits.
     runtime::addons_at(repo, &head, s.factory).map_err(start_failed)?;
@@ -725,7 +751,10 @@ pub(crate) fn create_run(repo: &Path, s: &Starting<'_>) -> Result<(String, bool)
     // The pull request goes back to this branch (DESIGN §3 rule 11); a detached HEAD has none.
     let started_from = match s.again {
         Some(rerun) => rerun.run.started_from.clone(),
-        None => started_from(repo),
+        None => match s.at {
+            Some((_, branch)) => Some(branch.to_string()),
+            None => started_from(repo),
+        },
     };
     let mut number = 1;
     let id = loop {
@@ -782,7 +811,12 @@ fn start_failed(error: Error) -> Fail {
 /// DESIGN §4: when the repository was synced, a run starts only from what `sync` wrote, for
 /// this factory, and `committed`, since the run's worktree holds only what is committed. Whether
 /// it was synced.
-fn synced_for_start(repo: &Path, factory: &Factory, committed: bool) -> Result<bool, Fail> {
+fn synced_for_start(
+    repo: &Path,
+    factory: &Factory,
+    committed: bool,
+    at: Option<(&str, &str)>,
+) -> Result<bool, Fail> {
     let Some(lock) =
         claude_code::read_lock(repo).map_err(|e| Fail::usage(e.to_string().trim_end()))?
     else {
@@ -797,6 +831,15 @@ fn synced_for_start(repo: &Path, factory: &Factory, committed: bool) -> Result<b
     }
     if !committed {
         return Ok(true);
+    }
+    if let Some((commit, branch)) = at {
+        let same = runtime::same_as(repo, commit, &SYNCED_PATHS);
+        return match same.map_err(|e| Fail::usage(e.to_string()))? {
+            true => Ok(true),
+            false => Err(Fail::usage(format!(
+                "`.claude/` here is not that of the latest `{branch}`, where the run starts: get that branch here (`git pull`), or merge what `factory sync` wrote into it"
+            ))),
+        };
     }
     let output = Command::new("git")
         .arg("-C")
@@ -1079,7 +1122,7 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
 }
 
 /// Set once Ctrl-C was pressed.
-fn on_ctrl_c() -> Result<Arc<AtomicBool>, Fail> {
+pub(crate) fn on_ctrl_c() -> Result<Arc<AtomicBool>, Fail> {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
@@ -1119,6 +1162,7 @@ fn again(run: &str, stage: &str, round: Option<u64>, how: LaunchArgs) -> Result<
             entry: rerun.run.entry.as_deref(),
             isolation: &rerun.run.isolation,
             again: Some(&rerun),
+            at: None,
         },
     )
     // Here 1 says that the stage failed.
@@ -1472,8 +1516,8 @@ fn status(run: Option<String>) -> Result<u8, Fail> {
     let run = &report.run;
     let mut out = String::new();
     // DESIGN §3: a run nobody drives says so, and how to go on; a clean stop removes the lock,
-    // so a missing lock counts as much as a stale one.
-    let driver = if run.status.finished() {
+    // so a missing lock counts as much as a stale one. The queue starts one when it has a place.
+    let driver = if run.status.finished() || QueueFile::of(&repo).drives(&run.id) {
         None
     } else {
         Some(store.driver(&PsProcesses)?)
@@ -1655,7 +1699,7 @@ fn waiting(out: &mut String, open: &[Item]) {
 }
 
 /// Why the model's provider ended an interrupted run's workers, when it did.
-fn unserved(run: &runtime::RunState) -> String {
+pub(crate) fn unserved(run: &runtime::RunState) -> String {
     run.unserved
         .as_ref()
         .map_or_else(String::new, |reason| format!(" ({reason})"))

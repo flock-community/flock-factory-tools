@@ -11,6 +11,7 @@ Status: in use on its first product. [DESIGN.md](DESIGN.md) says how it works an
 ```text
 factory orf …        append, fold, check and export review logs
 factory validate     check a factory tree against the specs
+factory queue …      take tickets in and work through them: add, list, run, again, remove
 factory run …        run a ticket or an idea through the factory: start, drive, resume, questions, answer, …
 factory watch        follow a run, and hear when it needs you
 factory sync         put agents, skills and hooks where Claude Code finds them

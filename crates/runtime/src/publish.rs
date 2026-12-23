@@ -1199,6 +1199,27 @@ const RETRIES: u32 = 3;
 /// What GitHub said is cut to this many characters in a failure's text.
 const GITHUB_CHARS: usize = 300;
 
+/// A pull request on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pull {
+    /// Merged, in whichever way.
+    pub merged: bool,
+    /// Neither merged nor closed.
+    pub open: bool,
+    /// The commit it is at: another one than the run's when somebody pushed to it.
+    pub head: String,
+}
+
+/// The address in GitHub's API of what a pull request's page shows.
+fn endpoint(url: &str, kind: &str) -> Result<String, String> {
+    match url.rsplit_once("/pull/") {
+        Some((_, number)) if number.parse::<u64>().is_ok() => {
+            Ok(format!("{REPOSITORY}/{kind}/{number}"))
+        }
+        _ => Err(format!("{url} is no pull request on GitHub")),
+    }
+}
+
 /// A failed `gh api`: its text, and whether GitHub answered 422 Unprocessable Entity.
 struct ApiFailure {
     text: String,
@@ -1267,6 +1288,28 @@ impl GitPublisher {
                 "`gh api {pulls}` gave no address for the pull request"
             )),
         }
+    }
+
+    /// How the pull request at `url` stands on GitHub.
+    pub fn pull(&self, url: &str) -> Result<Pull, String> {
+        let pull = self.api(&[&endpoint(url, "pulls")?], None)?;
+        Ok(Pull {
+            merged: pull["merged"] == true,
+            open: pull["state"] == "open",
+            head: pull["head"]["sha"].as_str().unwrap_or_default().to_string(),
+        })
+    }
+
+    /// Closes the pull request at `url`, saying why. It can be opened again.
+    pub fn close(&self, url: &str, why: &str) -> Result<(), String> {
+        let send = |method: &str, to: &str, body: Value| {
+            let args = ["--method", method, "--input", "-", to];
+            self.api(&args, Some(&body.to_string())).map(drop)
+        };
+        let comments = format!("{}/comments", endpoint(url, "issues")?);
+        send("POST", &comments, json!({ "body": why }))?;
+        let pull = endpoint(url, "pulls")?;
+        send("PATCH", &pull, json!({ "state": "closed" }))
     }
 
     /// `gh api <args>` in the product repository, where `{owner}/{repo}` comes from; its

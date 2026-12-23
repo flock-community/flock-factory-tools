@@ -3,60 +3,72 @@ title: Build your first ticket
 description: From an idea to a pull request.
 ---
 
-There are two kinds of runs. A **define** run turns an idea into tickets. A **deliver** run builds one ticket. Start each in your project's folder.
+You put ideas and tickets in a queue, and the factory works through it. You answer its questions and merge its pull requests.
 
-## 1. Keep it running when you log out
+## 1. Start the factory
 
-A run lives in your terminal and stops when that closes. So work in `tmux`:
+It lives in your terminal and stops when that closes. So work in `tmux`, in your project's folder:
 
 ```bash
 tmux new -s factory
 ```
 
-Leave with <kbd>Ctrl</kbd>+<kbd>B</kbd>, then <kbd>D</kbd>. Come back with `tmux attach -t factory`.
-
-## 2. From an idea to tickets
-
 ```bash
-factory run start --idea "Greet several people in one call"
+factory queue run
 ```
 
-```bash
-factory run drive
-```
+Leave with <kbd>Ctrl</kbd>+<kbd>B</kbd>, then <kbd>D</kbd>. Come back with `tmux attach -t factory`. Leave it running: it picks up everything you add.
 
-The factory reads your product brief, asks what it can't know, writes the tickets, and waits for your approval. [Answer](../answer/) in a second terminal; the run goes on by itself.
+## 2. Give it an idea
 
-When it's done there is a pull request with the tickets. Merge it, and get them:
+In another terminal, in the same folder:
 
 ```bash
-git pull
+factory queue add --idea "Greet several people in one call"
 ```
+
+The factory reads your product brief, asks what it can't know, and writes the tickets. [Answer](../answer/) its questions and approve the tickets. You get a pull request with them; merge it.
+
+From then on it builds them by itself, one after the other. Each ends with a pull request, and the next one starts when you [merged it](../review-and-merge/).
 
 Do the first one small. One idea, one or two examples.
 
-## 3. From a ticket to code
-
-Use your own ticket's file and key:
+## See where everything is
 
 ```bash
-factory run start --input docs/tickets/APP-1.md --ticket APP-1
+factory queue list
 ```
 
-```bash
-factory run drive
-```
+The first five tickets on the starter took 4 to 9 minutes each. On a bigger project it was 10 to 30, because builds are slower.
 
-You see each step as it happens. The first five tickets on the starter took 4 to 9 minutes each. On a bigger project it was 10 to 30, because builds are slower. It ends with the address of a pull request: [review and merge it](../review-and-merge/).
+## Tickets from Jira, or your own
 
-You can also write a ticket yourself. It needs a goal, at most ten numbered examples in the form Given, When, Then, and what is not part of it.
-
-## Follow along from Claude Code
-
-Start `claude` in your project and type:
+Start `claude` in your project, with the Jira connector switched on, and type:
 
 ```text
-/factory Greet several people in one call
+/factory PROJ-12 and PROJ-14, 14 needs 12
 ```
 
-It starts the run, shows you the `factory run drive` command for another terminal, and brings the factory's questions to you in the session. `/factory` alone shows where everything is.
+Claude reads them and puts them in the queue. It also takes an idea, or "the next three of the sprint". The factory's questions then appear in that session. `/factory` alone shows where everything is.
+
+Without Claude, from a file; its name is the ticket's key:
+
+```bash
+factory queue add --input PROJ-12.md
+```
+
+A ticket that is ready to build has a goal, at most ten examples in the form Given, When, Then, and what is not part of it. One that isn't is no problem: the factory asks you first, as with an idea.
+
+When a ticket needs another one, say so, and it waits until that one is merged: `--after PROJ-12`.
+
+## Several at once
+
+```bash
+factory queue run --parallel 2
+```
+
+Each ticket has its own copy of the code. Two builds at once need twice the memory, and you reach your Claude limit sooner, so start with one. When two tickets change the same code, the factory builds the second one again after you merged the first, and closes its old pull request.
+
+## One run at a time, by hand
+
+`factory run start` and `factory run drive` do a single run without the queue. It starts from what you have checked out.
