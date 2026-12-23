@@ -8,6 +8,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 use serde_json::{Value, json};
 
@@ -84,6 +85,37 @@ impl Drop for Env {
     fn drop(&mut self) {
         common::clean_up(&self.root);
     }
+}
+
+/// The directories of `PATH`. One that holds a real program these tests bring themselves, such as
+/// Debian's `/usr/bin/gh`, is replaced by links to everything else in it.
+fn system_dirs() -> &'static [PathBuf] {
+    static DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    DIRS.get_or_init(|| {
+        let own = ["factory", "claude", "gh", "gitleaks"];
+        let path = std::env::var_os("PATH").unwrap();
+        let links = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("doctor-path-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&links);
+        let without = |(at, dir): (usize, PathBuf)| {
+            if own.iter().all(|program| !dir.join(program).exists()) {
+                return dir;
+            }
+            let copy = links.join(at.to_string());
+            fs::create_dir_all(&copy).unwrap();
+            for entry in fs::read_dir(&dir).unwrap() {
+                let name = entry.unwrap().file_name();
+                if own.iter().all(|program| name != *program) {
+                    std::os::unix::fs::symlink(dir.join(&name), copy.join(&name)).unwrap();
+                }
+            }
+            copy
+        };
+        std::env::split_paths(&path)
+            .enumerate()
+            .map(without)
+            .collect()
+    })
 }
 
 impl Env {
@@ -241,13 +273,7 @@ esac
     /// or `gitleaks`.
     fn command(&self, program: &str) -> Command {
         let mut dirs = vec![self.bin.clone()];
-        dirs.extend(
-            std::env::split_paths(&std::env::var_os("PATH").unwrap()).filter(|dir| {
-                ["factory", "claude", "gh", "gitleaks"]
-                    .iter()
-                    .all(|p| !dir.join(p).exists())
-            }),
-        );
+        dirs.extend(system_dirs().iter().cloned());
         let mut command = Command::new(program);
         command
             .current_dir(&self.repo)
