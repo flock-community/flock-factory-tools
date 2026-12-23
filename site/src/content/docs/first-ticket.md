@@ -41,6 +41,20 @@ factory queue list
 
 The first five tickets on the starter took 4 to 9 minutes each. On a bigger project it was 10 to 30, because builds are slower.
 
+### In Orca
+
+Working in [Orca](https://orca.dev)? Then every ticket has a card there that says where it is: which stage it is in, that it waits for your answer, that it is ready to merge. Add the project once, in its folder:
+
+```bash
+orca repo add --path "$PWD"
+```
+
+```bash
+orca repo set --repo path:"$PWD" --external-worktree-visibility show
+```
+
+Then start `factory queue run` in a terminal of Orca. A ticket gets its card when it starts.
+
 ## Tickets from Jira, or your own
 
 Start `claude` in your project, with the Jira connector switched on, and type:

@@ -10,6 +10,7 @@ use runtime::egress;
 
 mod analyse;
 mod ask;
+mod board;
 mod doctor;
 mod eval;
 mod hook;

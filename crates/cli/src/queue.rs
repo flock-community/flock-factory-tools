@@ -19,6 +19,7 @@ use runtime::{
     Status, Step, Store, Ticket, Upstream,
 };
 
+use crate::board::{Board, Card, Column};
 use crate::run::{
     Fail, IsolationArgs, LaunchArgs, Starting, create_run, human, load, on_ctrl_c, product,
     run_factory, show_item_short, unserved,
@@ -32,6 +33,8 @@ const REMOTE_EVERY: Duration = Duration::from_secs(60);
 const PAUSE: Duration = Duration::from_secs(15 * 60);
 /// What a driver of the queue prints, in its run's directory.
 const DRIVE_LOG: &str = "drive.log";
+/// Characters of a ticket's title on its card.
+const CARD_TITLE: usize = 60;
 
 #[derive(Subcommand, Debug)]
 pub enum QueueCommand {
@@ -333,6 +336,69 @@ fn line(ticket: &Ticket, stand: &Stand, seen: Option<&Seen>) -> String {
     format!("{key} {}", what.replace('\n', " "))
 }
 
+/// The ticket's card, once it has a run and so a worktree.
+fn card(ticket: &Ticket, stand: &Stand, seen: &Seen) -> Card {
+    let title = ticket
+        .input
+        .lines()
+        .map(|l| l.trim_start_matches('#').trim());
+    let title = title.into_iter().find(|line| !line.is_empty());
+    let title: String = title.unwrap_or_default().chars().take(CARD_TITLE).collect();
+    let state = &seen.look.run;
+    let (text, column) = match stand {
+        Stand::Building => {
+            let stages = state
+                .current
+                .iter()
+                .map(|stage| match state.stage(stage).round {
+                    0 | 1 => stage.clone(),
+                    round => format!("{stage}, round {round}"),
+                });
+            let stages: Vec<String> = stages.collect();
+            let doing = if ticket.refines {
+                "writing tickets"
+            } else {
+                "building"
+            };
+            let text = match stages.is_empty() {
+                true => doing.to_string(),
+                false => format!("{doing}: {}", stages.join("; ")),
+            };
+            (text, Column::InProgress)
+        }
+        Stand::Asks(_) => ("waits for your answer".to_string(), Column::InProgress),
+        Stand::Failed(why) => (format!("failed: {why}"), Column::InProgress),
+        Stand::ToMerge { pull_request, .. } => {
+            let what = match ticket.conflicts {
+                true => "conflicts",
+                false => "ready to merge",
+            };
+            let at = pull_request.as_ref().unwrap_or(&state.branch);
+            (format!("{what}: {at}"), Column::InReview)
+        }
+        Stand::Closed => ("closed without a merge".to_string(), Column::InReview),
+        Stand::Merged => ("merged".to_string(), Column::Completed),
+        Stand::Waits(_) | Stand::Next | Stand::Paused => match &ticket.trouble {
+            Some(why) => (format!("can't go on: {why}"), Column::InProgress),
+            None => ("waits its turn".to_string(), Column::InProgress),
+        },
+    };
+    Card {
+        worktree: seen.store.worktree(),
+        name: format!("{} {title}", ticket.key),
+        text,
+        column,
+        unread: matches!(
+            stand,
+            Stand::Asks(_) | Stand::Failed(_) | Stand::ToMerge { .. }
+        ),
+        pull_request: match stand {
+            Stand::ToMerge { pull_request, .. } => pull_request.clone(),
+            _ => None,
+        },
+    }
+}
+
 fn list() -> Result<u8, Fail> {
     let repo = product()?;
     let file = QueueFile::of(&repo);
@@ -392,6 +458,7 @@ fn work(args: &RunArgs) -> Result<u8, Fail> {
         asked: BTreeSet::new(),
         weighed: BTreeSet::new(),
         shown: false,
+        board: Board::here(),
     };
     // What was merged before is no news.
     let queue = runner.file.read()?;
@@ -446,6 +513,8 @@ struct Runner<'a> {
     weighed: BTreeSet<String>,
     /// How the tickets stood at the start was printed.
     shown: bool,
+    /// The tickets' cards, in a terminal of Orca.
+    board: Option<Board>,
 }
 
 impl Runner<'_> {
@@ -553,6 +622,14 @@ impl Runner<'_> {
             let text = line(ticket, stand, seen.as_ref());
             // One that can go on does so in a moment, or waits for no more than a place.
             let passing = *stand == Stand::Paused && ticket.trouble.is_none();
+            // One that was merged before this runner came has had its last card.
+            let past = *stand == Stand::Merged && self.said.get(&ticket.key) == Some(&text);
+            if let (Some(board), Some(seen)) = (&mut self.board, seen)
+                && !passing
+                && !past
+            {
+                board.show(&ticket.key, card(ticket, stand, seen));
+            }
             if !passing && self.said.get(&ticket.key) != Some(&text) {
                 self.said.insert(ticket.key.clone(), text.clone());
                 println!("{}", printable(&text));

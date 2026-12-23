@@ -503,3 +503,69 @@ fn a_watch_waits_for_the_queue_and_says_to_go_on_watching() {
         heard.stdout
     );
 }
+
+/// In a terminal of Orca each ticket's worktree has a card there, which says how it stands.
+#[test]
+fn in_orca_the_card_of_each_ticket_follows_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = env("queue-orca");
+    // Long enough to be seen building.
+    env.plays(plays(&format!("sleep 2; {OWN_FILE}")));
+    env.add("P-1", &[]);
+    let told = env.root.join("orca.log");
+    let orca = env.root.join("orca");
+    // The first call fails, as when Orca doesn't know the new worktree yet.
+    let script = format!(
+        "#!/bin/sh\necho noise\nif [ ! -e '{0}' ]; then : > '{0}'; exit 1; fi\nfor a; do printf '%s|' \"$a\"; done >> '{0}'\necho >> '{0}'\n",
+        told.display()
+    );
+    fs::write(&orca, script).unwrap();
+    fs::set_permissions(&orca, fs::Permissions::from_mode(0o755)).unwrap();
+    let work = |code: i32| {
+        let output = env
+            .factory_command(&env.repo, &env.queue_args(&["--no-wait"]))
+            .env("ORCA_CLI_COMMAND", &orca)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("noise"));
+        fs::read_to_string(&told).unwrap()
+    };
+
+    let text = work(4);
+    let run = env.run_of("P-1");
+    let card = format!(
+        "worktree|set|--worktree=path:{}|--display-name=P-1 Price P-1|",
+        env.repo
+            .join(".factory/runs")
+            .join(&run)
+            .join("worktree")
+            .display()
+    );
+    assert!(text.lines().all(|line| line.starts_with(&card)), "{text}");
+    assert!(text.contains("|--comment=building: "), "{text}");
+    let last = text.lines().last().unwrap();
+    assert!(
+        last.ends_with("|--comment=waits for your answer|--workspace-status=in-progress|--unread|"),
+        "{text}"
+    );
+
+    env.approve("P-1");
+    let text = work(0);
+    let last = text.lines().last().unwrap();
+    assert!(
+        last.contains("|--comment=ready to merge: http")
+            && last.contains("|--workspace-status=in-review|--pr="),
+        "{text}"
+    );
+
+    env.merge(&run, "--no-ff");
+    let text = work(0);
+    let last = text.lines().last().unwrap();
+    assert!(
+        last.contains("|--comment=merged|--workspace-status=completed|"),
+        "{text}"
+    );
+    // What was merged before is no news.
+    assert_eq!(work(0), text);
+}

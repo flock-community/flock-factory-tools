@@ -167,6 +167,7 @@ impl Env {
             .env("FACTORY_TEST_GH_LOG", self.root.join("gh.jsonl"))
             .env("PATH", path)
             .env_remove("CLAUDECODE")
+            .env_remove("ORCA_CLI_COMMAND")
             .envs(self.extra_env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::null());
         command
