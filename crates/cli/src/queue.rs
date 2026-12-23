@@ -21,7 +21,7 @@ use runtime::{
 
 use crate::run::{
     Fail, IsolationArgs, LaunchArgs, Starting, create_run, human, load, on_ctrl_c, product,
-    run_factory, show_item, unserved,
+    run_factory, show_item_short, unserved,
 };
 use crate::watch::{how_to_answer, notify, printable};
 
@@ -37,9 +37,9 @@ const DRIVE_LOG: &str = "drive.log";
 pub enum QueueCommand {
     /// Put a ticket at the end of the queue.
     ///
-    /// Its text is used as it is. When it is no ticket yet (the factory's `x-tickets`), the
-    /// factory first asks its questions and writes the tickets, and once you merged those they
-    /// are in the queue. Exit codes: 0 added; 1 refused; 2 another error.
+    /// A ticket that is merged in this repository (the factory's `x-tickets`) is built as it is.
+    /// From any other text the factory first writes such tickets, and asks what it needs to know;
+    /// once you merged those they are in the queue. Exit codes: 0 added; 1 refused; 2 another error.
     Add {
         /// The ticket's key, such as `PROJ-12` [default: the file's name, or `idea-<n>`].
         key: Option<String>,
@@ -82,7 +82,8 @@ pub enum QueueCommand {
 
 #[derive(Args, Debug)]
 pub struct RunArgs {
-    /// How many tickets are built at once. Each needs the memory of a build.
+    /// How many tickets are built at once. Each needs the memory of a build; one that is still
+    /// to be written out needs none and doesn't count.
     #[arg(
         long,
         value_name = "N",
@@ -185,7 +186,7 @@ fn add(
             queue.add(Ticket {
                 key: key.clone(),
                 input: text,
-                input_file: from.map(|path| path.display().to_string()),
+                input_file: from.map(|path| in_product(&repo, &path)),
                 after,
                 ..Ticket::default()
             })?;
@@ -197,6 +198,14 @@ fn add(
         eprintln!("{NOBODY}");
     }
     Ok(0)
+}
+
+/// The file's path from the product's root, when it is in there.
+fn in_product(repo: &Path, path: &Path) -> String {
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = real(path);
+    let inside = path.strip_prefix(real(repo)).map(Path::to_path_buf);
+    inside.unwrap_or(path).display().to_string()
 }
 
 const NOBODY: &str = "nobody works through the queue: run `factory queue run` in a terminal of your own and leave it open";
@@ -292,10 +301,9 @@ fn line(ticket: &Ticket, stand: &Stand, seen: Option<&Seen>) -> String {
                 Some(url) => url.clone(),
                 None => seen.map_or_else(String::new, |s| format!("branch {}", s.look.run.branch)),
             };
-            let whose = if ticket.refines {
-                "its tickets are "
-            } else {
-                ""
+            let whose = match ticket.refines {
+                true => "is written out, its tickets are ",
+                false => "is ",
             };
             let mut text = format!("{whose}ready to merge: {where_}");
             if ticket.conflicts {
@@ -381,6 +389,7 @@ fn work(args: &RunArgs) -> Result<u8, Fail> {
         paused: None,
         said: BTreeMap::new(),
         asked: BTreeSet::new(),
+        weighed: BTreeSet::new(),
         shown: false,
     };
     // What was merged before is no news.
@@ -432,6 +441,8 @@ struct Runner<'a> {
     /// What was last printed, by ticket.
     said: BTreeMap<String, String>,
     asked: BTreeSet<String>,
+    /// The tickets of which is known whether they are to be refined, at the latest commit.
+    weighed: BTreeSet<String>,
     /// How the tickets stood at the start was printed.
     shown: bool,
 }
@@ -448,6 +459,7 @@ impl Runner<'_> {
             if self.looked.is_none_or(|at| at.elapsed() >= REMOTE_EVERY) {
                 self.look_upstream()?;
             }
+            self.weigh()?;
             let queue = self.file.read()?;
             let stands = self.stands(&queue);
             self.report(&stands);
@@ -554,7 +566,11 @@ impl Runner<'_> {
             // Also while another stage of the run still works.
             for item in seen.iter().flat_map(|seen| &seen.look.open) {
                 if self.asked.insert(item.id.clone()) {
-                    print!("{}{}", printable(&show_item(item)), how_to_answer(item));
+                    print!(
+                        "{}{}",
+                        printable(&show_item_short(item)),
+                        how_to_answer(item)
+                    );
                 }
             }
         }
@@ -624,6 +640,50 @@ impl Runner<'_> {
         Ok(())
     }
 
+    /// Finds out which of the new tickets are to be refined first: all but those the product has
+    /// merged as its own, and that fit. Only those were held against its decisions, and approved.
+    /// Those are read as they are now. A factory that can't be read is said when a ticket starts.
+    fn weigh(&mut self) -> Result<(), Fail> {
+        let queue = self.file.read()?;
+        let new: Vec<&Ticket> = queue
+            .tickets
+            .iter()
+            .filter(|t| t.run.is_none() && !self.weighed.contains(&t.key))
+            .collect();
+        let Ok(commit) = self.latest.clone() else {
+            return Ok(());
+        };
+        if new.is_empty() {
+            return Ok(());
+        }
+        let Some(factory) = profile::load(&self.factory).factory else {
+            return Ok(());
+        };
+        for ticket in new {
+            self.weighed.insert(ticket.key.clone());
+            let own = match (&factory.tickets, &ticket.input_file) {
+                (Some(tickets), Some(path)) if profile::matches(&tickets.files, path) => {
+                    runtime::files_at(&self.repo, &commit, &[path])
+                        .map_err(|e| Fail::usage(e.to_string()))?
+                        .pop()
+                        .map(|(_, bytes)| String::from_utf8_lossy(&bytes).into_owned())
+                }
+                _ => None,
+            };
+            let refines = match &own {
+                Some(text) => runtime::needs_refining(&factory, text),
+                None => factory.tickets.is_some(),
+            };
+            self.with(&ticket.key, |ticket| {
+                ticket.refines = refines;
+                if let Some(text) = own {
+                    ticket.input = text;
+                }
+            })?;
+        }
+        Ok(())
+    }
+
     // ---- the runs
 
     fn start(&mut self, queue: &Queue, key: &str) -> Result<(), Fail> {
@@ -636,10 +696,9 @@ impl Runner<'_> {
         };
         let at = (commit.as_str(), upstream.branch.as_str());
         match self.create(ticket, at) {
-            Ok((run, refines)) => {
+            Ok(run) => {
                 self.with(key, |ticket| {
                     ticket.run = Some(run);
-                    ticket.refines = refines;
                     ticket.trouble = None;
                 })?;
                 self.drive(key)
@@ -648,12 +707,12 @@ impl Runner<'_> {
         }
     }
 
-    /// Creates the ticket's run; its id, and whether it is there to write tickets.
-    fn create(&self, ticket: &Ticket, at: (&str, &str)) -> Result<(String, bool), Fail> {
+    /// Creates the ticket's run; its id.
+    fn create(&self, ticket: &Ticket, at: (&str, &str)) -> Result<String, Fail> {
         let dir = fs::canonicalize(&self.factory)
             .map_err(|e| Fail::usage(format!("{}: {e}", self.factory.display())))?;
         let factory: Factory = load(&dir, 1)?;
-        let refines = runtime::needs_refining(&factory, &ticket.input);
+        let refines = ticket.refines;
         let (key, text) = (&ticket.key, &ticket.input);
         // A run without a ticket key is named by its first line.
         let input = if refines && !text.contains(key) && !key.starts_with("idea-") {
@@ -676,7 +735,7 @@ impl Runner<'_> {
                 at: Some(at),
             },
         )?;
-        Ok((run, refines))
+        Ok(run)
     }
 
     fn go_on(&mut self, queue: &Queue, key: &str) -> Result<(), Fail> {
@@ -747,6 +806,9 @@ impl Runner<'_> {
         match latest() {
             Ok((upstream, commit)) => {
                 self.upstream = Some(upstream);
+                if self.latest.as_ref() != Ok(&commit) {
+                    self.weighed.clear();
+                }
                 self.latest = Ok(commit);
             }
             Err(error) => {

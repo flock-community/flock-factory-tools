@@ -40,7 +40,7 @@ pub struct Ticket {
     /// The runs before that one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<String>,
-    /// The run writes tickets from it, since it is not one yet.
+    /// Its run writes tickets from it, or will: it is not one yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refines: bool,
     /// The tickets that run wrote.
@@ -162,26 +162,28 @@ pub fn stand(queue: &Queue, ticket: &Ticket, run: Option<(&Look, DriverLock, boo
 }
 
 /// What fits beside what is building, at most `parallel` at once: a run that can go on before a
-/// new ticket, and the first in the queue first.
+/// new ticket, and the first in the queue first. Refinement has a place of its own, so that a
+/// person who answers it doesn't wait for a build.
 pub fn steps(stands: &[(&Ticket, &Stand)], parallel: usize) -> Vec<Step> {
-    let building = stands
-        .iter()
-        .filter(|(_, stand)| **stand == Stand::Building)
-        .count();
-    let of = |wanted: Stand| {
+    let of = |refines: bool, wanted: Stand| {
         stands
             .iter()
-            .filter(move |(_, stand)| **stand == wanted)
+            .filter(move |(ticket, stand)| ticket.refines == refines && **stand == wanted)
             .map(|(ticket, _)| ticket.key.clone())
     };
-    of(Stand::Paused)
-        .map(Step::GoOn)
-        .chain(of(Stand::Next).map(Step::Start))
-        .take(parallel.saturating_sub(building))
-        .collect()
+    let lane = |refines: bool, places: usize| {
+        let free = places.saturating_sub(of(refines, Stand::Building).count());
+        of(refines, Stand::Paused)
+            .map(Step::GoOn)
+            .chain(of(refines, Stand::Next).map(Step::Start))
+            .take(free)
+            .collect::<Vec<_>>()
+    };
+    [lane(true, 1), lane(false, parallel)].concat()
 }
 
-/// Whether `text` has to be made into tickets first: it does not fit the factory's `x-tickets`.
+/// Whether the ticket `text` has to be split or completed first: it does not fit the factory's
+/// `x-tickets`.
 pub fn needs_refining(factory: &Factory, text: &str) -> bool {
     factory
         .tickets
@@ -211,10 +213,17 @@ impl Queue {
         })
     }
 
-    /// What `ticket` still waits for.
+    /// What `ticket` still waits for. Two refinements from the same commit would give their
+    /// tickets and decisions the same numbers, so one waits for the merge of the other.
     fn waits_for(&self, ticket: &Ticket) -> Vec<String> {
-        let open = ticket.after.iter().filter(|key| !self.settled(key));
-        open.cloned().collect()
+        let refined = self.tickets.iter().filter(|other| {
+            ticket.refines && other.refines && other.run.is_some() && other.end.is_none()
+        });
+        let after = ticket.after.iter().filter(|key| !self.settled(key));
+        after
+            .chain(refined.map(|other| &other.key))
+            .cloned()
+            .collect()
     }
 
     /// The next free key for an idea.
@@ -534,6 +543,24 @@ mod tests {
                 Step::Start("D".into())
             ]
         );
+    }
+
+    #[test]
+    fn refinement_has_a_place_of_its_own_and_one_at_a_time() {
+        let mut queue = queue(&[("A", &[]), ("J-1", &[]), ("J-2", &[])]);
+        queue.ticket_mut("J-1").unwrap().refines = true;
+        queue.ticket_mut("J-2").unwrap().refines = true;
+        let all = [Stand::Building, Stand::Next, Stand::Next];
+        let next: Vec<_> = queue.tickets.iter().zip(&all).collect();
+        assert_eq!(steps(&next, 1), [Step::Start("J-1".into())]);
+
+        queue.ticket_mut("J-1").unwrap().run = Some("r1".into());
+        assert_eq!(stands(&queue)[2], Stand::Waits(vec!["J-1".into()]));
+        let all = [Stand::Building, Stand::Paused, Stand::Waits(vec![])];
+        let next: Vec<_> = queue.tickets.iter().zip(&all).collect();
+        assert_eq!(steps(&next, 1), [Step::GoOn("J-1".into())]);
+        queue.ticket_mut("J-1").unwrap().end = Some(End::Merged);
+        assert_eq!(stands(&queue)[2], Stand::Next);
     }
 
     #[test]

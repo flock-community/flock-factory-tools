@@ -57,7 +57,7 @@ Without Claude, from a file; its name is the ticket's key:
 factory queue add --input PROJ-12.md
 ```
 
-A ticket that is ready to build has a goal, at most ten examples in the form Given, When, Then, and what is not part of it. One that isn't is no problem: the factory asks you first, as with an idea.
+The factory treats such a ticket as an idea: it checks it against what your project has decided, asks what is unclear, and writes its own tickets for you to approve. A ticket you wrote and merged yourself in `docs/tickets/` is built as it is. It needs a goal, at most ten examples in the form Given, When, Then, and what is not part of it.
 
 When a ticket needs another one, say so, and it waits until that one is merged: `--after PROJ-12`.
 

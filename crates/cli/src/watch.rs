@@ -13,7 +13,9 @@ use runtime::{DriverLock, Item, Look, PsProcesses, Queue, QueueFile, Status, Sto
 
 use crate::ask;
 use crate::items;
-use crate::run::{Fail, describe_in, go_on, headline, product, resolve, show_item};
+use crate::run::{
+    Fail, describe_in, go_on, headline, product, resolve, show_item, show_item_short,
+};
 
 const POLL: Duration = Duration::from_secs(1);
 /// Looks per look at the process table, which starts a program.
@@ -345,7 +347,7 @@ fn follow(runs: &mut Runs) -> Result<u8, Fail> {
                 .filter(|item| before.items.insert(item.id.clone()))
                 .collect();
             for item in &new {
-                out.push_str(&show_item(item));
+                out.push_str(&show_item_short(item));
                 out.push_str(&how_to_answer(item));
             }
             if run.driver.is_some() {

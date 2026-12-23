@@ -1767,6 +1767,26 @@ pub(crate) fn go_on(run: &runtime::RunState) -> String {
     format!("factory run {command} {}", run.id)
 }
 
+/// How much evidence is shown to a person who follows along; what decides comes first in it.
+const EVIDENCE_CHARS: usize = 1_000;
+
+/// [`show_item`] for a person who follows along: long evidence cut, with where the rest is.
+pub(crate) fn show_item_short(item: &Item) -> String {
+    let Some((end, _)) = item.evidence.char_indices().nth(EVIDENCE_CHARS) else {
+        return show_item(item);
+    };
+    let cut = &item.evidence[..end];
+    let cut = cut.rfind(char::is_whitespace).map_or(cut, |at| &cut[..at]);
+    let run = crate::items::run_of(&item.id);
+    show_item(&Item {
+        evidence: format!(
+            "{}…\n\n(all of it: `factory run questions {run}`)",
+            cut.trim_end()
+        ),
+        ..item.clone()
+    })
+}
+
 pub(crate) fn show_item(item: &Item) -> String {
     let mut out = String::new();
     let kind = json_word(&item.kind);

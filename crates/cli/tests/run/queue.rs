@@ -35,9 +35,15 @@ fn ticket(title: &str) -> String {
 }
 
 impl Env {
+    /// A ticket the product has: its file is merged.
     fn add(&self, key: &str, more: &[&str]) {
-        let text = ticket(&format!("Price {key}"));
-        let mut args = vec!["queue", "add", key, "--idea", &text];
+        let path = format!("docs/tickets/{key}.md");
+        fs::create_dir_all(self.repo.join("docs/tickets")).unwrap();
+        fs::write(self.repo.join(&path), ticket(&format!("Price {key}"))).unwrap();
+        self.git(&["add", "docs"]);
+        self.git(&["commit", "-q", "-m", key]);
+        self.git(&["push", "-q", "origin", "main"]);
+        let mut args = vec!["queue", "add", "--input", &path];
         args.extend_from_slice(more);
         assert_eq!(self.ok(&args), format!("{key} is in the queue\n"));
     }
@@ -148,7 +154,7 @@ fn tickets_are_built_in_order_and_one_that_needs_another_starts_from_its_merge()
 
     env.approve("P-1");
     let out = env.work(4).stdout;
-    let pull = "P-1 ready to merge: https://github.example/flock/price-service/pull/7";
+    let pull = "P-1 is ready to merge: https://github.example/flock/price-service/pull/7";
     assert!(out.contains(pull), "{out}");
     assert_eq!(env.queued("P-2")["run"], Value::Null);
     let opened = env.gh_calls();
@@ -269,7 +275,7 @@ fn somebody_elses_work_on_a_pull_request_is_not_thrown_away() {
     assert!(out.contains("P-2 was closed without a merge"), "{out}");
     env.pull(&second, "state", json!("open"));
     let out = env.work(0).stdout;
-    assert!(out.contains("P-2 ready to merge"), "{out}");
+    assert!(out.contains("P-2 is ready to merge"), "{out}");
 }
 
 #[test]
@@ -291,9 +297,17 @@ fn what_is_no_ticket_yet_is_refined_and_its_tickets_take_its_place() {
         "# Show prices\n\nPer store.",
     ];
     env.ok(&vague);
+    // However clear: nobody held it against what the product decided.
+    let clear = ticket("Show shops");
+    env.ok(&["queue", "add", "PROJ-13", "--idea", &clear]);
     env.add("P-2", &["--after", "PROJ-12"]);
 
-    env.work(4);
+    let out = env.work(4).stdout;
+    assert!(
+        out.contains("PROJ-13 waits until PROJ-12 is merged"),
+        "{out}"
+    );
+    env.ok(&["queue", "remove", "PROJ-13"]);
     let run = env.run_of("PROJ-12");
     let state = env.state(&run);
     assert_eq!(state["ticket"], Value::Null);
@@ -302,7 +316,7 @@ fn what_is_no_ticket_yet_is_refined_and_its_tickets_take_its_place() {
     env.answer(gate["id"].as_str().unwrap(), "approved", None);
     let out = env.work(0).stdout;
     assert!(
-        out.contains("PROJ-12 its tickets are ready to merge"),
+        out.contains("PROJ-12 is written out, its tickets are ready to merge"),
         "{out}"
     );
     env.merge(&run, "--no-ff");
@@ -399,7 +413,7 @@ fn the_queue_waits_for_answers_and_ctrl_c_leaves_everything_to_go_on() {
     env.approve("P-1");
     wait_for("the pull request", || {
         let text = fs::read_to_string(&out).unwrap();
-        text.contains("P-1 ready to merge").then_some(())
+        text.contains("P-1 is ready to merge").then_some(())
     });
     drop(queue);
     assert_eq!(env.of(&run, "run-created").len(), 1);

@@ -35,8 +35,10 @@ pub fn how_to_ask(open: &[Item]) -> String {
         let questions: Vec<Value> = now.iter().map(|item| placeholder(&item.id)).collect();
         if now.iter().any(|item| !item.evidence.trim().is_empty()) {
             out.push_str(
-                "First show the person, in your own message, what the evidence says \
-                 (`factory run questions` prints it) and the change or text a gate is about.\n",
+                "First tell the person in your own message what the evidence says that matters \
+                 for this answer (`factory run questions` prints it), and what a gate is about: at \
+                 most five short lines in plain words. Nobody reads more; say that you can show it \
+                 all.\n",
             );
         }
         let _ = writeln!(

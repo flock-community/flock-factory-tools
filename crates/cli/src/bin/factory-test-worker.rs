@@ -115,7 +115,7 @@ fn gh() -> Result<u8, String> {
     } else if let Some(number) = endpoint.strip_prefix(&format!("{REPOSITORY}/pulls/")) {
         let pull = pulls
             .iter_mut()
-            .find(|pull| pull["number"].to_string() == number)
+            .find(|pull| pull["number"].as_u64() == number.parse().ok())
             .ok_or("gh: HTTP 404: Not Found")?;
         if args.windows(2).any(|pair| pair == ["--method", "PATCH"]) {
             let asked: Value = serde_json::from_str(&stdin).map_err(|e| e.to_string())?;
