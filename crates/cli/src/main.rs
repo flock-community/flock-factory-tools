@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use orf_cli::OrfCommand;
+use runtime::egress;
 
 mod analyse;
 mod ask;
@@ -134,6 +135,14 @@ enum Command {
         #[command(subcommand)]
         command: review::ReviewCommand,
     },
+    #[command(hide = true, name = egress::ENTER)]
+    EnterNetwork {
+        socket: PathBuf,
+        #[arg(last = true)]
+        command: Vec<std::ffi::OsString>,
+    },
+    #[command(hide = true, name = egress::BRIDGE)]
+    BridgeNetwork { socket: PathBuf },
     /// For workers: change the run's worktree where your tools can't.
     Work {
         #[command(subcommand)]
@@ -151,6 +160,19 @@ fn main() -> ExitCode {
         Command::Watch(args) => watch::run(&args),
         Command::Hook { command } => hook::run(command),
         Command::View { run, port, out } => view::view(run, port, out),
+        Command::EnterNetwork { socket, command } => {
+            let error = egress::enter(&socket, &command);
+            let program = command.first().map(|p| p.to_string_lossy().into_owned());
+            eprintln!(
+                "factory: cannot start {}: {error}",
+                program.unwrap_or_default()
+            );
+            ExitCode::from(127)
+        }
+        Command::BridgeNetwork { socket } => match egress::bridge(&socket) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
         Command::Review { command } => review::run(command),
         Command::Work { command } => work::run(command),
         Command::Sync {

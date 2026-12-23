@@ -23,7 +23,7 @@ pub use control::{CONTROL_HOOKS, protected_paths};
 pub use error::Error;
 pub use launcher::{
     ClaudeLauncher, Installed, Limits, MAX_BUDGET_USD, MAX_TURNS, SIGN_IN, SyncedWriteRules,
-    WORKER_ENV, check_version, read_result,
+    WORKER_ENV, check_version, provider_hosts, read_result,
 };
 pub use lock::{
     SyncLock, lay_over, locked_files, read_lock, recorded_factory_path, run_files, verify,
@@ -240,6 +240,10 @@ pub fn sync(factory: &Factory, product_repo: &Path, options: &Options) -> Result
     files.insert(
         ".claude/commands/factory.md".to_string(),
         control::FACTORY_COMMAND.as_bytes().to_vec(),
+    );
+    files.insert(
+        ".claude/commands/factory-doctor.md".to_string(),
+        control::DOCTOR_COMMAND.as_bytes().to_vec(),
     );
     files.insert(
         ".claude/commands/gate.md".to_string(),

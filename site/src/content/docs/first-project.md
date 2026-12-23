@@ -42,7 +42,15 @@ Protect `main`, so that nothing is merged with a failing check: on GitHub, **Set
 
 GitHub doesn't offer this for a private repository on a free plan. You can go on without it.
 
-## 5. Ask the doctor
+## 5. Build it once yourself
+
+```bash
+./gradlew check
+```
+
+This downloads Gradle and the libraries. The agents have no internet, only a few package registries, and Gradle comes from another place. Do this again when the Gradle version changes.
+
+## 6. Ask the doctor
 
 ```bash
 factory doctor
@@ -52,6 +60,8 @@ The first time takes a few minutes, as it runs the build and tries whether the c
 
 When no line says `FAIL`, you're ready: [build your first ticket](../first-ticket/).
 
+For a deeper look, start `claude` in the project and type `/factory-doctor`. Claude then finds out what your project is built with, breaks things on purpose to see whether the checks notice, and writes what is missing to `docs/factory-doctor.md`. Do this when you add a framework or another language.
+
 ## A project you already have
 
-It must be Kotlin with Gradle, and on GitHub. In its folder, run `factory init`, `factory sync ~/flock-factory` and `factory doctor --offline`, and work through what fails. Most of it will be in the build: the starter's `build.gradle.kts` and `config/detekt/` show what is meant.
+It must be Kotlin with Gradle, and on GitHub. In its folder, run `factory init` and `factory sync ~/flock-factory`, then `/factory-doctor` in Claude Code, and work through its report. Most of it will be in the build: the starter's `build.gradle.kts` and `config/detekt/` show what is meant.

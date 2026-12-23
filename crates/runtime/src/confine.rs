@@ -7,8 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::str::FromStr;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use serde::{Deserialize, Serialize};
 
+use crate::egress::{ENTER, Egress};
 use crate::process::spawn_group;
 
 /// What keeps a run's processes from the rest of the machine.
@@ -53,6 +56,11 @@ pub struct Isolation {
     /// Folders a worker and a check may write besides the worktree, canonical.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writable: Vec<PathBuf>,
+    /// Build caches, canonical: each confined process finds them as they are on the machine, and
+    /// what it changes in them is its own and gone when it ends. So no process of a run changes
+    /// what a later one or the machine builds with, and none waits for a lock another holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub caches: Vec<PathBuf>,
     /// Folders each confined process has empty and to itself, canonical. A writable folder is
     /// shared with the machine, and with it whatever a process outside registers there, such
     /// as a daemon's address: work handed to that daemon is done outside the confinement.
@@ -70,7 +78,11 @@ impl Isolation {
         if self.kind == IsolationKind::None {
             return text;
         }
-        for (name, paths) in [("writable", &self.writable), ("private", &self.private)] {
+        for (name, paths) in [
+            ("writable", &self.writable),
+            ("caches", &self.caches),
+            ("private", &self.private),
+        ] {
             if !paths.is_empty() {
                 let folders: Vec<String> = paths
                     .iter()
@@ -158,6 +170,9 @@ pub struct Confinement {
     pub repo: Option<PathBuf>,
     /// The run's directory, named to a worker's tree for `factory work rm`.
     pub run_dir: Option<PathBuf>,
+    /// The hosts a check, an analyser or a launcher program's worker may reach, and no other;
+    /// `None` leaves the machine's network. From the factory's `networkPolicy`.
+    pub network: Option<Vec<String>>,
 }
 
 /// One process to confine.
@@ -177,6 +192,8 @@ pub struct Worker<'a> {
     pub pass: &'a [String],
     /// A stage start's outbox; the foreman choosing an edge has none.
     pub outbox: Option<Outbox<'a>>,
+    /// As [`Confinement::network`], for this worker.
+    pub network: Option<&'a [String]>,
 }
 
 /// A stage start's outbox and whose it is.
@@ -200,6 +217,15 @@ pub struct Host<'a> {
     /// bubblewrap's binds are `nodev`, so opening a device node there is refused, and a build
     /// that reads `~/.npmrc` fails where it should find nothing.
     pub empty: &'a Path,
+}
+
+/// What a confined process gets for as long as it runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lent {
+    /// The socket of its one way out; `None` leaves it the machine's network.
+    pub socket: Option<PathBuf>,
+    /// Each cache with the folder its changes go to and the one overlayfs works in.
+    pub layers: Vec<(PathBuf, PathBuf, PathBuf)>,
 }
 
 /// A confined command: `bwrap` with its arguments, the command after `--`, and the whole
@@ -229,6 +255,7 @@ pub fn plan(
     confinement: &Confinement,
     process: &Process<'_>,
     explicit: &[(OsString, Option<OsString>)],
+    lent: &Lent,
     host: &Host<'_>,
 ) -> Plan {
     let mut args: Vec<OsString> = Vec::new();
@@ -280,6 +307,16 @@ pub fn plan(
     if let Some(repo) = &confinement.repo {
         push(&bind("--ro-bind", repo));
     }
+    if let Some(socket) = &lent.socket {
+        // Services of the machine, Docker's above all, listen on sockets here, and a file is
+        // reached without a network. A folder named below comes back.
+        if (host.kind)(Path::new("/run")) == Some(true) {
+            push(&[OsStr::new("--tmpfs"), OsStr::new("/run")]);
+        }
+        if let Some(dir) = socket.parent() {
+            push(&bind("--ro-bind", dir));
+        }
+    }
     let worktree = process.worktree;
     push(&bind("--bind", worktree));
     // A worker must not commit, and must not plant a repository whose hooks or settings the
@@ -301,9 +338,22 @@ pub fn plan(
     for path in &confinement.isolation.writable {
         push(&bind("--bind", path));
     }
+    for (cache, changes, work) in &lent.layers {
+        push(&[
+            OsStr::new("--overlay-src"),
+            cache.as_os_str(),
+            OsStr::new("--overlay"),
+            changes.as_os_str(),
+            work.as_os_str(),
+            cache.as_os_str(),
+        ]);
+    }
     // Last: a writable folder bound over it would share it again.
     for path in &confinement.isolation.private {
         push(&[OsStr::new("--tmpfs"), path.as_os_str()]);
+    }
+    if lent.socket.is_some() {
+        push(&[OsStr::new("--unshare-net")]);
     }
     push(&[
         OsStr::new("--chdir"),
@@ -394,6 +444,92 @@ impl IsolationKind {
 /// What to say when bubblewrap is needed and not there.
 pub const NO_BWRAP: &str = "bubblewrap (`bwrap`) is not on the PATH: install it (`apt install bubblewrap`, `dnf install bubblewrap`), or pass `--isolation none` to run workers and checks unconfined, as you, with your environment and home";
 
+/// Whether the installed bubblewrap can give a process a layer of its own over a cache.
+pub fn layers_supported() -> bool {
+    find_bwrap()
+        .and_then(|bwrap| Command::new(bwrap).arg("--help").output().ok())
+        .is_some_and(|help| String::from_utf8_lossy(&help.stdout).contains("--overlay-src"))
+}
+
+/// What to say when it can't.
+pub const NO_LAYERS: &str = "needs bubblewrap 0.11 or newer (`bwrap --version`; Debian 13 has it); with an older one give the folder as `--writable`, which every process of every run then shares";
+
+/// A started process with what it was lent, which goes when this is dropped.
+pub struct Confined {
+    /// The process.
+    pub child: Child,
+    egress: Option<Egress>,
+    _layers: Option<Layers>,
+}
+
+impl Confined {
+    /// The hosts it asked for and was refused.
+    pub fn refused(&self) -> Vec<String> {
+        self.egress
+            .as_ref()
+            .map(Egress::refused)
+            .unwrap_or_default()
+    }
+}
+
+/// The folders one process's changes to the caches go to.
+struct Layers(PathBuf);
+
+impl Layers {
+    /// In the run's directory, or without one in the system's temporary folder.
+    fn make(run_dir: Option<&Path>, caches: &[PathBuf]) -> io::Result<(Layers, Lent)> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let root = match run_dir {
+            Some(run_dir) => run_dir.join(LAYERS).join(name),
+            None => std::env::temp_dir().join(format!("factory-layers-{name}")),
+        };
+        let layers = Layers(root);
+        let mut lent = Lent::default();
+        for (i, cache) in caches.iter().enumerate() {
+            let (changes, work) = (
+                layers.0.join(format!("{i}/changes")),
+                layers.0.join(format!("{i}/work")),
+            );
+            std::fs::create_dir_all(&changes)?;
+            std::fs::create_dir_all(&work)?;
+            lent.layers.push((cache.clone(), changes, work));
+        }
+        Ok((layers, lent))
+    }
+}
+
+impl Drop for Layers {
+    fn drop(&mut self) {
+        remove_layers(&self.0);
+    }
+}
+
+/// Where a run's processes have their layers, in its directory.
+pub const LAYERS: &str = "layers";
+
+/// Removes `dir` and all in it. What a process left may be read-only, and overlayfs leaves a
+/// folder nobody may open, so the folders are opened first. What can't go stays: it is scratch.
+pub fn remove_layers(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fn open(dir: &Path) {
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                open(&entry.path());
+            }
+        }
+    }
+    if dir.is_dir() {
+        open(dir);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// Starts `command` with `stdio` (stdin, stdout, stderr) as the leader of a process group of
 /// its own, in `process`'s confinement. The one way a worker or a `run` check starts (DESIGN
 /// §8). Under `none` the command starts as it is.
@@ -402,33 +538,46 @@ pub fn spawn_confined(
     stdio: (Stdio, Stdio, Stdio),
     confinement: &Confinement,
     process: &Process<'_>,
-) -> io::Result<Child> {
-    let mut command = match confinement.isolation.kind {
-        IsolationKind::None => command,
-        IsolationKind::Bwrap => confined(&command, confinement, process)?,
+) -> io::Result<Confined> {
+    let vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let (mut command, egress, layers) = match confinement.isolation.kind {
+        IsolationKind::None => (command, None, None),
+        IsolationKind::Bwrap => {
+            let network = match &process.worker {
+                Some(worker) => worker.network,
+                None => confinement.network.as_deref(),
+            };
+            let egress = network
+                .map(|allowed| Egress::open(allowed.to_vec(), &vars))
+                .transpose()?;
+            let (layers, mut lent) = Layers::make(
+                confinement.run_dir.as_deref(),
+                &confinement.isolation.caches,
+            )?;
+            lent.socket = egress.as_ref().map(Egress::socket);
+            let command = confined_with(&command, confinement, process, &lent, &vars)?;
+            (command, egress, Some(layers))
+        }
     };
     let (stdin, stdout, stderr) = stdio;
     command.stdin(stdin).stdout(stdout).stderr(stderr);
     // Dropped on return: a pipe's write end it holds must not outlive the spawn.
-    spawn_group(&mut command)
+    let child = spawn_group(&mut command)?;
+    Ok(Confined {
+        child,
+        egress,
+        _layers: layers,
+    })
 }
 
 /// `command` inside bubblewrap. Its environment is bwrap's own, so no value is on a command
-/// line anyone can list; bwrap passes it on.
-fn confined(
-    command: &Command,
-    confinement: &Confinement,
-    process: &Process<'_>,
-) -> io::Result<Command> {
-    let vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    confined_with(command, confinement, process, &vars)
-}
-
-/// [`confined`] with the driver's environment given, so a test can give it a home of its own.
+/// line anyone can list; bwrap passes it on. The driver's environment is given, so a test can
+/// give it a home of its own.
 fn confined_with(
     command: &Command,
     confinement: &Confinement,
     process: &Process<'_>,
+    lent: &Lent,
     vars: &[(OsString, OsString)],
 ) -> io::Result<Command> {
     let bwrap = find_bwrap().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NO_BWRAP))?;
@@ -450,10 +599,18 @@ fn confined_with(
         // Bound writable, so it must be there.
         std::fs::create_dir_all(Path::new(&home).join(SESSIONS))?;
     }
-    let plan = plan(confinement, process, &explicit, &host);
+    let plan = plan(confinement, process, &explicit, lent, &host);
     let mut wrapped = Command::new(bwrap);
+    wrapped.args(&plan.args);
+    if let Some(socket) = &lent.socket {
+        // It becomes the command, so no process is added between it and the driver.
+        wrapped
+            .arg(std::env::current_exe()?)
+            .arg(ENTER)
+            .arg(socket)
+            .arg("--");
+    }
     wrapped
-        .args(&plan.args)
         .arg(command.get_program())
         .args(command.get_args())
         .env_clear()
@@ -562,6 +719,7 @@ mod tests {
             },
             repo: Some("/tmp/product".into()),
             run_dir: Some("/tmp/product/.factory/runs/r1".into()),
+            network: None,
         }
     }
 
@@ -577,6 +735,7 @@ mod tests {
                     stage: "build",
                     round: 2,
                 }),
+                network: None,
             }),
         }
     }
@@ -606,7 +765,13 @@ mod tests {
             kind: &kind,
             empty: Path::new(EMPTY),
         };
-        let plan = plan(&confinement(&[], &[]), &check(), &[], &host);
+        let plan = plan(
+            &confinement(&[], &[]),
+            &check(),
+            &[],
+            &Lent::default(),
+            &host,
+        );
         let tmp = position(&plan, &["--tmpfs", "/tmp"]);
         assert_eq!(&words(&plan)[..3], ["--ro-bind", "/", "/"]);
         let repo = position(&plan, &["--ro-bind", "/tmp/product", "/tmp/product"]);
@@ -643,7 +808,13 @@ mod tests {
             kind: &kind,
             empty: Path::new(EMPTY),
         };
-        let check = plan(&confinement(&[], &[]), &check(), &[], &host);
+        let check = plan(
+            &confinement(&[], &[]),
+            &check(),
+            &[],
+            &Lent::default(),
+            &host,
+        );
         assert!(has(&check, &["--tmpfs", "/home/ann/.ssh"]));
         assert!(has(&check, &["--ro-bind", EMPTY, "/home/ann/.netrc"]));
         assert!(!words(&check).iter().any(|w| w.ends_with("/.aws")));
@@ -656,7 +827,13 @@ mod tests {
         );
 
         let pass = Vec::new();
-        let worker = plan(&confinement(&[], &[]), &worker(&pass, None), &[], &host);
+        let worker = plan(
+            &confinement(&[], &[]),
+            &worker(&pass, None),
+            &[],
+            &Lent::default(),
+            &host,
+        );
         assert!(has(&worker, &["--tmpfs", "/home/ann/.ssh"]));
         assert!(!has(&worker, &["--tmpfs", "/home/ann/.claude"]));
         assert!(!words(&worker).iter().any(|w| w == "/home/ann/.claude.json"));
@@ -679,6 +856,7 @@ mod tests {
             &confinement(&["/home/ann/.gradle", "/tmp/cache"], &[]),
             &worker(&pass, Some(outbox)),
             &[],
+            &Lent::default(),
             &host,
         );
         let repo = position(&plan, &["--ro-bind", "/tmp/product", "/tmp/product"]);
@@ -715,12 +893,121 @@ mod tests {
             vec!["/home/ann/.gradle/daemon".into(), "/srv/registry".into()];
         let pass = Vec::new();
         for process in [check(), worker(&pass, None)] {
-            let plan = plan(&confinement, &process, &[], &host);
+            let plan = plan(&confinement, &process, &[], &Lent::default(), &host);
             let last = position(&plan, &["--bind", "/tmp/cache", "/tmp/cache"]);
             for path in ["/home/ann/.gradle/daemon", "/srv/registry"] {
                 assert!(position(&plan, &["--tmpfs", path]) > last, "{path}");
             }
         }
+    }
+
+    #[test]
+    fn a_closed_network_hides_the_machines_sockets_and_a_cache_is_a_layer_under_private() {
+        let kind = |path: &Path| (path == Path::new("/run")).then_some(true);
+        let env = vars(&[("HOME", HOME)]);
+        let host = Host {
+            vars: &env,
+            kind: &kind,
+            empty: Path::new(EMPTY),
+        };
+        let mut confinement = confinement(&["/run/product"], &[]);
+        confinement.isolation.private = vec!["/home/ann/.gradle/daemon".into()];
+        let lent = Lent {
+            socket: Some("/tmp/factory-net-1-0/s".into()),
+            layers: vec![(
+                "/home/ann/.gradle".into(),
+                "/l/changes".into(),
+                "/l/work".into(),
+            )],
+        };
+        let closed = plan(&confinement, &check(), &[], &lent, &host);
+        let run = position(&closed, &["--tmpfs", "/run"]);
+        assert!(position(&closed, &["--bind", "/run/product", "/run/product"]) > run);
+        let dir = "/tmp/factory-net-1-0";
+        assert!(
+            position(&closed, &["--ro-bind", dir, dir]) > position(&closed, &["--tmpfs", "/tmp"])
+        );
+        let layer = position(
+            &closed,
+            &[
+                "--overlay-src",
+                "/home/ann/.gradle",
+                "--overlay",
+                "/l/changes",
+                "/l/work",
+                "/home/ann/.gradle",
+            ],
+        );
+        assert!(position(&closed, &["--tmpfs", "/home/ann/.gradle/daemon"]) > layer);
+        assert!(has(&closed, &["--unshare-net"]));
+
+        let open = plan(&confinement, &check(), &[], &Lent::default(), &host);
+        assert!(!has(&open, &["--unshare-net"]));
+        assert!(!has(&open, &["--tmpfs", "/run"]));
+    }
+
+    /// With real bubblewrap: a process reads the cache, and what it changes neither reaches the
+    /// machine nor the next process, nor stays behind.
+    #[test]
+    fn what_a_process_changes_in_a_cache_goes_with_it() {
+        if !layers_supported() {
+            eprintln!(
+                "skipped what_a_process_changes_in_a_cache_goes_with_it: no `bwrap` with `--overlay-src` on the PATH"
+            );
+            return;
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/confine-tests")
+            .join(format!("cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["worktree", "run", "cache/old"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let cache = root.join("cache");
+        std::fs::write(cache.join("jar"), "machine").unwrap();
+        let confinement = Confinement {
+            isolation: Isolation {
+                kind: IsolationKind::Bwrap,
+                caches: vec![cache.clone()],
+                ..Isolation::default()
+            },
+            repo: None,
+            run_dir: Some(root.join("run")),
+            network: None,
+        };
+        let worktree = root.join("worktree");
+        for _ in 0..2 {
+            let mut command = Command::new("sh");
+            command.arg("-c").arg(
+                "cat ../cache/jar; ls ../cache; echo run > ../cache/jar; rm -r ../cache/old; mkdir -p ../cache/new/deep; chmod 0 ../cache/new; cat ../cache/jar",
+            );
+            let process = Process {
+                worktree: &worktree,
+                worker: None,
+            };
+            let stdio = (Stdio::null(), Stdio::piped(), Stdio::inherit());
+            let started = spawn_confined(command, stdio, &confinement, &process).unwrap();
+            let Confined {
+                child,
+                egress,
+                _layers,
+            } = started;
+            assert!(egress.is_none());
+            let seen = child.wait_with_output().unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&seen.stdout),
+                "machinejar\nold\nrun\n"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(cache.join("jar")).unwrap(),
+            "machine"
+        );
+        assert!(cache.join("old").exists() && !cache.join("new").exists());
+        let left = std::fs::read_dir(root.join("run").join(LAYERS)).unwrap();
+        assert_eq!(left.count(), 0, "a layer stayed behind");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// With real bubblewrap, and only telling when the tests run as root: what root could undo
@@ -748,6 +1035,7 @@ mod tests {
             },
             repo: None,
             run_dir: Some(root.join("run")),
+            network: None,
         };
         let vars = vars(&[("HOME", root.to_str().unwrap()), ("PATH", "/usr/bin:/bin")]);
         let worktree = root.join("worktree");
@@ -764,7 +1052,7 @@ echo done
             worktree: &worktree,
             worker: None,
         };
-        let output = confined_with(&command, &confinement, &process, &vars)
+        let output = confined_with(&command, &confinement, &process, &Lent::default(), &vars)
             .unwrap()
             .output()
             .unwrap();
@@ -818,6 +1106,7 @@ echo done
             },
             repo: None,
             run_dir: Some(root.join("run")),
+            network: None,
         };
         let vars = vars(&[("HOME", root.to_str().unwrap()), ("PATH", "/usr/bin:/bin")]);
         let worktree = root.join("worktree");
@@ -835,7 +1124,7 @@ cat ../cache/jar && echo && echo built >> ../cache/built
                 worktree: &worktree,
                 worker: None,
             };
-            let output = confined_with(&command, &confinement, &process, &vars)
+            let output = confined_with(&command, &confinement, &process, &Lent::default(), &vars)
                 .unwrap()
                 .output()
                 .unwrap();
@@ -891,7 +1180,13 @@ cat ../cache/jar && echo && echo built >> ../cache/built
                 .map(|(n, _)| n.to_string_lossy().into_owned())
                 .collect()
         };
-        let check = plan(&confinement(&[], &["EXTRA"]), &check(), &[], &host);
+        let check = plan(
+            &confinement(&[], &["EXTRA"]),
+            &check(),
+            &[],
+            &Lent::default(),
+            &host,
+        );
         assert_eq!(
             names(&check),
             [
@@ -923,6 +1218,7 @@ cat ../cache/jar && echo && echo built >> ../cache/built
             &confinement(&[], &[]),
             &worker(&pass, None),
             &explicit,
+            &Lent::default(),
             &host,
         );
         let got = names(&worker);
@@ -987,6 +1283,7 @@ if (: > "$HOME/.npmrc") 2>/dev/null; then echo "npmrc written"; else echo "npmrc
                 },
                 repo: None,
                 run_dir: run.clone(),
+                network: None,
             };
             let process = Process {
                 worktree: &root.join("worktree"),
@@ -994,7 +1291,7 @@ if (: > "$HOME/.npmrc") 2>/dev/null; then echo "npmrc written"; else echo "npmrc
             };
             let mut command = Command::new("sh");
             command.arg("-c").arg(script);
-            let output = confined_with(&command, &confinement, &process, &vars)
+            let output = confined_with(&command, &confinement, &process, &Lent::default(), &vars)
                 .unwrap()
                 .output()
                 .unwrap();

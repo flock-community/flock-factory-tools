@@ -13,6 +13,7 @@ mod analyse;
 mod confine;
 mod documents;
 mod driver;
+pub mod egress;
 mod error;
 mod event;
 mod findings;
@@ -34,9 +35,9 @@ mod worker;
 pub use addons::{accepted_addons, kept_addons};
 pub use again::{Rerun, comparison, own, rerun, write_comparison};
 pub use confine::{
-    BASE_ENV, CONFINED, Confinement, HARNESS_SIGN_IN, HIDDEN, Host, Isolation, IsolationKind,
-    NO_BWRAP, OUTBOX, Outbox, Plan, Process, ROUND, RUN_DIR, STAGE, Worker, find_bwrap, plan,
-    spawn_confined,
+    BASE_ENV, CONFINED, Confined, Confinement, HARNESS_SIGN_IN, HIDDEN, Host, Isolation,
+    IsolationKind, LAYERS, Lent, NO_BWRAP, NO_LAYERS, OUTBOX, Outbox, Plan, Process, ROUND,
+    RUN_DIR, STAGE, Worker, find_bwrap, layers_supported, plan, remove_layers, spawn_confined,
 };
 pub use documents::{
     DOCUMENT_CHARS, DOCUMENTS_CHARS, DocumentText, Handout, StartDocuments, always_left_out,
@@ -52,12 +53,12 @@ pub use git::{
 };
 pub use input::{
     ADDONS, CHANGE_CHARS, DOCUMENTS, REVIEW_BODY_CHARS, REVIEW_THREADS, answers_input,
-    choice_input, render_causes, review_input, run_context, stage_ending, stage_input,
-    stage_input_with, tag_text,
+    choice_input, network_input, render_causes, review_input, run_context, stage_ending,
+    stage_input, stage_input_with, tag_text,
 };
 pub use markdown::{code, harmless};
 pub use program::{
-    CHECK_TIMEOUT, ConfinedCommands, INTERRUPT_GRACE, ProgramLauncher, ShellCommands,
+    CHECK_TIMEOUT, ConfinedCommands, INTERRUPT_GRACE, NETWORK, ProgramLauncher, ShellCommands,
     WORKER_TIMEOUT, WorkerRun, not_started, run_check, run_worker,
 };
 pub use publish::{

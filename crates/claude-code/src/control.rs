@@ -1,4 +1,4 @@
-//! The control room: the interactive session's two commands and three hooks.
+//! The control room: the interactive session's three commands and three hooks.
 
 use profile::Factory;
 use serde_json::{Map, Value, json};
@@ -59,6 +59,69 @@ The factory's `UserPromptSubmit` hook answers `/gate`, not you. When its line "f
 Without that line the hook did not run. Tell the user that nothing was answered, to run `factory sync` in this repository and commit `.claude/`, and to answer now with `factory run answer $ARGUMENTS` in a terminal of their own.
 
 Never run `factory run answer` yourself, also not to help: only a person answers.
+"#;
+
+/// `.claude/commands/factory-doctor.md`. `factory doctor` checks what code can decide; which
+/// frameworks a project uses, and whether each of its checks catches anything, takes reading. So
+/// this names no language or tool: what it finds for one becomes an `x-stacks` entry, and from
+/// then on code checks it.
+pub(crate) const DOCTOR_COMMAND: &str = r#"---
+disable-model-invocation: true
+description: Check whether this project is ready for the factory, whatever it is built with, and write a report
+argument-hint: "[what to look at more closely]"
+allowed-tools: Bash(factory doctor:*), Bash(git worktree:*), Bash(git ls-files:*)
+---
+Find out whether this project is ready for the factory, and write a report. Look closer at: $ARGUMENTS
+
+The factory's agents write code that nobody reads line by line, so the project's own checks have to catch what goes wrong. You don't know beforehand what the project is built with: find out. Report only what you saw. Something you could not try is "not verified", never "ok".
+
+## 1. What code checks
+
+Run `factory doctor` (with a timeout of 10 minutes, or in the background). Its results are facts: take them over and don't repeat its checks. With `gate <stack>` items it has already proven those kinds of check for that stack.
+
+## 2. What the project uses
+
+From the tracked files (build files, lock files, configuration, source): each language, and for each the framework, build tool, test tools, database, API or schema tool and user interface library, with the version and the part of the project that uses it. Name the one command that must pass before a merge: the factory's `checks`, in `factory.yaml`.
+
+## 3. Does the check catch mistakes
+
+For every language and every part of the project that step 1 did not prove, these must each make that one command fail:
+
+| Kind | Break this on purpose |
+|---|---|
+| tests | the result of a function that has a test |
+| lint | a rule the linter's configuration says it has on, such as an unused import |
+| static-analysis | something only types or data flow show: a wrong type, a possible null, an ignored warning |
+| architecture-test | an import from a layer or module that the project's documents or its rules forbid. No such rule anywhere is a gap; so is a rule file that forbids nothing |
+| dependencies | an old version with a published vulnerability |
+
+And `coverage`: a report of which lines the tests ran, written by the command or a task next to it, in JaCoCo or LCOV format.
+
+Work in a copy: `git worktree add --detach <a new folder outside the project> HEAD`. First run the command there unchanged; it must pass, or nothing after it means anything. Break one thing at a time, run, read *why* it failed, put it back. A failure for another reason proves nothing. A tool that is installed but not part of the command, has its rules off, or skips a part of the project is a gap. Remove the copy at the end, and change nothing in the project itself but the report.
+
+Look also at what these kinds miss for what this project uses. For example: generated code that is out of date with its schema, a database migration nobody runs, a screen nobody opens in a test.
+
+## 4. Do the agents know enough
+
+They have no internet beyond the factory's `networkPolicy`. So for each framework from step 2, and above all one that is rare, new, home-made or a major version after your own knowledge:
+
+- Is there a skill in `.claude/skills/` or a document in the project that says how it is used here, for that version? Which agent gets it: `.factory/workers/<name>/prompt.md` names its skills. If not, name the skill that is missing and what it should teach.
+- Do the commands in `AGENTS.md` work as written?
+- Does the build download from a host that the `networkPolicy` leaves out? Does it keep its downloads in a folder of the machine's? That folder belongs in `FACTORY_CACHES`, or an agent can't install what isn't in it yet.
+
+Is the configuration of every checker from step 3 among the files the agents may not change (`factory doctor` lists them)? An agent that can switch off a rule will.
+
+## 5. The report
+
+Write `docs/factory-doctor.md`, in place of an earlier one, in plain words for someone who does not know these tools:
+
+1. The answer in one line: ready, ready with risks, or not ready, and why.
+2. What must be fixed first: per gap what goes wrong because of it, and the exact change that fixes it.
+3. A table: part of the project, kind of check, holds / gap / not verified, and what you broke and saw.
+4. Frameworks, their versions, and the skill or document for each, or which is missing.
+5. For a stack the factory has no `x-stacks` entry for: that entry, for the factory's `factory.yaml`, with commands you ran. Each command plants the mistake itself, exits 0 only when the check caught it, and says on failure what is missing. The kinds are those of the table and `coverage`; `tests` has none of its own, so use `coverage`. With it `factory doctor` checks this by itself from then on.
+
+Then tell the user the answer and what to fix first, in a few lines, and offer to fix it. Change the project only when they say so.
 "#;
 
 /// The `Edit`/`Write` deny patterns of the factory-wide hook folders: what every worker is

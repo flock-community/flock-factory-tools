@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use profile::Factory;
+use runtime::egress::{factory_network, worker_networks};
 use runtime::{
     AnswerSource, AnyPath, CheckPurpose, ConfinedCommands, Confinement, DriveOptions, Driver,
     DriverLock, Error, Event, GitPublisher, GitWorkspace, Isolation, IsolationKind, Item, ItemKind,
-    Launcher, NewRun, Outcome, ProgramLauncher, Progress, PsProcesses, RandomIds, Record,
+    Launcher, NETWORK, NewRun, Outcome, ProgramLauncher, Progress, PsProcesses, RandomIds, Record,
     RefReview, Rerun, Seams, StartMode, Status, Store, SystemClock, WORKER_TIMEOUT, WaitingAt,
     WriteRules,
 };
@@ -157,8 +158,8 @@ pub struct IsolationArgs {
     /// as you, with your environment and home [default: bwrap where bubblewrap is installed].
     #[arg(long, value_name = "KIND", env = "FACTORY_ISOLATION")]
     isolation: Option<String>,
-    /// A folder workers and checks may also write, such as a build cache (`~/.gradle`). Several
-    /// in one value have a `:` between them.
+    /// A folder workers and checks may also write, shared with this machine and every other run.
+    /// Several in one value have a `:` between them.
     #[arg(
         long = "writable",
         value_name = "PATH",
@@ -166,8 +167,17 @@ pub struct IsolationArgs {
         value_delimiter = ':'
     )]
     writable: Vec<PathBuf>,
-    /// A folder every worker and check gets empty and to itself, also inside a `--writable`
-    /// one: where daemons register, so that none outside is found and does the work there.
+    /// A build cache (`~/.gradle`): every worker and check finds it as it is on this machine, and
+    /// what it changes there is gone when it ends. Needs bubblewrap 0.11.
+    #[arg(
+        long = "cache",
+        value_name = "PATH",
+        env = "FACTORY_CACHES",
+        value_delimiter = ':'
+    )]
+    caches: Vec<PathBuf>,
+    /// A folder every worker and check gets empty and to itself, also inside a `--writable` one
+    /// or a `--cache`: where daemons register, so that none outside is found and does the work there.
     #[arg(
         long = "private",
         value_name = "PATH",
@@ -206,11 +216,19 @@ impl IsolationArgs {
             return Err(Fail::usage(runtime::NO_BWRAP));
         }
         let writable = folders("--writable", &self.writable)?;
+        let caches = folders("--cache", &self.caches)?;
+        if kind == IsolationKind::Bwrap && !caches.is_empty() && !runtime::layers_supported() {
+            return Err(Fail::usage(format!("--cache {}", runtime::NO_LAYERS)));
+        }
         let private = folders("--private", &self.private)?;
         for path in &private {
-            if let Some(hidden) = writable.iter().find(|folder| folder.starts_with(path)) {
+            if let Some(hidden) = writable
+                .iter()
+                .chain(&caches)
+                .find(|folder| folder.starts_with(path))
+            {
                 return Err(Fail::usage(format!(
-                    "--private {}: it is empty inside, which would hide `--writable {}`; give the folder within it that must not be shared",
+                    "--private {}: it is empty inside, which would hide `{}`, given to be shared or kept; give the folder within it that must not be shared",
                     path.display(),
                     hidden.display()
                 )));
@@ -230,6 +248,7 @@ impl IsolationArgs {
         Ok(Isolation {
             kind,
             writable,
+            caches,
             private,
             env: self.env.clone(),
         })
@@ -821,7 +840,7 @@ fn workers(
     store: &Store,
     state: &runtime::RunState,
 ) -> Result<Workers, Fail> {
-    let confinement = &confinement(repo, store, state)?;
+    let confinement = &confinement(repo, store, state, factory)?;
     let worktree = store.worktree();
     let limit = Duration::from_secs_f64(limits.worker_timeout);
     if let Some(program) = &args.launcher {
@@ -873,7 +892,11 @@ fn workers(
     if state.factory.kept {
         launcher = launcher.with_kept_copy();
     }
-    launcher = launcher.with_confinement(confinement.clone(), secrets(factory));
+    let networks = worker_networks(factory);
+    if state.isolation.kind == IsolationKind::Bwrap && !networks.is_empty() {
+        reachable(std::env::var("ANTHROPIC_BASE_URL").ok().as_deref())?;
+    }
+    launcher = launcher.with_confinement(confinement.clone(), secrets(factory), networks);
     // `factory review append` in a worker must be this factory, also when it isn't installed.
     if let Some(dir) = std::env::current_exe()
         .ok()
@@ -882,6 +905,21 @@ fn workers(
         launcher = launcher.with_tools_first(&dir);
     }
     Ok((Box::new(launcher), Box::new(rules)))
+}
+
+/// A model server a worker with a closed network could not reach: the way out is for https, and
+/// `localhost` is the worker's own.
+fn reachable(base_url: Option<&str>) -> Result<(), Fail> {
+    let Some(url) = base_url.filter(|url| !url.is_empty()) else {
+        return Ok(());
+    };
+    let host = &claude_code::provider_hosts(Some(url))[0];
+    if url.starts_with("https://") && host != "localhost" && !host.starts_with("127.") {
+        return Ok(());
+    }
+    Err(Fail::usage(format!(
+        "ANTHROPIC_BASE_URL is {url}, and the factory has a `networkPolicy`: its workers reach the model over https only, and not on this machine's localhost; use an https address, or start the run with `--isolation none`"
+    )))
 }
 
 const NEVER_SYNCED: &str =
@@ -930,7 +968,12 @@ fn claude_sandbox_on(repo: &Path) -> Option<PathBuf> {
 
 /// The confinement of the run in `store`, refused when it needs a bubblewrap this machine
 /// lacks.
-fn confinement(repo: &Path, store: &Store, state: &runtime::RunState) -> Result<Confinement, Fail> {
+fn confinement(
+    repo: &Path,
+    store: &Store,
+    state: &runtime::RunState,
+    factory: &Factory,
+) -> Result<Confinement, Fail> {
     if state.isolation.kind == IsolationKind::Bwrap && runtime::find_bwrap().is_none() {
         return Err(Fail::usage(format!(
             "run {} confines its workers and checks with bubblewrap, and `bwrap` is not on the PATH: install it (`apt install bubblewrap`), or start a new run with `--isolation none`",
@@ -941,6 +984,7 @@ fn confinement(repo: &Path, store: &Store, state: &runtime::RunState) -> Result<
         isolation: state.isolation.clone(),
         repo: Some(repo.to_path_buf()),
         run_dir: Some(store.dir().to_path_buf()),
+        network: factory_network(factory),
     })
 }
 
@@ -1146,7 +1190,8 @@ pub(crate) fn drive_store(
     let limits = how.limits(state.options.as_ref());
     let factory = load(&store.factory_dir(state), 2)?;
     let (launcher, write_rules) = workers(command, how, &limits, repo, &factory, &store, state)?;
-    let commands = ConfinedCommands(confinement(repo, &store, state)?);
+    let commands = ConfinedCommands(confinement(repo, &store, state, &factory)?);
+    let layers = store.dir().join(runtime::LAYERS);
     let review = RefReview::new(repo, &state.id).map_err(|e| Fail::usage(e.to_string()))?;
     let workspace = GitWorkspace::open(store.worktree(), &state.branch);
     let seams = Seams {
@@ -1161,6 +1206,8 @@ pub(crate) fn drive_store(
         write_rules: write_rules.as_ref(),
     };
     let mut driver = Driver::open(&factory, store, seams)?;
+    // A driver that was killed left them; with the lock held nothing uses them.
+    runtime::remove_layers(&layers);
     driver.record_options(DriveOptions {
         launcher: how
             .launcher
@@ -1796,10 +1843,14 @@ fn describe_with(record: &Record, went: Option<String>) -> String {
                 Outcome::Interrupted => "interrupted".to_string(),
             };
             let limit = if *timed_out { ", timed out" } else { "" };
-            let denied = match denials.len() {
+            let hosts = denials.iter().filter(|d| d.tool == NETWORK).count();
+            let mut denied = match denials.len() - hosts {
                 0 => String::new(),
                 n => format!(", {n} tool calls denied"),
             };
+            if hosts > 0 {
+                denied.push_str(&format!(", {hosts} hosts refused"));
+            }
             format!(
                 "worker-exited {stage} round {round}: {outcome} (exit {exit_code}{limit}{denied})"
             )

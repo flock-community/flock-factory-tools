@@ -104,6 +104,16 @@ fn a_fresh_repository_gets_the_hooks_and_both_commands() {
     assert!(gate.contains("`factory sync`"));
     assert!(gate.contains("`factory run answer $ARGUMENTS` in a terminal"));
     assert!(gate.contains("Never run `factory run answer` yourself"));
+    let doctor = read(&repo, ".claude/commands/factory-doctor.md");
+    assert!(doctor.starts_with("---\ndisable-model-invocation: true\n"));
+    assert!(doctor.contains("Run `factory doctor`"));
+    // It must look for every kind the profile knows, and know no stack of its own.
+    for kind in profile::Kind::ALL {
+        assert!(doctor.contains(kind.word()), "{}", kind.word());
+    }
+    for stack in ["otlin", "radle", "ython", "ypeScript", "etekt"] {
+        assert!(!doctor.contains(stack), "{stack}");
+    }
 }
 
 #[test]

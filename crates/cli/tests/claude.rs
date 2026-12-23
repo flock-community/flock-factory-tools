@@ -313,6 +313,11 @@ fn stage_schema() -> Value {
         "properties": {
             "status": { "type": "string", "enum": ["done"] },
             "summary": { "type": "string", "description": "What you did, and anything you could not do." },
+            "skills": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 },
+                "description": "Only when you had to guess how a library, a tool or a convention works, because neither your instructions nor the repository says: one line each, naming what a skill should teach and what you guessed. Leave it out otherwise.",
+            },
         },
         "required": ["status", "summary"],
         "additionalProperties": false,

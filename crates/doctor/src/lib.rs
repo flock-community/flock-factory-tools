@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use profile::{Check, Edges, Factory, Given};
+use runtime::egress::{factory_network, worker_networks};
 use runtime::{CommandRequest, Commands, ConfinedCommands, Confinement, Isolation, IsolationKind};
 use serde_json::Value;
 
@@ -176,7 +177,7 @@ pub fn doctor(
         emit(Item::note("run checks", "the factory has none"));
     }
     for (command, timeout) in checks {
-        let (program, passes) = run_check(repo, &mut clean, &command, timeout, options);
+        let (program, passes) = run_check(factory, repo, &mut clean, &command, timeout, options);
         emit(program);
         emit(passes);
     }
@@ -206,19 +207,30 @@ pub fn doctor(
     emit(docs(repo));
     emit(lock_files(repo));
     emit(secrets(repo));
-    emit(isolation(&options.isolation));
+    emit(isolation(factory, &options.isolation));
     all_ok
 }
 
 /// DESIGN §8: what keeps a worker from the rest of the machine, as `run start` here would
 /// choose it. Informational: `run start` itself refuses what can't be had.
-fn isolation(isolation: &Isolation) -> Item {
+fn isolation(factory: &Factory, isolation: &Isolation) -> Item {
     const NAME: &str = "isolation";
     match isolation.kind {
         IsolationKind::Bwrap => {
             let mut writes = "the worktree".to_string();
             for folder in &isolation.writable {
                 writes.push_str(&format!(", {}", folder.display()));
+            }
+            if !isolation.caches.is_empty() {
+                let folders: Vec<String> = isolation
+                    .caches
+                    .iter()
+                    .map(|folder| folder.display().to_string())
+                    .collect();
+                writes.push_str(&format!(
+                    ", change only a copy of their own of {}",
+                    folders.join(", ")
+                ));
             }
             if !isolation.private.is_empty() {
                 let folders: Vec<String> = isolation
@@ -238,7 +250,8 @@ fn isolation(isolation: &Isolation) -> Item {
             Item::note(
                 NAME,
                 format!(
-                    "a run started here gets bwrap: workers and checks see the machine read-only, write {writes}, and get {env}; the run checks above ran in it; no container or virtual machine"
+                    "a run started here gets bwrap: workers and checks see the machine read-only, write {writes}, and get {env}; {}; the run checks above ran in it; no container or virtual machine",
+                    network(factory)
                 ),
             )
         }
@@ -248,9 +261,47 @@ fn isolation(isolation: &Isolation) -> Item {
         ),
         IsolationKind::None => Item::note(
             NAME,
-            "a run started here with `--isolation none` gets none: workers and checks run as this user, with this user's environment and home, as the run checks above did",
+            format!(
+                "a run started here with `--isolation none` gets none: workers and checks run as this user, with this user's environment and home, as the run checks above did{}",
+                if worker_networks(factory).is_empty() {
+                    ""
+                } else {
+                    "; the factory's networkPolicy closes nothing then"
+                }
+            ),
         ),
     }
+}
+
+/// What the factory lets its workers and checks reach.
+fn network(factory: &Factory) -> String {
+    let list = |hosts: &[String]| match hosts {
+        [] => "nothing".to_string(),
+        hosts => hosts.join(", "),
+    };
+    let networks = worker_networks(factory);
+    let open: Vec<&str> = factory
+        .workers
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !networks.contains_key(*name))
+        .collect();
+    let shared = factory_network(factory);
+    let mut text = match &shared {
+        Some(hosts) => format!("their network reaches {}", list(hosts)),
+        None => "checks have this machine's network".to_string(),
+    };
+    for (name, hosts) in &networks {
+        if Some(hosts) != shared.as_ref() {
+            text.push_str(&format!(", {name}'s {}", list(hosts)));
+        }
+    }
+    if open.is_empty() {
+        text.push_str(", and a worker's the model");
+    } else if shared.is_none() {
+        text.push_str(&format!(", and so have {}", open.join(", ")));
+    }
+    text
 }
 
 /// The names in the factory's `secrets` and in the effective `secrets` of each worker a run
@@ -519,6 +570,7 @@ fn program_item(repo: &Path, what: &str, command: &str) -> Item {
 /// A check's program must be there, and under `options.isolation` the check must pass on `HEAD`:
 /// run through the runtime's own check runner, as a run's check would be.
 fn run_check(
+    factory: &Factory,
     repo: &Path,
     clean: &mut Clean,
     command: &str,
@@ -547,6 +599,7 @@ fn run_check(
         isolation: options.isolation.clone(),
         repo: Some(repo.to_path_buf()),
         run_dir: None,
+        network: factory_network(factory),
     });
     let passes = match commands.run(&request) {
         Ok(result) if result.passed => Item::ok(passes_item),

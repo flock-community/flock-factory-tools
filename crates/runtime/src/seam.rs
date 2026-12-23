@@ -128,6 +128,7 @@ impl LaunchRequest {
                         "minItems": 1,
                         "description": "With `questions`: what you need a person to answer.",
                     },
+                    "skills": skills_schema(),
                 },
                 "required": ["status"],
                 "additionalProperties": false,
@@ -140,6 +141,7 @@ impl LaunchRequest {
                         "type": "string",
                         "description": "What you did, and anything you could not do.",
                     },
+                    "skills": skills_schema(),
                 },
                 "required": ["status", "summary"],
                 "additionalProperties": false,
@@ -228,7 +230,16 @@ pub struct LaunchResult {
     pub message: Option<String>,
 }
 
-/// A tool call the harness denied.
+/// How a worker asks for knowledge the factory did not give it.
+fn skills_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": { "type": "string", "minLength": 1 },
+        "description": "Only when you had to guess how a library, a tool or a convention works, because neither your instructions nor the repository says: one line each, naming what a skill should teach and what you guessed. Leave it out otherwise.",
+    })
+}
+
+/// A tool call the harness denied, or a host the factory's `networkPolicy` refused.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Denial {
     /// The tool, as in `Bash` or `Write`.

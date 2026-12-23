@@ -86,6 +86,7 @@ fn body(
     if state.again.is_none() {
         body.push_str(&findings(review, found));
     }
+    body.push_str(&skills_asked(records));
     body.push_str("## Run\n\n");
     if let Some(ticket) = &state.ticket {
         let _ = writeln!(body, "Ticket: {ticket}");
@@ -217,6 +218,41 @@ fn body(
     body.push_str(&documents_given(&numbers.addons));
     body
 }
+
+/// What the workers had to guess for want of a skill, each once: whether the factory or the
+/// product gets one is a person's to decide.
+fn skills_asked(records: &[Record]) -> String {
+    let mut asked: Vec<(&str, Vec<&str>)> = Vec::new();
+    for record in records {
+        if let Event::WorkerExited { stage, skills, .. } = &record.event {
+            for skill in skills {
+                match asked.iter_mut().find(|(text, _)| text == skill) {
+                    Some((_, stages)) if stages.contains(&stage.as_str()) => {}
+                    Some((_, stages)) => stages.push(stage),
+                    None => asked.push((skill, vec![stage])),
+                }
+            }
+        }
+    }
+    if asked.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from("## Skills asked for\n\n");
+    for (skill, stages) in asked {
+        let stages: Vec<String> = stages.iter().map(|stage| format!("`{stage}`")).collect();
+        let _ = writeln!(
+            text,
+            "- {}: {}",
+            stages.join(", "),
+            code(skill, SKILL_CHARS)
+        );
+    }
+    text.push('\n');
+    text
+}
+
+/// Characters of one skill asked for.
+const SKILL_CHARS: usize = 300;
 
 /// Characters of one word of a worker's shown among the findings.
 const WORD_CHARS: usize = 200;

@@ -85,7 +85,7 @@ curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitlea
 
 ## 5. Settings for this machine
 
-Gradle keeps downloads in your home folder. Agents may write there and nowhere else; the two `daemon` folders stay private, so that a build never lands in a Gradle that runs outside the lock.
+Gradle keeps downloads in your home folder. Agents get to use them; what an agent changes there is thrown away when it ends, so it can't touch your own builds. The two `daemon` folders stay empty for them, so that a build never lands in a Gradle that runs outside the lock.
 
 ```bash
 mkdir -p ~/.gradle/daemon ~/.local/share/kotlin/daemon
@@ -96,13 +96,15 @@ Add this to the end of `~/.profile`, with your own token:
 ```bash
 export CLAUDE_CODE_OAUTH_TOKEN=<your token>
 export LANG="${LANG:-C.UTF-8}"
-export FACTORY_WRITABLE="$HOME/.gradle:$HOME/.local/share/kotlin"
+export FACTORY_CACHES="$HOME/.gradle:$HOME/.local/share/kotlin"
 export FACTORY_PRIVATE="$HOME/.gradle/daemon:$HOME/.local/share/kotlin/daemon"
 ```
 
 With an API key, use `ANTHROPIC_API_KEY` instead of the first line. Keep the file to yourself with `chmod 600 ~/.profile`.
 
 If a build needs another variable, such as `CHROME_BIN` for browser tests, name it: `export FACTORY_ENV=CHROME_BIN`. Agents get no other variable of yours.
+
+Another build tool with a download folder of its own, such as npm with `~/.npm`: add that folder to `FACTORY_CACHES`, with a `:` in between.
 
 ## 6. Git and GitHub
 

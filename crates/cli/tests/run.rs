@@ -3170,6 +3170,141 @@ fn a_private_folder_is_shared_with_no_other_process_of_the_run_nor_with_the_mach
     );
 }
 
+/// DESIGN §8: with a `networkPolicy` a worker and a check reach the listed hosts through the
+/// driver and nothing else, not even what listens on this machine; what was refused is on record.
+#[test]
+fn a_closed_network_lets_only_the_factorys_hosts_through() {
+    let curl = Path::new("/usr/bin/curl");
+    let test = "a_closed_network_lets_only_the_factorys_hosts_through";
+    if !can_confine(test) {
+        return;
+    }
+    if !curl.is_file() {
+        eprintln!("skipped {test}: no {}", curl.display());
+        return;
+    }
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let _ = client.read(&mut [0; 1024]);
+            let _ = client.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
+        }
+    });
+    let env = Env::confined("network");
+    let yaml = env.factory.join("factory.yaml");
+    let text = fs::read_to_string(&yaml).unwrap();
+    fs::write(
+        &yaml,
+        format!("{text}\nnetworkPolicy: {{ allowedHosts: [localhost] }}\n"),
+    )
+    .unwrap();
+    // `-p` asks the proxy for a tunnel, as a client does for https.
+    let look = format!(
+        r#"curl() {{ {} -s -m 5 "$@" || echo "no $?"; echo; }}
+echo "direct: $(curl --noproxy '*' http://127.0.0.1:{port}/)"
+echo "allowed: $(curl -p --noproxy '' http://localhost:{port}/)"
+echo "other: $(curl -p --noproxy '' http://evil.example:{port}/)"
+echo "plain: $(curl http://plain.example/)"
+echo "$NO_PROXY $GRADLE_OPTS""#,
+        curl.display()
+    );
+    let shared = env.shared();
+    fs::write(shared.join("check.sh"), format!("{look}\n{CHECK}\n")).unwrap();
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [{ "write": { "src/Price.kt": "fun price() = 1\n", "status.txt": "ok\n" },
+                    "shell": look,
+                    "result": { "structured_output": { "status": "done", "summary": "built",
+                        "skills": ["Wirespec:\n  I guessed how a date is written"] } } }],
+        "risk": risk(0.8),
+    }));
+    let run = env.start_confined("bwrap");
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+
+    let shell = &env.calls("shell:build")[0];
+    let log = fs::read_to_string(env.run_dir(&run).join("checks/verify-build-1.log")).unwrap();
+    for seen in [shell["stdout"].as_str().unwrap(), log.as_str()] {
+        assert!(seen.contains("direct: no 7\n"), "{seen}");
+        assert!(seen.contains("allowed: hi\n"), "{seen}");
+        assert!(seen.contains("other: no 56\n"), "{seen}");
+        assert!(
+            seen.contains("plain: the factory's networkPolicy does not allow plain.example\n"),
+            "{seen}"
+        );
+        assert!(
+            seen.contains("localhost,127.0.0.1,::1 -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort="),
+            "{seen}"
+        );
+    }
+    assert!(
+        log.contains("[factory: the networkPolicy refused evil.example, plain.example]"),
+        "{log}"
+    );
+    let input = env.calls("build")[0]["input"].to_string();
+    assert!(input.contains("You have no internet"), "{input}");
+    assert!(input.contains("let through: `localhost`"), "{input}");
+    let result = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
+    assert!(result.contains(r#"evil.example"#), "{result}");
+    assert!(
+        result.contains(
+            "## Skills asked for\n\n- `build`: `Wirespec: I guessed how a date is written`\n"
+        ),
+        "{result}"
+    );
+}
+
+/// DESIGN §8: a cache is there for every worker and check, and what one changes in it reaches
+/// neither the next nor the machine.
+#[test]
+fn a_cache_is_found_by_all_and_changed_by_none() {
+    if !runtime::layers_supported() {
+        eprintln!("skipped a_cache_is_found_by_all_and_changed_by_none: no bubblewrap 0.11 here");
+        return;
+    }
+    let env = Env::confined("caches");
+    let shared = env.shared();
+    let cache = env.root.join("cache");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("jar"), "machine\n").unwrap();
+    let look = format!(
+        "cat {0}/jar; echo changed > {0}/jar; echo new > {0}/new; cat {0}/jar",
+        cache.display()
+    );
+    fs::write(shared.join("check.sh"), format!("{look}\n{CHECK}\n")).unwrap();
+    env.plays(json!({
+        "choice:start": choice("prepare"),
+        "build": [{ "write": { "src/Price.kt": "fun price() = 1\n", "status.txt": "ok\n" },
+                    "shell": look }],
+        "risk": risk(0.8),
+    }));
+    let run = env.start(&[
+        "--isolation",
+        "bwrap",
+        "--writable",
+        shared.to_str().unwrap(),
+        "--cache",
+        cache.to_str().unwrap(),
+        "--env",
+        "FACTORY_TEST_WORKER_SCRIPT",
+    ]);
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+    let shell = &env.calls("shell:build")[0];
+    assert_eq!(shell["stdout"], "machine\nchanged\n", "{shell}");
+    let log = fs::read_to_string(env.run_dir(&run).join("checks/verify-build-1.log")).unwrap();
+    assert_eq!(lines(&log)[1..3], ["machine", "changed"], "{log}");
+    assert_eq!(fs::read_to_string(cache.join("jar")).unwrap(), "machine\n");
+    assert!(!cache.join("new").exists());
+    let left = fs::read_dir(env.run_dir(&run).join("layers"))
+        .unwrap()
+        .count();
+    assert_eq!(left, 0);
+}
+
 #[test]
 fn a_machine_sets_its_confinement_once_and_an_option_given_wins() {
     if !can_confine("a_machine_sets_its_confinement_once_and_an_option_given_wins") {
@@ -3245,7 +3380,7 @@ fn run_start_refuses_a_private_folder_that_cannot_be_one() {
                 "--private",
                 cache,
             ],
-            "would hide `--writable",
+            "given to be shared or kept",
         ),
     ];
     if can_confine("run_start_refuses_a_private_folder_that_cannot_be_one (the repository)") {

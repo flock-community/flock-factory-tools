@@ -95,6 +95,8 @@ fn evaluate(args: EvalArgs) -> Result<u8, Fail> {
         isolation: isolation.clone(),
         repo: None,
         run_dir: None,
+        // No agent wrote what runs here, and the two versions may differ in their policy.
+        network: None,
     });
     let runner = Trials { stop, isolation };
     let report = eval::evaluate(&plan, &runner, &commands, &mut |line| {

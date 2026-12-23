@@ -58,7 +58,7 @@ pub(crate) fn gate(
                 "no stack of the factory applies to this repository, so its check is unverified: {}",
                 declared.join(", ")
             ),
-            "add a stack to the factory's x-stacks whose `when` matches a tracked file of this repository, or correct the `when` of the stack it is on",
+            "add a stack to the factory's x-stacks whose `when` matches a tracked file of this repository, or correct the `when` of the stack it is on; `/factory-doctor` in Claude Code finds out what this project needs and writes that entry",
         ));
         return;
     }
@@ -124,6 +124,7 @@ fn run(
         isolation: options.isolation.clone(),
         repo: Some(repo.to_path_buf()),
         run_dir: None,
+        network: runtime::egress::factory_network(factory),
     });
     let fix = format!(
         "make it hold in the repository, or correct the requirement in the factory: stack `{}` requires it of every product on it; it ran in a worktree of HEAD{}",

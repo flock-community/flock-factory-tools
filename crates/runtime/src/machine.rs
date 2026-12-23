@@ -878,6 +878,33 @@ pub fn review_command(worker: &str, round: u64, launch: u64, verdict: &str) -> S
     )
 }
 
+/// The skills the worker asked for, one line each. It is a wish and not part of the work, so one
+/// that can't be read is left out and fails nothing.
+fn skills_asked(result: &LaunchResult) -> Vec<String> {
+    let line = |text: &str| {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        words
+            .join(" ")
+            .chars()
+            .take(SKILL_CHARS)
+            .collect::<String>()
+    };
+    result
+        .structured_output
+        .as_ref()
+        .and_then(|output| output.get("skills")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|skill| skill.as_str().map(line))
+        .filter(|skill| !skill.is_empty())
+        .take(SKILLS)
+        .collect()
+}
+
+/// Skills kept of one start, and characters of each.
+const SKILLS: usize = 5;
+const SKILL_CHARS: usize = 300;
+
 /// The worker's last message for the record: what the harness reported, else its summary.
 fn last_message(result: &LaunchResult) -> Option<String> {
     let text = result.message.clone().or_else(|| {
@@ -1247,6 +1274,7 @@ impl Turn<'_> {
             interrupted |= outcome == Outcome::Interrupted;
             unserved = unserved.or_else(|| exit.result.unserved.clone());
             let message = last_message(&exit.result);
+            let skills = skills_asked(&exit.result);
             let session = exit
                 .result
                 .session_id
@@ -1265,6 +1293,7 @@ impl Turn<'_> {
                 millis: exit.result.millis,
                 command_line: exit.result.command_line,
                 denials: exit.result.denials,
+                skills,
                 message,
                 outcome,
             });

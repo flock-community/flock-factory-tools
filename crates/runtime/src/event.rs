@@ -219,6 +219,9 @@ pub enum Event {
         /// Tool calls the harness denied.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         denials: Vec<Denial>,
+        /// What the worker had to guess for want of a skill, in its words.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skills: Vec<String>,
         /// The worker's last message, cut short: its `result` text, else its summary.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,

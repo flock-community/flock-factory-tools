@@ -235,6 +235,32 @@ pub fn stage_ending(
     text
 }
 
+/// What a worker whose network is closed must know, so it neither tries nor gives up on a build:
+/// the hosts it still reaches.
+pub fn network_input(hosts: &[String]) -> String {
+    let mut text = String::new();
+    let mut body = String::from(
+        "You have no internet: only your model answers, and another host is refused with a 403.",
+    );
+    if !hosts.is_empty() {
+        body.push_str(&format!(
+            " For what a build has to download, these are let through: {}.",
+            hosts
+                .iter()
+                .map(|host| format!("`{host}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    body.push_str(
+        " Look things up in the repository. Where it does not say how a library, a tool or a \
+         convention works and you had to guess, name the skill you needed in your result's \
+         `skills`, with what you guessed; a person decides whether you get it.",
+    );
+    section(&mut text, "The network", &body);
+    text
+}
+
 /// What the runtime judges once the stage's worker has ended, so the worker neither runs nor
 /// reports on it: a summary written before a check has run can only guess its result.
 fn after_end(stage: &Stage, tickets: Option<&Tickets>) -> String {

@@ -1,7 +1,7 @@
 //! The driver: performs what the machine decides, through the seams, and writes every step to
 //! the run directory before the next one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,12 +15,13 @@ use serde_json::{Value, json};
 use crate::addons::{kept_addons, proposal_breaks};
 use crate::analyse;
 use crate::confine::IsolationKind;
+use crate::egress::worker_networks;
 use crate::error::Error;
 use crate::event::{AnalyserRan, CheckResult, Event, Record};
 use crate::findings::{self, Findings, findings};
 use crate::input::{
-    Change, findings_input, hunks_input, review_input, run_context, since_verdict_input,
-    stage_ending,
+    Change, findings_input, hunks_input, network_input, review_input, run_context,
+    since_verdict_input, stage_ending,
 };
 use crate::machine::{self, Choice, Decision, Exit, Fact, Launch, Product, Started};
 use crate::publish::{pull_request, result};
@@ -670,6 +671,12 @@ impl<'a> Driver<'a> {
         let mark = log.lines().count();
         let launcher = self.seams.launcher;
         let confined = self.state.isolation.kind != IsolationKind::None;
+        // Unconfined, the policy closes nothing, and a worker told otherwise would not look.
+        let networks = if confined {
+            worker_networks(self.factory)
+        } else {
+            BTreeMap::new()
+        };
         let requests: Vec<LaunchRequest> = batch
             .iter()
             .map(|launch| {
@@ -677,7 +684,12 @@ impl<'a> Driver<'a> {
                 let shell = launcher.shell(&launch.worker);
                 let ending = stage.map_or(String::new(), |stage| {
                     let tickets = self.factory.tickets.as_ref();
-                    stage_ending(stage, tickets, launch.round, launch.launch, shell)
+                    let mut ending =
+                        stage_ending(stage, tickets, launch.round, launch.launch, shell);
+                    if let Some(hosts) = networks.get(&launch.worker) {
+                        ending.push_str(&network_input(hosts));
+                    }
+                    ending
                 });
                 // One batch runs in one worktree at once.
                 let alongside: Vec<String> = batch

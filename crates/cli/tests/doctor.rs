@@ -430,7 +430,7 @@ fn init_sync_and_the_hints_make_doctor_pass() {
         ".github/CODEOWNERS gives no owner to `config/lint/**`, `.github/**`",
         "put the directory holding `factory` on the PATH",
         "install gitleaks",
-        "not committed: .claude/commands/factory.md",
+        "not committed: .claude/commands/factory-doctor.md",
     ] {
         assert!(stdout.contains(hint), "no hint `{hint}` in:\n{stdout}");
     }
@@ -1765,7 +1765,7 @@ fn a_repository_no_stack_applies_to_fails_as_unverified() {
             Env::gate_lines(&stdout),
             [
                 "FAIL gate: no stack of the factory applies to this repository, so its check is unverified: `kotlin-gradle` (when `gradlew`), `node` (when `web/**/package.json`)",
-                "     fix: add a stack to the factory's x-stacks whose `when` matches a tracked file of this repository, or correct the `when` of the stack it is on",
+                "     fix: add a stack to the factory's x-stacks whose `when` matches a tracked file of this repository, or correct the `when` of the stack it is on; `/factory-doctor` in Claude Code finds out what this project needs and writes that entry",
             ],
             "{args:?}"
         );

@@ -15,8 +15,8 @@ use crate::confine::{Confinement, Outbox, Process, Worker, spawn_confined};
 use crate::machine::INTERRUPTED;
 use crate::process::{Interrupt, exit_code, finish};
 use crate::seam::{
-    CommandRequest, CommandResult, Commands, LaunchRequest, LaunchResult, Launcher, Processes,
-    PsProcesses, SeamResult,
+    CommandRequest, CommandResult, Commands, Denial, LaunchRequest, LaunchResult, Launcher,
+    Processes, PsProcesses, SeamResult,
 };
 
 /// A worker's time limit until the profile has a key for it.
@@ -26,6 +26,9 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// How long a worker past its time limit gets, after SIGINT, to print its result.
 pub const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
+
+/// What a [`Denial`] of a host names as its tool.
+pub const NETWORK: &str = "network";
 
 /// Exit code for a worker program that could not be started, as a shell reports it.
 const NOT_STARTED: i32 = 127;
@@ -124,7 +127,8 @@ pub fn run_check(request: &CommandRequest, confinement: &Confinement) -> SeamRes
         Some(_) => (Stdio::piped(), Stdio::piped(), writer.into()),
         None => (Stdio::null(), writer.try_clone()?.into(), writer.into()),
     };
-    let mut child = spawn_confined(command, stdio, confinement, &process)?;
+    let mut started = spawn_confined(command, stdio, confinement, &process)?;
+    let child = &mut started.child;
     if let (Some(mut stdin), Some(input)) = (child.stdin.take(), request.input.clone()) {
         // A writer of its own: a program that never reads stdin must still time out.
         thread::spawn(move || {
@@ -133,17 +137,27 @@ pub fn run_check(request: &CommandRequest, confinement: &Confinement) -> SeamRes
     }
     let reading = read_all(reader, LOG);
     let printed = child.stdout.take().map(|out| read_all(out, RESULT));
-    let (status, timed_out) = finish(&mut child, limit, None)?;
+    let (status, timed_out) = finish(child, limit, None)?;
     let stdout = match printed {
         Some(printed) => String::from_utf8_lossy(&joined(printed)?).into_owned(),
         None => String::new(),
     };
     let mut output = String::from_utf8_lossy(&joined(reading)?).into_owned();
-    if timed_out {
+    let mut add = |line: String| {
         if !output.is_empty() && !output.ends_with('\n') {
             output.push('\n');
         }
-        output.push_str(&format!(
+        output.push_str(&line);
+    };
+    let refused = started.refused();
+    if !refused.is_empty() {
+        add(format!(
+            "[factory: the networkPolicy refused {}]\n",
+            refused.join(", ")
+        ));
+    }
+    if timed_out {
+        add(format!(
             "timed out after {} s; its process group was ended\n",
             limit.as_secs()
         ));
@@ -167,6 +181,8 @@ pub struct WorkerRun {
     pub stdout: Vec<u8>,
     /// What it printed on stderr in this launch; all of it is also in `stderr.log`.
     pub stderr: String,
+    /// The hosts its factory's `networkPolicy` refused it, one denial each.
+    pub refused: Vec<Denial>,
 }
 
 /// Runs one worker process for `request` to its end: in the worktree, in a process group of
@@ -175,7 +191,7 @@ pub struct WorkerRun {
 /// [`INTERRUPT_GRACE`] to print a result, and then its tree is ended. Every launcher that
 /// starts a process goes through here, so `resume` and Ctrl-C find every worker the same way,
 /// and every worker is in its run's `confinement`, with the names in `pass` from the driver's
-/// environment besides the base.
+/// environment besides the base, and may reach `network`'s hosts only.
 pub fn run_worker(
     mut command: Command,
     request: &LaunchRequest,
@@ -183,6 +199,7 @@ pub fn run_worker(
     limit: Duration,
     confinement: &Confinement,
     pass: &[String],
+    network: Option<&[String]>,
 ) -> io::Result<WorkerRun> {
     fs::create_dir_all(&request.dir)?;
     let log = request.dir.join("stderr.log");
@@ -196,10 +213,15 @@ pub fn run_worker(
     });
     let process = Process {
         worktree: &request.worktree,
-        worker: Some(Worker { pass, outbox }),
+        worker: Some(Worker {
+            pass,
+            outbox,
+            network,
+        }),
     };
     let stdio = (Stdio::piped(), Stdio::piped(), stderr.into());
-    let mut child = spawn_confined(command, stdio, confinement, &process)?;
+    let mut started = spawn_confined(command, stdio, confinement, &process)?;
+    let child = &mut started.child;
     let pid_file = request.pid_file();
     // At once, so a worker's first `factory review append` finds it; `ps` comes after.
     let _ = write_whole(&pid_file, &json!({ "pid": child.id() }).to_string());
@@ -225,7 +247,7 @@ pub fn run_worker(
         grace: INTERRUPT_GRACE,
         wrappers: confinement.isolation.kind.wrappers(),
     };
-    let ended = finish(&mut child, limit, Some(interrupt));
+    let ended = finish(child, limit, Some(interrupt));
     let _ = fs::remove_file(&pid_file);
     let (status, timed_out) = ended?;
     let stdout = joined(reading).unwrap_or_default();
@@ -240,6 +262,11 @@ pub fn run_worker(
         timed_out,
         stdout,
         stderr,
+        refused: started
+            .refused()
+            .iter()
+            .map(|host| Denial::new(NETWORK, &json!({ "host": host })))
+            .collect(),
     })
 }
 
@@ -304,6 +331,7 @@ impl Launcher for ProgramLauncher {
             self.limit,
             &self.confinement,
             &[],
+            self.confinement.network.as_deref(),
         ) {
             Ok(ran) => ran,
             Err(error) => return not_started(request, &self.command_line(), &error.to_string()),
@@ -315,7 +343,9 @@ impl Launcher for ProgramLauncher {
                 _ => None,
             })
             .unwrap_or_default();
-        result(ran.exit_code, ran.timed_out, &fields, self.command_line())
+        let mut result = result(ran.exit_code, ran.timed_out, &fields, self.command_line());
+        result.denials.extend(ran.refused);
+        result
     }
 }
 

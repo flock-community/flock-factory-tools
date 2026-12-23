@@ -39,6 +39,22 @@ pub const SIGN_IN: [&str; 4] = [
     "CLAUDE_CODE_OAUTH_TOKEN",
 ];
 
+const BASE_URL: &str = "ANTHROPIC_BASE_URL";
+
+/// What Claude Code cannot do without, which OFS calls platform egress: the model, at
+/// `base_url` (`ANTHROPIC_BASE_URL`) where one is set, and its sign-in.
+pub fn provider_hosts(base_url: Option<&str>) -> Vec<String> {
+    let host = base_url
+        .filter(|url| !url.is_empty())
+        .map(|url| {
+            let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+            let host = rest.split(['/', '?']).next().unwrap_or(rest);
+            host.split(':').next().unwrap_or(host).to_lowercase()
+        })
+        .unwrap_or_else(|| "api.anthropic.com".to_string());
+    vec![host, "platform.claude.com".to_string()]
+}
+
 /// Turns per stage start until the profile has a key for it (DESIGN §4).
 pub const MAX_TURNS: u32 = 100;
 /// US dollars per stage start until the profile has a key for it (DESIGN §4).
@@ -78,6 +94,8 @@ pub struct ClaudeLauncher {
     confinement: runtime::Confinement,
     /// The secrets the factory names for each worker.
     secrets: BTreeMap<String, Vec<String>>,
+    /// The hosts each worker with a `networkPolicy` may reach besides Claude's own.
+    networks: BTreeMap<String, Vec<String>>,
 }
 
 impl ClaudeLauncher {
@@ -100,18 +118,22 @@ impl ClaudeLauncher {
             kept_copy: false,
             confinement: runtime::Confinement::default(),
             secrets: BTreeMap::new(),
+            networks: BTreeMap::new(),
         }
     }
 
     /// Workers start in `confinement`, the run's, each with the `secrets` the factory names for
-    /// it besides Claude Code's sign-in.
+    /// it besides Claude Code's sign-in. A worker in `networks` reaches the hosts named there and
+    /// [`provider_hosts`]; any other has the machine's network.
     pub fn with_confinement(
         mut self,
         confinement: runtime::Confinement,
         secrets: BTreeMap<String, Vec<String>>,
+        networks: BTreeMap<String, Vec<String>>,
     ) -> ClaudeLauncher {
         self.confinement = confinement;
         self.secrets = secrets;
+        self.networks = networks;
         self
     }
 
@@ -266,6 +288,11 @@ impl Launcher for ClaudeLauncher {
                 .flatten()
                 .cloned(),
         );
+        let network = self.networks.get(&request.worker).map(|hosts| {
+            let mut hosts = hosts.clone();
+            hosts.extend(provider_hosts(std::env::var(BASE_URL).ok().as_deref()));
+            hosts
+        });
         match runtime::run_worker(
             command,
             request,
@@ -273,6 +300,7 @@ impl Launcher for ClaudeLauncher {
             self.timeout,
             &self.confinement,
             &pass,
+            network.as_deref(),
         ) {
             Ok(ran) => read_result(&ran, line),
             Err(error) => runtime::not_started(request, &line, &error.to_string()),
@@ -287,6 +315,7 @@ pub fn read_result(ran: &WorkerRun, command_line: String) -> LaunchResult {
     let mut result = LaunchResult {
         exit_code: ran.exit_code,
         timed_out: ran.timed_out,
+        denials: ran.refused.clone(),
         command_line: Some(command_line),
         ..LaunchResult::default()
     };
@@ -326,7 +355,7 @@ pub fn read_result(ran: &WorkerRun, command_line: String) -> LaunchResult {
     result.cost_usd = fields.get("total_cost_usd").and_then(Value::as_f64);
     result.turns = fields.get("num_turns").and_then(Value::as_u64);
     result.millis = fields.get("duration_ms").and_then(Value::as_u64);
-    result.denials = denials(&fields);
+    result.denials.extend(denials(&fields));
     // With `--json-schema`, `result` repeats the structured output; only other text says more.
     result.message = fields
         .get("result")
