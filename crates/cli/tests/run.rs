@@ -3171,6 +3171,51 @@ fn a_private_folder_is_shared_with_no_other_process_of_the_run_nor_with_the_mach
 }
 
 #[test]
+fn a_machine_sets_its_confinement_once_and_an_option_given_wins() {
+    if !can_confine("a_machine_sets_its_confinement_once_and_an_option_given_wins") {
+        return;
+    }
+    let env = Env::new("machine-settings");
+    let (cache, kotlin, daemon) = (
+        env.root.join("cache"),
+        env.root.join("kotlin"),
+        env.root.join("cache/daemon"),
+    );
+    for folder in [&kotlin, &daemon] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let start = |extra: &[&str]| {
+        let output = env
+            .command(env!("CARGO_BIN_EXE_factory"), &env.repo)
+            .args(["run", "start", env.factory.to_str().unwrap()])
+            .args(["--idea", "Add a price endpoint."])
+            .args(extra)
+            .env("FACTORY_ISOLATION", "bwrap")
+            .env(
+                "FACTORY_WRITABLE",
+                format!("{}:{}", cache.display(), kotlin.display()),
+            )
+            .env("FACTORY_PRIVATE", &daemon)
+            .env("FACTORY_ENV", "CHROME_BIN:SHARED")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let run = String::from_utf8(output.stdout).unwrap();
+        env.state(run.lines().next().unwrap().trim())["isolation"].clone()
+    };
+    let set = start(&[]);
+    assert_eq!(set["kind"], "bwrap");
+    assert_eq!(set["writable"], json!([cache, kotlin]));
+    assert_eq!(set["private"], json!([daemon]));
+    assert_eq!(set["env"], json!(["CHROME_BIN", "SHARED"]));
+
+    let given = start(&["--writable", cache.to_str().unwrap(), "--env", "OTHER"]);
+    assert_eq!(given["writable"], json!([cache]));
+    assert_eq!(given["env"], json!(["OTHER"]));
+    assert_eq!(given["private"], json!([daemon]));
+}
+
+#[test]
 fn run_start_refuses_a_private_folder_that_cannot_be_one() {
     let env = Env::new("private-refused");
     let factory = env.factory.to_str().unwrap();

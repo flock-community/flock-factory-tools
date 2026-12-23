@@ -148,22 +148,40 @@ pub enum RunCommand {
     },
 }
 
-/// How a run's workers and `run` checks are confined (DESIGN §8), fixed when it starts.
+/// How a run's workers and `run` checks are confined (DESIGN §8), fixed when it starts. What a
+/// machine needs is the same for every run on it, so each can be set once in the environment;
+/// `/factory` in a Claude Code session has no other way to give it.
 #[derive(Args, Debug, Default, Clone)]
 pub struct IsolationArgs {
     /// `bwrap`: the machine read-only, the worktree writable, the environment a list; `none`:
     /// as you, with your environment and home [default: bwrap where bubblewrap is installed].
-    #[arg(long, value_name = "KIND")]
+    #[arg(long, value_name = "KIND", env = "FACTORY_ISOLATION")]
     isolation: Option<String>,
-    /// A folder workers and checks may also write, such as a build cache (`~/.gradle`).
-    #[arg(long = "writable", value_name = "PATH")]
+    /// A folder workers and checks may also write, such as a build cache (`~/.gradle`). Several
+    /// in one value have a `:` between them.
+    #[arg(
+        long = "writable",
+        value_name = "PATH",
+        env = "FACTORY_WRITABLE",
+        value_delimiter = ':'
+    )]
     writable: Vec<PathBuf>,
     /// A folder every worker and check gets empty and to itself, also inside a `--writable`
     /// one: where daemons register, so that none outside is found and does the work there.
-    #[arg(long = "private", value_name = "PATH")]
+    #[arg(
+        long = "private",
+        value_name = "PATH",
+        env = "FACTORY_PRIVATE",
+        value_delimiter = ':'
+    )]
     private: Vec<PathBuf>,
     /// An environment variable passed in besides the base list, by name.
-    #[arg(long = "env", value_name = "NAME")]
+    #[arg(
+        long = "env",
+        value_name = "NAME",
+        env = "FACTORY_ENV",
+        value_delimiter = ':'
+    )]
     env: Vec<String>,
 }
 

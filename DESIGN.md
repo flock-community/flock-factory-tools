@@ -310,7 +310,7 @@ What a run depends on is done or refused loudly; nothing is accepted silently.
 
 **The runtime confines every worker.** Deny rules and the write check stop a worker that follows its tools, not a build it runs: that could read your credentials and write the run's own files, answers included.
 
-Every worker, analyser and `run` check starts through one function, `spawn_confined`, in the confinement the run was started with: `--isolation <kind> --writable <folder>… --private <folder>… --env <name>…`. It is kept in the run's state and named in `result.md`. A run from before reads as `none`. Two kinds:
+Every worker, analyser and `run` check starts through one function, `spawn_confined`, in the confinement the run was started with: `--isolation <kind> --writable <folder>… --private <folder>… --env <name>…`. Each option can also be set for the machine, as `FACTORY_ISOLATION`, `FACTORY_WRITABLE`, `FACTORY_PRIVATE` and `FACTORY_ENV` (several with a `:` between them), since what a build needs is the same for every run there and `/factory` in a session gives none; an option on the command line replaces it. It is kept in the run's state and named in `result.md`. A run from before reads as `none`. Two kinds:
 
 - **`bwrap`**, on Linux, the default where bubblewrap is installed. The whole process tree runs in it.
   - *Files.* The machine is read-only. Writable are the worktree without its `.claude/` and `.git`, a `/tmp` of its own, each `--writable` folder, and for a worker its outbox and `~/.claude/projects`, where Claude Code keeps sessions. The product's repository stays visible, also under `/tmp`, with its `.git` read-only: so a worker can't commit whatever its rules allow, nor plant a hook the driver's git would run.

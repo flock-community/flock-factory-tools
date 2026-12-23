@@ -15,7 +15,7 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order", "arbitrary_precision"] }
 jsonschema = { version = "=0.66.1", default-features = false, features = ["arbitrary-precision"] }
 time = { version = "=0.3.55", features = ["parsing"] }
-clap = { version = "=4.6.10", features = ["derive"] }
+clap = { version = "=4.6.10", features = ["derive", "env"] }
 saphyr-parser = "=0.4.1"
 # Markdown as GitHub reads it: which links and headings a product's documents have.
 pulldown-cmark = { version = "=0.13.6", default-features = false }
