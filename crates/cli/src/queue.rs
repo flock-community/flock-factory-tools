@@ -286,7 +286,8 @@ fn line(ticket: &Ticket, stand: &Stand, seen: Option<&Seen>) -> String {
             } else {
                 "is being built"
             };
-            format!("{doing}: {} (run {run})", stages.as_deref().unwrap_or("…"))
+            let stages = stages.map_or_else(String::new, |stages| format!(": {stages}"));
+            format!("{doing}{stages} (run {run})")
         }
         Stand::Asks(_) => format!("waits for your answer (run {run})"),
         Stand::Paused => format!("goes on when there is a place (run {run})"),
