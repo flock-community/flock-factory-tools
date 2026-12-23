@@ -230,7 +230,7 @@ impl RefLog {
                 if check_append(&existing, event).map_err(AppendError::Refused)?
                     == Appended::Written
                 {
-                    longer.push_str(&with_line(&longer, event)?);
+                    longer.push_str(&with_line(longer.as_bytes(), event)?);
                     existing.push(event.clone());
                     written.push(event);
                 }

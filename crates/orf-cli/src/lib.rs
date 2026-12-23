@@ -223,20 +223,21 @@ impl Log {
         }
     }
 
-    /// The log's text; a ref that doesn't exist yet is an empty log.
-    fn text(&self) -> Result<String, u8> {
-        self.read_text().map_err(|message| {
+    /// What the log holds; a ref that doesn't exist yet is an empty log.
+    fn bytes(&self) -> Result<Vec<u8>, u8> {
+        self.read_bytes().map_err(|message| {
             eprintln!("orf: {message}");
             USAGE_OR_IO
         })
     }
 
-    fn read_text(&self) -> Result<String, String> {
+    fn read_bytes(&self) -> Result<Vec<u8>, String> {
         match self {
-            Log::File(path) => fs::read_to_string(path)
-                .map_err(|error| format!("cannot read {}: {error}", path.display())),
+            Log::File(path) => {
+                fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+            }
             Log::Ref(log) => match log.read() {
-                Ok(snapshot) => Ok(snapshot.map(|s| s.text).unwrap_or_default()),
+                Ok(snapshot) => Ok(snapshot.map(|s| s.text.into_bytes()).unwrap_or_default()),
                 Err(error) => Err(error.to_string()),
             },
         }
@@ -343,7 +344,7 @@ fn load_all(logs: Vec<PathBuf>, at: RefArgs) -> Result<(Option<Value>, Vec<Diagn
     let mut sources = Vec::new();
     let mut diagnostics = Vec::new();
     for path in &logs {
-        let (events, found) = parse_log(&read(path)?);
+        let (events, found) = parse_log(&Log::File(path.clone()).bytes()?);
         diagnostics.extend(found.into_iter().map(|mut d| {
             d.at = format!("{} {}", path.display(), d.at);
             d
@@ -411,8 +412,7 @@ fn run_check(log: Option<PathBuf>, at: RefArgs, check: &CheckCommand) -> u8 {
 
 /// Fold the log; its diagnostics are those of reading it and of the fold.
 fn load(log: Option<PathBuf>, at: RefArgs) -> Result<(Option<Value>, Vec<Diagnostic>), u8> {
-    let text = Log::locate(log, at)?.text()?;
-    let (events, mut diagnostics) = parse_log(&text);
+    let (events, mut diagnostics) = parse_log(&Log::locate(log, at)?.bytes()?);
     let folded = fold(&events);
     diagnostics.extend(folded.diagnostics);
     Ok((folded.view, diagnostics))

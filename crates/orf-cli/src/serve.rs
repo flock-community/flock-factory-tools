@@ -71,7 +71,7 @@ fn render(log: &Log, diff: Option<&DiffText>, tag: &str) -> Result<Rendered, Str
         }
         None => None,
     };
-    let (events, mut diagnostics) = parse_log(&log.read_text()?);
+    let (events, mut diagnostics) = parse_log(&log.read_bytes()?);
     let folded = fold(&events);
     diagnostics.extend(folded.diagnostics);
     let html = match &folded.view {

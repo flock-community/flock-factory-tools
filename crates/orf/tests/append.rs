@@ -635,17 +635,18 @@ fn a_refused_append_leaves_the_file_byte_identical() {
 #[test]
 fn a_log_with_an_unreadable_line_still_takes_appends() {
     let log = scratch("garbage").join("r.review.jsonl");
-    let existing = format!(
-        "{}\nnot json\n",
-        serde_json::to_string(&diff_event()).unwrap()
-    );
-    fs::write(&log, &existing).unwrap();
+    let diff = serde_json::to_string(&diff_event()).unwrap();
     let event = root("e1", "c1", human("sjors"), None);
-    assert_eq!(append_ok(&log, &event), Appended::Written);
-    assert_eq!(
-        fs::read_to_string(&log).unwrap(),
-        format!("{existing}{}\n", serde_json::to_string(&event).unwrap())
-    );
+    let line = serde_json::to_string(&event).unwrap();
+    for unreadable in [&b"not json"[..], b"not UTF-8: \xff"] {
+        let existing = [diff.as_bytes(), b"\n", unreadable, b"\n"].concat();
+        fs::write(&log, &existing).unwrap();
+        assert_eq!(append_ok(&log, &event), Appended::Written);
+        assert_eq!(
+            fs::read(&log).unwrap(),
+            [&existing, line.as_bytes(), b"\n"].concat()
+        );
+    }
 }
 
 #[test]

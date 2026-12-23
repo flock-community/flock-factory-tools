@@ -190,29 +190,29 @@ pub fn append(log: &Path, event: &Value) -> Result<Appended, AppendError> {
         .create(true)
         .open(log)?;
     file.lock()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
+    let mut held = Vec::new();
+    file.read_to_end(&mut held)?;
 
     // Lines no fold applies stand in nobody's way: the writer judges the events it reads.
-    let (existing, _) = parse_log(&text);
+    let (existing, _) = parse_log(&held);
     let appended = check_append(&existing, event).map_err(AppendError::Refused)?;
     if appended == Appended::Written {
-        write_line(&mut file, &text, event)?;
+        write_line(&mut file, &held, event)?;
     }
     Ok(appended)
 }
 
-fn write_line(file: &mut File, text: &str, event: &Value) -> io::Result<()> {
-    file.write_all(with_line(text, event)?.as_bytes())?;
+fn write_line(file: &mut File, held: &[u8], event: &Value) -> io::Result<()> {
+    file.write_all(with_line(held, event)?.as_bytes())?;
     file.flush()?;
     file.sync_all()
 }
 
-/// What to add to a log holding `text` to append `event`: one compact line in its key order,
+/// What to add to a log that has `held` to append `event`: one compact line in its key order,
 /// after a newline if the log doesn't end with one.
-pub(crate) fn with_line(text: &str, event: &Value) -> io::Result<String> {
+pub(crate) fn with_line(held: &[u8], event: &Value) -> io::Result<String> {
     let mut line = String::new();
-    if !text.is_empty() && !text.ends_with('\n') {
+    if !held.is_empty() && !held.ends_with(b"\n") {
         line.push('\n');
     }
     line.push_str(&serde_json::to_string(event)?);

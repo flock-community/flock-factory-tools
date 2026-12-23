@@ -12,16 +12,19 @@ use crate::schema::validate_event_schema;
 ///
 /// Only the events that are valid on their own are returned, in source order.
 /// Diagnostics carry `line <n>` (1-based, blank lines counted) in `at`.
-pub fn parse_log(text: &str) -> (Vec<Value>, Vec<Diagnostic>) {
+///
+/// The log is bytes, so that a line that is not UTF-8 costs only itself.
+pub fn parse_log<L: AsRef<[u8]> + ?Sized>(log: &L) -> (Vec<Value>, Vec<Diagnostic>) {
     let mut events = Vec::new();
     let mut diagnostics = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        // The spec skips only spaces and tabs; `lines` already took the `\r` of a CRLF.
-        if line.trim_matches([' ', '\t', '\r']).is_empty() {
+    for (index, line) in log.as_ref().split(|byte| *byte == b'\n').enumerate() {
+        // The spec skips only spaces and tabs; the `\r` is that of a CRLF.
+        if line.iter().all(|byte| b" \t\r".contains(byte)) {
             continue;
         }
         let at = format!("line {}", index + 1);
-        let event = match parse_event(line) {
+        let read = std::str::from_utf8(line).map_err(|error| error.to_string());
+        let event = match read.and_then(parse_event) {
             Ok(event) => event,
             Err(reason) => {
                 diagnostics.push(Diagnostic {

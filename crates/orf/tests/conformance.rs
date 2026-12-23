@@ -15,7 +15,7 @@ use serde_json::Value;
 const FOLDERS: [&str; 2] = ["invalid", "valid"];
 
 /// The number of cases at the vendored commit, so a case that fails to load cannot go unnoticed.
-const CASES: usize = 156;
+const CASES: usize = 157;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -84,6 +84,12 @@ impl Case {
     fn text(&self, extension: &str) -> String {
         let path = self.path(extension);
         fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    /// A log's bytes: one of its lines may be no text.
+    fn log(&self, extension: &str) -> Vec<u8> {
+        let path = self.path(extension);
+        fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
 
     fn json(&self, extension: &str) -> Value {
@@ -204,11 +210,11 @@ impl Outcome {
 }
 
 /// Read every source, then fold them in the order given.
-fn fold_texts(texts: &[String]) -> (Vec<Diagnostic>, Option<String>) {
+fn fold_logs(logs: &[Vec<u8>]) -> (Vec<Diagnostic>, Option<String>) {
     let mut diagnostics = Vec::new();
     let mut sources = Vec::new();
-    for text in texts {
-        let (events, found) = parse_log(text);
+    for log in logs {
+        let (events, found) = parse_log(log);
         diagnostics.extend(found);
         sources.push(events);
     }
@@ -219,14 +225,14 @@ fn fold_texts(texts: &[String]) -> (Vec<Diagnostic>, Option<String>) {
 
 /// The fold of the sources in the given order and in reverse; the spec makes both the same.
 fn run_fold(case: &Case) -> (Outcome, Outcome) {
-    let mut texts: Vec<String> = case.sources().iter().map(|s| case.text(s)).collect();
-    let (diagnostics, view) = fold_texts(&texts);
+    let mut logs: Vec<Vec<u8>> = case.sources().iter().map(|s| case.log(s)).collect();
+    let (diagnostics, view) = fold_logs(&logs);
     let forward = Outcome {
         view: Some(view),
         ..Outcome::of(diagnostics)
     };
-    texts.reverse();
-    let (diagnostics, view) = fold_texts(&texts);
+    logs.reverse();
+    let (diagnostics, view) = fold_logs(&logs);
     let reversed = Outcome {
         view: Some(view),
         ..Outcome::of(diagnostics)
@@ -242,7 +248,7 @@ fn run(case: &Case) -> Vec<Outcome> {
         }
         Kind::Append => {
             // A log may hold events no fold applies; the writer works on those it can read.
-            let (existing, _) = parse_log(&case.text("review.jsonl"));
+            let (existing, _) = parse_log(&case.log("review.jsonl"));
             let (diagnostics, refused, written) =
                 match check_append(&existing, &case.json("event.json")) {
                     Ok(Appended::Written) => (Vec::new(), false, None),
@@ -428,7 +434,10 @@ fn every_rule_the_spec_states_has_a_case() {
 }
 
 /// Whether every non-blank line of a log is a JSON object that matches the event schema.
-fn lines_match_the_event_schema(text: &str) -> bool {
+fn lines_match_the_event_schema(text: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(text) else {
+        return false;
+    };
     text.lines()
         .filter(|line| !line.trim_matches([' ', '\t', '\r']).is_empty())
         .all(|line| match parse_event(line) {
@@ -456,7 +465,7 @@ fn inputs_match_the_schemas_unless_the_case_is_about_them() {
             let all_match = case
                 .sources()
                 .iter()
-                .all(|source| lines_match_the_event_schema(&case.text(source)));
+                .all(|source| lines_match_the_event_schema(&case.log(source)));
             let about_the_log = match kind {
                 Kind::Fold => case.is(&bad_logs),
                 _ => case.is(&["append-to-log-with-errors"]),
@@ -465,7 +474,7 @@ fn inputs_match_the_schemas_unless_the_case_is_about_them() {
         }
         if kind == Kind::Append {
             if !case.is(&["append-to-log-with-errors"]) {
-                let (events, _) = parse_log(&case.text("review.jsonl"));
+                let (events, _) = parse_log(&case.log("review.jsonl"));
                 let errors: Vec<Diagnostic> = orf::fold(&events)
                     .diagnostics
                     .into_iter()

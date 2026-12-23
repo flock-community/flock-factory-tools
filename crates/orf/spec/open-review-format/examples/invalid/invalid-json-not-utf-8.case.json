@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "The body on the second line holds the byte FF, which UTF-8 never has. The line is reported and the rest is folded.",
+  "expect": [
+    {
+      "code": "invalid-json",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

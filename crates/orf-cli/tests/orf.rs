@@ -71,6 +71,23 @@ fn orf_view_folds_several_files_as_one_log() {
 }
 
 #[test]
+fn orf_reads_past_a_line_that_is_not_utf_8() {
+    let log = example("invalid/invalid-json-not-utf-8.review.jsonl");
+    let view = fs::read_to_string(example("invalid/invalid-json-not-utf-8.review.json")).unwrap();
+    let log = log.as_str();
+    let dir = Repo::new("not-utf-8");
+    let empty = dir.0.join("empty.review.jsonl");
+    fs::write(&empty, "").unwrap();
+    for args in [&["view", log][..], &["view", log, empty.to_str().unwrap()]] {
+        let (code, stdout, stderr) = orf(args);
+        assert_eq!(code, 1, "{stderr}");
+        assert_eq!(stdout, view);
+        assert!(stderr.contains("invalid-json"), "{stderr}");
+        assert!(stderr.contains("line 2"), "{stderr}");
+    }
+}
+
+#[test]
 fn orf_view_prints_the_view_also_when_events_were_left_out() {
     let dir = Repo::new("left-out");
     let mut text = fs::read_to_string(example("minimal.review.jsonl")).unwrap();

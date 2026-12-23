@@ -10,11 +10,11 @@ use serde_json::{Deserializer, Value};
 use crate::{FAILED, Log, OK, USAGE_OR_IO, has_errors, outcome, report};
 
 pub(crate) fn run(log: Log, pr: u64, dry_run: bool, tag: &str, footer: Option<&str>) -> u8 {
-    let text = match log.text() {
-        Ok(text) => text,
+    let held = match log.bytes() {
+        Ok(held) => held,
         Err(code) => return code,
     };
-    let (events, mut diagnostics) = orf::parse_log(&text);
+    let (events, mut diagnostics) = orf::parse_log(&held);
     let folded = orf::fold(&events);
     diagnostics.extend(folded.diagnostics);
     report(&diagnostics);

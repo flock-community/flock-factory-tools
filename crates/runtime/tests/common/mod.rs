@@ -480,7 +480,7 @@ impl Review for FakeReview {
 
     fn append_all(&self, events: &[Value]) -> SeamResult<Result<(), Vec<String>>> {
         let mut log = self.log.lock().unwrap();
-        let (mut existing, diagnostics) = orf::parse_log(&log);
+        let (mut existing, diagnostics) = orf::parse_log(log.as_str());
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let mut longer = log.clone();
         for event in events {
