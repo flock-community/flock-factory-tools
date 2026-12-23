@@ -1,0 +1,4 @@
+{"eid":"e1","type":"diff","at":"2026-12-18T10:00:00+01:00","actor":{"name":"sjors","type":"human"},"diff":{"base":"main","head":"abc"}}
+{"eid":"e4","type":"define_tag","at":"2026-12-18T10:00:00+01:00","actor":{"name":"sjors","type":"human"},"tag":{"id":"risk","description":"How risky the change is"}}
+{"eid":"e2","type":"comment","at":"2026-12-18T10:01:00+01:00","actor":{"name":"sjors","type":"human"},"comment":{"id":"c1","body":"A root."}}
+{"eid":"e3","type":"tag","at":"2026-12-18T10:02:00+01:00","actor":{"name":"sjors","type":"human"},"target":"comment:c1","tag":{"id":"risk","by":"sjors","value":0.2,"x_n":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}}

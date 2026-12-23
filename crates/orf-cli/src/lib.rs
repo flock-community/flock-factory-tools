@@ -265,7 +265,7 @@ fn run_append(mut files: Vec<PathBuf>, at: RefArgs) -> u8 {
         Ok(text) => text,
         Err(code) => return code,
     };
-    let parsed: Value = match orf::parse_json(&text) {
+    let parsed: Value = match orf::parse_event(&text) {
         Ok(parsed) => parsed,
         Err(error) => {
             eprintln!("orf: {} is not one JSON value: {error}", event.display());

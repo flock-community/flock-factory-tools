@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use orf::{
     Appended, Diagnostic, Rule, Severity, check_anchors, check_append, derive, fold_sources,
-    parse_json, parse_log, parse_unified_diff, to_pretty, validate_event_schema, validate_view,
+    parse_event, parse_log, parse_unified_diff, to_pretty, validate_event_schema, validate_view,
     validate_view_schema,
 };
 use serde::Deserialize;
@@ -15,7 +15,7 @@ use serde_json::Value;
 const FOLDERS: [&str; 2] = ["invalid", "valid"];
 
 /// The number of cases at the vendored commit, so a case that fails to load cannot go unnoticed.
-const CASES: usize = 151;
+const CASES: usize = 154;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -87,7 +87,7 @@ impl Case {
     }
 
     fn json(&self, extension: &str) -> Value {
-        parse_json(&self.text(extension))
+        serde_json::from_str(&self.text(extension))
             .unwrap_or_else(|e| panic!("{} .{extension}: {e}", self.label()))
     }
 
@@ -431,7 +431,7 @@ fn every_rule_the_spec_states_has_a_case() {
 fn lines_match_the_event_schema(text: &str) -> bool {
     text.lines()
         .filter(|line| !line.trim_matches([' ', '\t', '\r']).is_empty())
-        .all(|line| match parse_json(line) {
+        .all(|line| match parse_event(line) {
             Ok(event @ Value::Object(_)) => validate_event_schema(&event).is_empty(),
             _ => false,
         })

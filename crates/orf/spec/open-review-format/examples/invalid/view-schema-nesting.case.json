@@ -1,0 +1,10 @@
+{
+  "case": "view",
+  "about": "A view nested 68 levels deep, one more than a view may be.",
+  "expect": [
+    {
+      "code": "view-schema",
+      "severity": "error"
+    }
+  ]
+}

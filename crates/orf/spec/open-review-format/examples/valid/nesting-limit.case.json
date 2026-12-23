@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "A tag event nested 64 levels deep, the most a line may be. On a comment it lands three levels deeper, so the view is nested 67 levels deep, the most a view may be.",
+  "expect": [],
+  "view": true
+}

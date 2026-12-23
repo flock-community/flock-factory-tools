@@ -21,7 +21,7 @@ pub fn parse_log(text: &str) -> (Vec<Value>, Vec<Diagnostic>) {
             continue;
         }
         let at = format!("line {}", index + 1);
-        let event = match parse_json(line) {
+        let event = match parse_event(line) {
             Ok(event) => event,
             Err(reason) => {
                 diagnostics.push(Diagnostic {
@@ -46,20 +46,44 @@ pub fn parse_log(text: &str) -> (Vec<Value>, Vec<Diagnostic>) {
 /// for a long view.
 pub const MAX_EXPONENT: u64 = 308;
 
-/// Read one JSON value as a log line or a view file must be: JSON, and no number whose literal
-/// exponent is above [`MAX_EXPONENT`] or below its negative.
-pub fn parse_json(text: &str) -> Result<Value, String> {
+/// How many objects and arrays deep a log line may be nested, its own object included, so that
+/// every implementation reads the same lines.
+pub const MAX_EVENT_LEVELS: usize = 64;
+
+/// The same for a view, where a fold puts what an event holds up to three levels deeper: a tag on
+/// a comment goes from `event.tag` to `view.comments[].tags[]`.
+pub const MAX_VIEW_LEVELS: usize = MAX_EVENT_LEVELS + 3;
+
+/// Read one event as a log line must be: JSON, no number whose literal exponent is above
+/// [`MAX_EXPONENT`] or below its negative, and at most [`MAX_EVENT_LEVELS`] deep.
+pub fn parse_event(text: &str) -> Result<Value, String> {
     let value = serde_json::from_str::<Value>(text).map_err(|error| {
         // serde_json counts lines inside the text it was given; for one line that is "line 1".
         let text = error.to_string();
         let reason = text.split(" at line ").next().unwrap_or(&text).to_string();
         format!("{reason} at column {}", error.column())
     })?;
+    if levels(&value) > MAX_EVENT_LEVELS {
+        return Err(too_deep(MAX_EVENT_LEVELS));
+    }
     match too_long(&value) {
         Some(literal) => Err(format!(
             "the number {literal} has an exponent beyond {MAX_EXPONENT}"
         )),
         None => Ok(value),
+    }
+}
+
+pub(crate) fn too_deep(max: usize) -> String {
+    format!("it is nested more than {max} levels deep")
+}
+
+/// How many objects and arrays deep a value is nested, itself included.
+pub(crate) fn levels(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(levels).max().unwrap_or(0),
+        Value::Object(map) => 1 + map.values().map(levels).max().unwrap_or(0),
+        _ => 0,
     }
 }
 
@@ -90,7 +114,7 @@ fn exponent(literal: &str) -> Option<i64> {
 /// fraction without trailing zeros only when it is not zero, no exponent; zero is `0`.
 ///
 /// `None` when the literal is not a JSON number or its exponent is out of range, which
-/// [`parse_json`] keeps out of every log and view.
+/// [`parse_event`] keeps out of every log and view.
 pub fn one_form(literal: &str) -> Option<String> {
     let (negative, rest) = match literal.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -147,6 +171,14 @@ pub fn check_event(event: &Value, at: &str) -> Vec<Diagnostic> {
             message: format!("{eid}: {message}"),
         }]
     };
+    // A log line this deep was not read; an event built in memory must not become one.
+    if levels(event) > MAX_EVENT_LEVELS {
+        return vec![Diagnostic {
+            rule: Rule::InvalidJson,
+            at: at.to_string(),
+            message: format!("{eid}: {}", too_deep(MAX_EVENT_LEVELS)),
+        }];
+    }
     if !event.is_object() {
         return schema("the line is JSON but not an object, so it is not an event".into());
     }
@@ -312,10 +344,26 @@ mod tests {
 
     #[test]
     fn an_exponent_beyond_308_is_not_read() {
-        assert!(parse_json(r#"{"x":1e308,"y":[-1E-308]}"#).is_ok());
-        let error = parse_json(r#"{"x":[{"y":1e309}]}"#).unwrap_err();
+        assert!(parse_event(r#"{"x":1e308,"y":[-1E-308]}"#).is_ok());
+        let error = parse_event(r#"{"x":[{"y":1e309}]}"#).unwrap_err();
         assert!(error.contains("309"), "{error}");
-        assert!(parse_json(r#"{"x":2E-309}"#).is_err());
-        assert!(parse_json("{").is_err());
+        assert!(parse_event(r#"{"x":2E-309}"#).is_err());
+        assert!(parse_event("{").is_err());
+    }
+
+    #[test]
+    fn an_event_nested_more_than_64_levels_is_not_read_nor_written() {
+        let nested = |levels: usize| {
+            let inside = levels - 1;
+            format!(r#"{{"x":{}{}}}"#, "[".repeat(inside), "]".repeat(inside))
+        };
+        assert!(parse_event(&nested(64)).is_ok());
+        let error = parse_event(&nested(65)).unwrap_err();
+        assert!(error.contains("64 levels"), "{error}");
+        assert!(parse_event(&nested(20_000)).is_err());
+
+        let built: Value = serde_json::from_str(&nested(65)).unwrap();
+        let found = check_event(&built, "the event");
+        assert_eq!(found[0].rule, Rule::InvalidJson);
     }
 }

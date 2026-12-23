@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "The second line is nested 65 levels deep, one more than a line may be. It is reported; the third line, 64 levels deep, is folded.",
+  "expect": [
+    {
+      "code": "invalid-json",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

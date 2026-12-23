@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use jsonschema::{Draft, Registry, Validator};
 use serde_json::Value;
 
+use crate::event::{MAX_VIEW_LEVELS, levels, too_deep};
 use crate::rule::{Diagnostic, Rule};
 
 const VIEW_ID: &str = "urn:open-review-format:0.1";
@@ -63,8 +64,16 @@ fn run(validator: &Validator, rule: Rule, instance: &Value) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// Validate a review view against the ORF view schema.
+/// Validate a review view against the ORF view schema, and against how deep a view may be nested,
+/// which JSON Schema cannot say.
 pub fn validate_view_schema(view: &Value) -> Vec<Diagnostic> {
+    if levels(view) > MAX_VIEW_LEVELS {
+        return vec![Diagnostic {
+            rule: Rule::ViewSchema,
+            at: "the view".to_string(),
+            message: too_deep(MAX_VIEW_LEVELS),
+        }];
+    }
     run(&validators().view, Rule::ViewSchema, view)
 }
 
