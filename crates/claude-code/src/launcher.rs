@@ -19,7 +19,7 @@ use crate::pattern::WritePolicy;
 use crate::{CLAUDE_CODE_VERSION, worker_dir};
 
 /// What a worker's Claude Code is told by its environment (DESIGN §4).
-pub const WORKER_ENV: [(&str, &str); 3] = [
+pub const WORKER_ENV: [(&str, &str); 4] = [
     // Profile §9: nothing but the product's add-ons carries text from one run to the next.
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
     // A worker that ends its turn to wait for a background command has to hand in its result
@@ -27,6 +27,9 @@ pub const WORKER_ENV: [(&str, &str); 3] = [
     ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
     // So a command is waited for. Ten minutes, the longest a worker may ask for itself.
     ("BASH_DEFAULT_TIMEOUT_MS", "600000"),
+    // Its usage reports and update checks. A closed network refuses them, and a refusal on every
+    // worker would hide the one that means something.
+    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
 ];
 
 /// Passed from the driver's environment to a confined worker where set (DESIGN §8): Claude

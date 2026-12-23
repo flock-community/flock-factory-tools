@@ -380,6 +380,7 @@ fn a_stage_launch_passes_every_flag_and_the_input_on_stdin() {
 fn every_launch_is_without_auto_memory_and_background_commands() {
     let told = [
         ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
         ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
         ("BASH_DEFAULT_TIMEOUT_MS", "600000"),
     ];

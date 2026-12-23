@@ -178,7 +178,7 @@ The runtime starts each worker in the run's worktree with its input on stdin. Ev
 
 `--max-turns` and `--append-system-prompt-file` work but are not in `--help`.
 
-The environment adds `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (only add-ons carry text from one run to the next, profile §9), `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (a headless session that ends its turn to wait for a background command has to hand in its result at once) and `BASH_DEFAULT_TIMEOUT_MS=600000` (so a slow check is waited for). The rest of its environment is the confinement's (8).
+The environment adds `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (no usage reports or update checks), `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (only add-ons carry text from one run to the next, profile §9), `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (a headless session that ends its turn to wait for a background command has to hand in its result at once) and `BASH_DEFAULT_TIMEOUT_MS=600000` (so a slow check is waited for). The rest of its environment is the confinement's (8).
 
 The runtime reads, in this order: the exit code; whether stdout is one JSON object (a refused session id or a SIGTERM leaves it empty); `is_error` and `subtype`; `structured_output`, which can be `null` on `success` and is then a failure. A worker past its time limit gets SIGINT first, which still yields a result; then its process tree is ended, since Claude Code runs shell commands in process groups of their own. bubblewrap passes no signal on, so the SIGINT goes to the program inside.
 
