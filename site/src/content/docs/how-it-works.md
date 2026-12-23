@@ -26,4 +26,4 @@ They do have internet access, and can read the Claude token they work with. So u
 
 ## What it costs
 
-At API prices, the first ticket on the starter cost 1.70 dollars. Tickets of [storm-review](https://github.com/flock-community/storm-review), a bigger product, cost 4 to 9. On a Claude plan it counts towards your usage limits instead.
+At API prices, the first five tickets on the starter cost 1.60 to 3 dollars each. Tickets of [storm-review](https://github.com/flock-community/storm-review), a bigger product, cost 4 to 9. On a Claude plan it counts towards your usage limits instead.

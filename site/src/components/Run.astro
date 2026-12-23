@@ -62,8 +62,9 @@ const steps = [
       <p>Another agent graded the risk, so you know where to look, and a third approved. The odd space was not in the ticket, so it is left for you to decide.</p>
     </div>
     <div role="tabpanel" id="pane-5" aria-labelledby="step-5" hidden>
-      <div class="sum"><p><b>5 min</b>from ticket to finished change</p><p><b>$1.70</b>at API prices</p><p><b>1</b>round of building</p></div>
-      <p>You get a pull request that says what was built, what was tried, what the builder assumed and what is still open. You read it, and merge it or not.</p>
+      <div class="sum"><p><b>30 min</b>for all five tickets</p><p><b>$10</b>at API prices, tickets built</p><p><b>1 bug</b>found by the reviewer</p></div>
+      <pre class="term"><i>$</i> cat trip.txt{'\n'}Ann 30.00 dinner{'\n'}Bob 12.00 taxi{'\n'}Cem{'\n'}<i>$</i> settle trip.txt{'\n'}Cem pays Ann 14.00{'\n'}Bob pays Ann 2.00</pre>
+      <p>Each ticket ends in a pull request that says what was built, what was tried, what the builder assumed and what is still open. You read it, and merge it or not. The bug: a negative amount made a cent out of nothing. It went back to the builder with a test that proved it.</p>
     </div>
   </div>
 </div>
