@@ -1,0 +1,132 @@
+---
+// A real run of the factory, version 17.0.0, on a product begun from the starter. Texts are the
+// factory's own, cut short where it says "…"; nothing is made up.
+import { Code } from 'astro:components';
+
+const code = `private fun parseLine(text: String): Line {
+    val trimmed = text.trim(' ', '\\t')
+    if (trimmed.isEmpty()) return Line.Blank
+    val words = trimmed.split(wordSeparator)
+    if (words.size == 1) return Line.Member(words[0])
+    val amount = parseAmount(words[1]) ?: return Line.Unreadable
+    return Line.Paid(words[0], amount)
+}`;
+const steps = [
+  ['You have an idea', 'one sentence'],
+  ['It asks', 'after 30 seconds'],
+  ['It writes tickets', '2 minutes'],
+  ['It builds the first', '2½ minutes'],
+  ['It looks for trouble', '2 minutes'],
+  ['You merge', 'when you like'],
+];
+---
+<div class="run">
+  <div class="rail" role="tablist" aria-label="Steps of the run" aria-orientation="vertical">
+    {steps.map(([name, time], i) => (
+      <button role="tab" id={`step-${i}`} aria-controls={`pane-${i}`} aria-selected={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1}>
+        <b>{name}</b><span>{time}</span>
+      </button>
+    ))}
+  </div>
+  <div class="panes">
+    <div role="tabpanel" id="pane-0" aria-labelledby="step-0">
+      <pre class="term"><i>$</i> factory run start --idea "Read a file with expenses, one per line such as 'Ann 30.00 dinner', and print who pays whom how much"{'\n'}<i>$</i> factory run drive</pre>
+      <p>That is all you type. The rest it reads in the project's brief: friends on a trip, a plain text file, not a cent lost.</p>
+    </div>
+    <div role="tabpanel" id="pane-1" aria-labelledby="step-1" hidden>
+      <div class="say"><p>How does someone who shared the trip but paid for no expense get into the group? … Also: are 'ann' and 'Ann' the same person?</p></div>
+      <div class="say me"><p>A line with only a name adds that person. Names differ only by upper or lower case are the same person, shown as written first.</p></div>
+      <div class="say"><p>When the total doesn't split evenly in cents (for example 100.00 among Ann, Bob and Cem), who carries the leftover cents …?</p><p class="hint">Suggested: the people whose names come first in alphabetical order carry one extra cent each. …</p></div>
+      <div class="say me"><p>As suggested.</p></div>
+    </div>
+    <div role="tabpanel" id="pane-2" aria-labelledby="step-2" hidden>
+      <ul class="tickets">
+        <li><b>APP-1</b>Read the lines of an expense file into expenses and people</li>
+        <li><b>APP-2</b>Reject an expense file with invalid lines</li>
+        <li><b>APP-3</b>Work out each person's balance from the expenses</li>
+        <li><b>APP-4</b>Turn balances into the payments that settle up</li>
+        <li><b>APP-5</b>The settle command reads an expense file and prints who pays whom</li>
+      </ul>
+      <p class="quote"><b>APP-1, example 7.</b> Given the lines <code>Ann 30.00 dinner</code>, <code>ann 10.00 taxi</code> and <code>ANN</code>, when they are read, then there is one person, shown as <code>Ann</code>, with two expenses, 30.00 and 10.00.</p>
+      <p>Your answer became an example, and the example becomes a test. You read them and approve.</p>
+    </div>
+    <div role="tabpanel" id="pane-3" aria-labelledby="step-3" hidden>
+      <Code code={code} lang="kotlin" theme="vitesse-dark" />
+      <p>80 lines of code and 204 lines of tests. Then <code>./gradlew check</code> decides: tests, lint, types and architecture. It passed the first time; if it hadn't, this step would start again.</p>
+    </div>
+    <div role="tabpanel" id="pane-4" aria-labelledby="step-4" hidden>
+      <div class="say"><p><b>QA</b> ran all 8 examples, then tried what nobody had asked:</p><p>Unusual whitespace stays inside a word … <code>Ann&lt;NBSP&gt;30.00</code> becomes a person named "Ann 30.00" with no expense and no error.</p></div>
+      <div class="bar"><span>Reads money and merges names</span><u><s style="width:50%"></s></u><b>0.5</b></div>
+      <div class="bar"><span>The types</span><u><s style="width:30%"></s></u><b>0.3</b></div>
+      <div class="bar"><span>Tests</span><u><s style="width:15%"></s></u><b>0.15</b></div>
+      <p>Another agent graded the risk, so you know where to look, and a third approved. The odd space was not in the ticket, so it is left for you to decide.</p>
+    </div>
+    <div role="tabpanel" id="pane-5" aria-labelledby="step-5" hidden>
+      <div class="sum"><p><b>5 min</b>from ticket to finished change</p><p><b>$1.70</b>at API prices</p><p><b>1</b>round of building</p></div>
+      <p>You get a pull request that says what was built, what was tried, what the builder assumed and what is still open. You read it, and merge it or not.</p>
+    </div>
+  </div>
+</div>
+
+<style>
+  .run { display: grid; grid-template-columns: 290px 1fr; border: 1px solid #ffdf0080; border-radius: 10px; background: #141310; box-shadow: 0 30px 90px -40px #ffdf0055; overflow: hidden; }
+  .rail { border-right: 1px solid #35332d; padding: 14px; display: flex; flex-direction: column; gap: 4px; }
+  button { all: unset; box-sizing: border-box; cursor: pointer; display: grid; padding: 11px 16px; border-radius: 6px; color: #a9a7a0; font-size: .95rem; }
+  button b { color: #fff; font: 500 1.12rem var(--display); }
+  button:hover { background: #ffdf0012; }
+  button:focus-visible { outline: 3px solid #fff; outline-offset: -3px; }
+  button[aria-selected='true'] { background: var(--yellow); color: #3b3600; }
+  button[aria-selected='true'] b { color: #101010; }
+  .panes { padding: clamp(18px, 3vw, 36px); min-height: 490px; display: grid; align-items: center; }
+  [role='tabpanel'] > * { margin: 0 0 16px; }
+  [role='tabpanel'] > :last-child { margin: 0; }
+  .panes :global(pre) { font: 14.5px/1.7 var(--sl-font-mono); background: #0b0b0a !important; border: 1px solid #35332d; border-radius: 8px; padding: 18px 20px; overflow-x: auto; }
+  .panes .term { white-space: pre-wrap; overflow-wrap: break-word; color: #ececea; }
+  .term i { color: var(--yellow); font-style: normal; }
+  code { font: .88em var(--sl-font-mono); background: #2a2821; color: #fff; border-radius: 4px; padding: 2px 6px; }
+  .say { max-width: 46em; background: #24221b; border-radius: 4px 14px 14px 14px; padding: 14px 18px; color: #ececea; }
+  .say p { margin: 0; }
+  .say p + p { margin-top: 8px; }
+  .say .hint { color: #a9a7a0; }
+  .me { width: fit-content; margin-left: auto !important; background: var(--yellow); color: #101010; border-radius: 14px 4px 14px 14px; }
+  .tickets { list-style: none; padding: 0; display: grid; }
+  .tickets li { border-bottom: 1px solid #35332d; padding: 9px 0; color: #ececea; }
+  .tickets b { display: inline-block; width: 4.6em; color: var(--yellow); font-weight: 500; }
+  .quote { color: #ececea; }
+  .bar { display: grid; grid-template-columns: minmax(0, 15em) 1fr 2.6em; gap: 14px; align-items: center; margin-bottom: 8px !important; }
+  .bar u { height: 12px; background: #2a2821; border-radius: 6px; overflow: hidden; }
+  .bar s { display: block; height: 100%; background: var(--yellow); }
+  .bar b { color: #fff; }
+  .bar + p { margin-top: 16px; }
+  .sum { display: flex; flex-wrap: wrap; gap: 20px 56px; }
+  .sum p { margin: 0; }
+  .sum b { display: block; font: 500 clamp(2.4rem, 5vw, 3.6rem)/1.1 var(--display); color: var(--yellow); }
+  @media (max-width: 800px) {
+    .run { grid-template-columns: 1fr; }
+    .rail { flex-direction: row; overflow-x: auto; border: 0; border-bottom: 1px solid #35332d; }
+    button { flex: none; }
+    .panes { min-height: 0; }
+    .bar { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 2.6em; }
+  }
+</style>
+
+<script>
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('.rail [role=tab]')];
+  function show(at: number, focus = false) {
+    tabs.forEach((tab, i) => {
+      tab.ariaSelected = String(i === at);
+      tab.tabIndex = i === at ? 0 : -1;
+      document.getElementById(`pane-${i}`)!.hidden = i !== at;
+    });
+    if (focus) tabs[at].focus();
+  }
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => show(i));
+    tab.addEventListener('keydown', (event) => {
+      const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      show((i + step + tabs.length) % tabs.length, true);
+    });
+  });
+</script>

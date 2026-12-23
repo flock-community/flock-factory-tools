@@ -47,7 +47,7 @@ factory run start --input docs/tickets/APP-1.md --ticket APP-1
 factory run drive
 ```
 
-You see each step as it happens. A small ticket takes roughly 15 to 30 minutes, mostly builds. It ends with the address of a pull request: [review and merge it](../review-and-merge/).
+You see each step as it happens. A small ticket took 5 minutes on the starter, and 10 to 30 on a bigger project, where builds are slower. It ends with the address of a pull request: [review and merge it](../review-and-merge/).
 
 You can also write a ticket yourself. It needs a goal, at most ten numbered examples in the form Given, When, Then, and what is not part of it.
 

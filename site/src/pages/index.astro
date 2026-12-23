@@ -1,0 +1,132 @@
+---
+import '@fontsource-variable/dm-sans';
+import '@fontsource-variable/funnel-display';
+import '@fontsource-variable/jetbrains-mono';
+import '../styles/theme.css';
+import Line from '../components/Line.astro';
+import Run from '../components/Run.astro';
+import logo from '../assets/logo.svg?url';
+
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+const repo = 'https://github.com/flock-community/flock-factory-tools';
+---
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Flock factory</title>
+    <meta name="description" content="A software factory: your idea goes in, a tested and reviewed pull request comes out." />
+    <link rel="icon" href={`${base}favicon.svg`} />
+  </head>
+  <body>
+    <header>
+      <a class="brand" href={base}><img src={logo} alt="" width="36" height="36" />Flock factory</a>
+      <nav>
+        <a href={`${base}install/`}>Install</a>
+        <a href={`${base}first-ticket/`}>Guide</a>
+        <a href={`${base}how-it-works/`}>How it works</a>
+        <a href={repo}>GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <h1>Your idea goes in.<br />A <em>pull request</em> comes out.</h1>
+        <p>Agents write the tickets, the tests and the code. Programs decide whether the work is good enough. You approve what gets built, and you merge it.</p>
+        <p class="buttons"><a class="button" href={`${base}install/`}>Set it up</a><a class="button ghost" href="#run">See a real run</a></p>
+        <Line />
+      </section>
+
+      <section id="run">
+        <h2>One real run, <em>start to finish</em></h2>
+        <p class="lead">A program that settles the costs of a trip, started from one sentence. These are the factory's own questions, tickets, code and findings, some cut short.</p>
+        <Run />
+      </section>
+
+      <section>
+        <h2>Nobody marks <em>their own work</em></h2>
+        <div class="trio">
+          <article>
+            <svg viewBox="0 0 48 48"><circle cx="24" cy="15" r="8" /><path d="M9 42v-6q0-11 15-11t15 11v6" /></svg>
+            <h3>You decide</h3>
+            <p>What gets built, and what gets merged. The factory asks before it guesses, and waits until you answer.</p>
+          </article>
+          <article>
+            <svg viewBox="0 0 48 48"><path d="M24 5 41 11v12q0 14-17 20Q7 37 7 23V11z" /><path d="m16 24 6 6 11-12" /></svg>
+            <h3>Programs check</h3>
+            <p>Tests, lint, types, architecture, coverage and known vulnerabilities. No agent can skip a check or argue with it.</p>
+          </article>
+          <article>
+            <svg viewBox="0 0 48 48"><rect x="9" y="15" width="30" height="24" rx="5" /><path d="M24 15V7M4 24v8M44 24v8M17 32h14" /><circle cx="18" cy="25" r="1.5" /><circle cx="30" cy="25" r="1.5" /></svg>
+            <h3>Agents work</h3>
+            <p>One builds, another tests, a third reviews with fresh eyes. Each is locked in a box without your SSH keys or GitHub login.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="start">
+        <div>
+          <h2>Start on <em>your own server</em></h2>
+          <p>You need a Debian machine, a Claude plan or API key, and a GitHub account. The installation was tried on a clean Debian 13.</p>
+          <p>The factory builds <strong>Kotlin projects with Gradle</strong> and is young: <a href="https://github.com/flock-community/storm-review">storm-review</a> is the first product it works on. Read what it makes before you merge.</p>
+          <p class="buttons"><a class="button" href={`${base}install/`}>Install on Debian</a></p>
+        </div>
+        <ol>
+          <li><a href={`${base}install/`}><b>Install</b><span>The tools, Claude Code and two scanners</span></a></li>
+          <li><a href={`${base}first-project/`}><b>Copy the starter</b><span>A small Kotlin app with every check in place</span></a></li>
+          <li><a href={`${base}first-ticket/`}><b>Give it an idea</b><span>One sentence is enough; it asks the rest</span></a></li>
+        </ol>
+      </section>
+    </main>
+
+    <footer>
+      <span>Built by <a href="https://flock.community">Flock</a>, in the open. Apache License 2.0.</span>
+      <span><a href={repo}>Tools</a><a href="https://github.com/flock-community/flock-factory">Factory</a><a href="https://wirespec.io">Wirespec</a><a href="https://aigentic.io">Aigentic</a></span>
+    </footer>
+  </body>
+</html>
+
+<style is:global>
+  * { box-sizing: border-box; min-width: 0; }
+  html { scroll-behavior: smooth; scroll-padding-top: 24px; }
+  body { margin: 0; color: #b9b8b3; font: 17px/1.6 var(--sl-font); overflow-x: clip;
+    background: radial-gradient(70rem 46rem at 100% -8rem, #ffdf0026, transparent) no-repeat, radial-gradient(60rem 50rem at -10% 62%, #ffdf0012, transparent) no-repeat, #101010; }
+  a { color: var(--yellow); }
+  :focus-visible { outline: 3px solid #fff; outline-offset: 3px; border-radius: 4px; }
+  h1, h2, h3 { color: #fff; margin: 0; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(2.4rem, 6.4vw, 4.4rem); }
+  h2 { font-size: clamp(1.9rem, 4vw, 2.8rem); }
+  h3 { font-size: 1.4rem; }
+  em { font-style: normal; color: var(--yellow); }
+  strong { color: #fff; font-weight: 600; }
+  header, section, footer { width: min(1240px, 100% - 40px); margin-inline: auto; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 8px 28px; padding: 18px 0; flex-wrap: wrap; }
+  nav { display: flex; flex-wrap: wrap; gap: 4px 26px; }
+  nav a, .brand { color: #fff; text-decoration: none; padding: 8px 0; }
+  nav a:hover { color: var(--yellow); }
+  .brand { display: flex; align-items: center; gap: 10px; font: 500 1.3rem var(--display); }
+  section { padding-block: clamp(48px, 7vw, 96px); }
+  .hero { width: min(1360px, 100% - 40px); text-align: center; padding-top: clamp(32px, 5vw, 72px); padding-bottom: 24px; }
+  .hero > p { max-width: 38em; margin: 22px auto 0; font-size: 1.12rem; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 14px; }
+  .hero .buttons { justify-content: center; margin: 30px auto 36px; }
+  .button { background: var(--yellow); color: #101010; border: 1.5px solid var(--yellow); border-radius: 5px; padding: 12px 30px; text-decoration: none; font-weight: 500; font-size: 1.05rem; }
+  .button:hover { background: #ffe95c; }
+  .ghost { background: none; color: #fff; }
+  .ghost:hover { background: #ffdf001f; }
+  .lead { max-width: 40em; margin: 14px 0 32px; }
+  .trio { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 20px; margin-top: 36px; }
+  article { border: 1px solid #ffdf0080; border-radius: 8px; padding: 30px; background: #ffdf0008; }
+  article svg { width: 48px; fill: none; stroke: var(--yellow); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; margin-bottom: 18px; }
+  article p { margin: 10px 0 0; }
+  .start { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 40px 72px; align-items: center; }
+  ol { list-style: none; margin: 0; padding: 0; counter-reset: step; display: grid; gap: 14px; }
+  li a { counter-increment: step; display: grid; grid-template-columns: 52px 1fr; column-gap: 18px; align-items: center; border: 1px solid #ffdf0080; border-radius: 8px; padding: 20px 24px; text-decoration: none; color: inherit; }
+  li a:hover { background: #ffdf0012; }
+  li a::before { content: counter(step); grid-row: span 2; display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: var(--yellow); color: #101010; font: 600 1.35rem var(--display); }
+  li b { color: #fff; font: 500 1.25rem var(--display); }
+  footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 32px; border-top: 1px solid #35332d; padding: 28px 0 44px; font-size: .95rem; }
+  footer span { display: flex; flex-wrap: wrap; gap: 4px 22px; }
+  footer span:first-child { display: block; }
+</style>

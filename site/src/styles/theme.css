@@ -1,0 +1,78 @@
+/* The look of Flock's other projects, wirespec.io and aigentic.io: near-black, Flock yellow, one dark theme. */
+:root,
+:root[data-theme='light'],
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --sl-font: 'DM Sans Variable', sans-serif;
+  --sl-font-mono: 'JetBrains Mono Variable', monospace;
+  --display: 'Funnel Display Variable', 'DM Sans Variable', sans-serif;
+  --yellow: #ffdf00;
+  --sl-color-white: #fff;
+  --sl-color-gray-1: #ececea;
+  --sl-color-gray-2: #b9b8b3;
+  --sl-color-gray-3: #92918b;
+  --sl-color-gray-4: #5d5b55;
+  --sl-color-gray-5: #35332d;
+  --sl-color-gray-6: #1b1a17;
+  --sl-color-black: #101010;
+  --sl-color-accent-low: #332d05;
+  --sl-color-accent: #ffdf00;
+  --sl-color-accent-high: #ffe95c;
+  --sl-color-text-accent: var(--yellow);
+  --sl-color-text-invert: #101010;
+  --sl-color-bg-nav: #101010;
+  --sl-color-bg-sidebar: #101010;
+  --sl-color-bg-inline-code: #2a2821;
+  --sl-color-hairline: #2a2822;
+  --sl-color-hairline-light: #35332d;
+  --sl-nav-height: 4rem;
+}
+
+body {
+  background: radial-gradient(60rem 40rem at 100% -10rem, #ffdf001f, transparent) no-repeat #101010;
+}
+
+h1,
+h2,
+h3,
+.sl-markdown-content :is(h1, h2, h3) {
+  font-family: var(--display);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.content-panel h1 {
+  color: var(--yellow);
+  font-size: clamp(2.2rem, 5vw, 3rem);
+}
+
+.page > header.header,
+.header {
+  background: #101010e6;
+  backdrop-filter: blur(8px);
+}
+
+.site-title {
+  font-family: var(--display);
+  color: #fff;
+}
+
+.sidebar-content a[aria-current='page'] {
+  color: #101010;
+  font-weight: 600;
+}
+
+.sl-markdown-content strong {
+  color: #fff;
+}
+
+.pagination-links a {
+  border-color: #ffdf0055;
+  box-shadow: none;
+}
+
+.expressive-code pre {
+  border: 1px solid #ffdf0040 !important;
+  border-radius: 8px !important;
+  background: #161512 !important;
+}

@@ -8,13 +8,21 @@ export default defineConfig({
     starlight({
       title: 'Flock factory',
       description: 'Set up and use the Flock software factory.',
+      logo: { src: './src/assets/logo.svg' },
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/flock-community/flock-factory-tools' }],
+      customCss: [
+        '@fontsource-variable/dm-sans',
+        '@fontsource-variable/funnel-display',
+        '@fontsource-variable/jetbrains-mono',
+        './src/styles/theme.css',
+      ],
+      components: { ThemeProvider: './src/components/OneTheme.astro', ThemeSelect: './src/components/OneTheme.astro' },
       // Commands are there to be read before they are copied: none may run off the page.
-      expressiveCode: { defaultProps: { wrap: true, frame: 'none' } },
+      expressiveCode: { themes: ['vitesse-dark'], defaultProps: { wrap: true, frame: 'none' } },
       sidebar: [
         { label: 'Set up', items: ['install', 'first-project'] },
         { label: 'Use', items: ['first-ticket', 'answer', 'review-and-merge', 'when-it-fails'] },
-        { label: 'Make it yours', items: ['teach', 'change-the-factory'] },
+        { label: 'Make it yours', items: ['how-it-works', 'teach', 'change-the-factory'] },
       ],
     }),
   ],

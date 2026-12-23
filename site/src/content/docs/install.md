@@ -5,6 +5,14 @@ description: Everything the factory needs on a clean Debian 13 machine.
 
 You do this once per machine. All of it runs as a normal user, except the first step.
 
+| You need | |
+|---|---|
+| A machine | Debian 13, x64, 4 cores, 8 GB of memory, 40 GB of disk. A virtual machine (KVM), not a container: locking the agents in needs the kernel. |
+| Claude | A paid Claude plan, or an API key |
+| GitHub | An account |
+
+The factory builds Kotlin projects with Gradle. Another language needs its own checks and instructions in the factory first.
+
 ## 1. Packages
 
 As root:
