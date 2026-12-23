@@ -568,19 +568,18 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
     assert_eq!(request.base, "c0");
     assert_eq!(request.head, w.workspace.current());
     assert_eq!(request.body_file, w.store.dir().join("result.md"));
-    // `result.md` is the body, and says what was published once that is known.
+    // `result.md` says what was published once that is known.
     let published = "Published: branch factory/run-1, pull request https://example.com/pr/1, \
                      review ref refs/orf/run-1.\n";
-    assert_eq!(
-        fs::read_to_string(&request.body_file).unwrap(),
-        request
-            .body
-            .replacen("\n\n## Stages", &format!("\n{published}\n## Stages"), 1)
+    let result = fs::read_to_string(&request.body_file).unwrap();
+    assert!(
+        result.contains(&format!("\n{published}\n## Stages")),
+        "{result}"
     );
     let body = &request.body;
     // The last stage's summary comes first: for this factory, the pull request's description.
     assert!(
-        body.starts_with("## Summary\n\nmerge done\n\n## Run\n\nTicket: PRICE-7\nRun: run-1\n"),
+        body.starts_with("## Summary\n\nmerge done\n\n## Answers\n\n- `"),
         "{body}"
     );
     assert!(!body.contains("### `merge`"), "{body}");
@@ -615,11 +614,17 @@ fn the_pull_request_has_the_ticket_the_summaries_the_checks_and_the_review() {
                   - Open threads: 1, blocking: 0\n  \
                   - `c-nit` by reviewer@1.0.0, nit, not blocking, on the whole diff: Rename.\n\
                   - Grades: 0\n";
+    assert!(result.contains(&format!("{answers}{review}")), "{result}");
+    assert!(result.find("## Checks") < result.find("## Answers"));
+    // The pull request has the answers above the fold, where whoever merges sees them.
     assert!(
-        body.contains(&format!("{answers}{review}")),
-        "the answers come after the checks, before the review\n---\n{body}"
+        body.contains(&format!(
+            "{answers}\n<details>\n<summary>Everything the run did</summary>\n\n## Run\n\n\
+             Ticket: PRICE-7\nRun: run-1\n"
+        )),
+        "{body}"
     );
-    assert!(body.find("## Checks") < body.find("## Answers"), "{body}");
+    assert!(body.contains(review), "{body}");
     let event = &w.of("published")[0];
     assert_eq!(event["pushed"], true);
     assert_eq!(event["pull_request"], "https://example.com/pr/1");
@@ -706,7 +711,7 @@ fn the_pull_request_lists_every_answer_with_its_source_in_order() {
          - `{}`, question of `ticket`, round 1, \"Which stores?\": Dutch / stores — notes: {}… — {}, from control-room session {session}\n\
          - `{}`, question of `ticket`, round 1, \"Which currency?\": EUR — {}, source not recorded\n\
          - `{}`, gate `approve` of `ticket`, round 1: approved — notes: Looks right. — {}, from a terminal\n\
-         \n## Review\n",
+         \n<details>\n",
         open[0].id,
         "x".repeat(199),
         at[0],

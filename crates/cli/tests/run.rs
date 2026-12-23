@@ -1719,6 +1719,19 @@ fn missing(published: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// The pull request's text has what `result` has, the answers on top and the rest folded away.
+fn assert_same_record(body: &str, result: &str) {
+    let (top, record) = body
+        .split_once("<details>\n<summary>Everything the run did</summary>\n\n")
+        .unwrap();
+    let answers = &top[top.find("## Answers\n").unwrap()..];
+    let result = result.replace(answers, "");
+    assert_eq!(
+        record.strip_suffix("\n\n</details>\n").unwrap(),
+        result[result.find("## Run\n").unwrap()..].trim_end()
+    );
+}
+
 #[test]
 fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() {
     let env = Env::new("publish");
@@ -1771,7 +1784,7 @@ fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() 
     let body_file = env.run_dir(&run).join("result.md");
     let body = asked["body"].as_str().unwrap();
     assert!(
-        body.starts_with("## Summary\n\nmerge done\n\n## Run\n\nTicket: PRICE-7\n"),
+        body.starts_with("## Summary\n\nmerge done\n\n## Answers\n\n- `"),
         "{body}"
     );
     for part in [
@@ -1814,7 +1827,7 @@ fn the_end_of_a_run_pushes_the_branch_and_the_review_and_opens_a_pull_request() 
         result.contains(&format!(" turns\nIsolation: none\n{published}\n## Stages")),
         "{result}"
     );
-    assert_eq!(result.replace(&published, ""), body);
+    assert_same_record(body, &result.replace(&published, ""));
     let status = env.ok(&["run", "status", &run]);
     assert!(
         status.starts_with(&format!("run {run}: done\n")),
@@ -2139,15 +2152,15 @@ fn a_refused_push_leaves_the_run_done_and_run_publish_does_it_again() {
     assert!(missing(&published[1]).is_empty());
     let asked: Value = serde_json::from_str(env.gh_calls()[2]["stdin"].as_str().unwrap()).unwrap();
     assert_eq!(asked["title"], "PRICE-7: Add a price endpoint.");
-    // The body is the result without what the publications recorded.
+    // The body has the result's parts, without what the publications recorded.
     let result = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
     let published = format!(
         "Published: branch {branch}, pull request #7 (https://github.example/flock/price-service/pull/7), review ref {review}.\n"
     );
     assert!(result.contains(&published), "{result}");
-    assert_eq!(
+    assert_same_record(
         asked["body"].as_str().unwrap(),
-        result.replace(&published, "")
+        &result.replace(&published, ""),
     );
 }
 

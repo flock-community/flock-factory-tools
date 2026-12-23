@@ -67,11 +67,11 @@ Never run `factory run answer` yourself, also not to help: only a person answers
 /// then on code checks it.
 pub(crate) const DOCTOR_COMMAND: &str = r#"---
 disable-model-invocation: true
-description: Check whether this project is ready for the factory, whatever it is built with, and write a report
+description: Check whether this project is ready for the factory, whatever it is built with, and offer to fix it
 argument-hint: "[what to look at more closely]"
 allowed-tools: Bash(factory doctor:*), Bash(git worktree:*), Bash(git ls-files:*)
 ---
-Find out whether this project is ready for the factory, and write a report. Look closer at: $ARGUMENTS
+Find out whether this project is ready for the factory, and offer to fix what is not. Look closer at: $ARGUMENTS
 
 The factory's agents write code that nobody reads line by line, so the project's own checks have to catch what goes wrong. You don't know beforehand what the project is built with: find out. Report only what you saw. Something you could not try is "not verified", never "ok".
 
@@ -97,7 +97,7 @@ For every language and every part of the project that step 1 did not prove, thes
 
 And `coverage`: a report of which lines the tests ran, written by the command or a task next to it, in JaCoCo or LCOV format.
 
-Work in a copy: `git worktree add --detach <a new folder outside the project> HEAD`. First run the command there unchanged; it must pass, or nothing after it means anything. Break one thing at a time, run, read *why* it failed, put it back. A failure for another reason proves nothing. A tool that is installed but not part of the command, has its rules off, or skips a part of the project is a gap. Remove the copy at the end, and change nothing in the project itself but the report.
+Work in a copy: `git worktree add --detach <a new folder outside the project> HEAD`. First run the command there unchanged; it must pass, or nothing after it means anything. Break one thing at a time, run, read *why* it failed, put it back. A failure for another reason proves nothing. A tool that is installed but not part of the command, has its rules off, or skips a part of the project is a gap. Remove the copy at the end, and change nothing in the project itself yet but the file of step 5.
 
 Look also at what these kinds miss for what this project uses. For example: generated code that is out of date with its schema, a database migration nobody runs, a screen nobody opens in a test.
 
@@ -111,17 +111,20 @@ They have no internet beyond the factory's `networkPolicy`. So for each framewor
 
 Is the configuration of every checker from step 3 among the files the agents may not change (`factory doctor` lists them)? An agent that can switch off a rule will.
 
-## 5. The report
+## 5. Tell the user
 
-Write `docs/factory-doctor.md`, in place of an earlier one, in plain words for someone who does not know these tools:
+Nobody reads a long report. The user gets this in the chat, and nothing more:
 
-1. The answer in one line: ready, ready with risks, or not ready, and why.
-2. What must be fixed first: per gap what goes wrong because of it, and the exact change that fixes it.
-3. A table: part of the project, kind of check, holds / gap / not verified, and what you broke and saw.
-4. Frameworks, their versions, and the skill or document for each, or which is missing.
-5. For a stack the factory has no `x-stacks` entry for: that entry, for the factory's `factory.yaml`, with commands you ran. Each command plants the mistake itself, exits 0 only when the check caught it, and says on failure what is missing. The kinds are those of the table and `coverage`; `tests` has none of its own, so use `coverage`. With it `factory doctor` checks this by itself from then on.
+- One line: ready, ready with risks, or not ready.
+- At most five points, the most important first, one short line each: what goes wrong because of it, in plain words. No file names, rule names, versions or commands. Small ones together: "and 4 smaller things".
+- What you could not verify, in one line, if it matters.
+- The question whether you should fix it.
 
-Then tell the user the answer and what to fix first, in a few lines, and offer to fix it. Change the project only when they say so.
+The detail is for the agent that fixes it, which may be you. Write it to `docs/factory-doctor.md`, in place of an earlier one: those same lines at the top, then a work list. Per gap: what you broke and saw, and the exact change. Only gaps and what is not verified; leave out what holds. For a stack the factory has no `x-stacks` entry for, also that entry for the factory's `factory.yaml`, with commands you ran. Each command plants the mistake itself, exits 0 only when the check caught it, and says on failure what is missing. The kinds are those of the table and `coverage`; `tests` has none of its own, so use `coverage`. With it `factory doctor` checks this by itself from then on.
+
+## 6. Fix it, when the user says so
+
+Work through the list, and break each thing again to see that it is caught now. What only the user knows, such as what the product is for, ask them in one go. Change the factory itself only when they name it: other projects use it too. Then take what is fixed off the list, run `factory doctor`, and say in a line or two what is done and what is not.
 "#;
 
 /// The `Edit`/`Write` deny patterns of the factory-wide hook folders: what every worker is

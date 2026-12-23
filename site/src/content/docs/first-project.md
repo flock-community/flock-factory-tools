@@ -60,8 +60,8 @@ The first time takes a few minutes, as it runs the build and tries whether the c
 
 When no line says `FAIL`, you're ready: [build your first ticket](../first-ticket/).
 
-For a deeper look, start `claude` in the project and type `/factory-doctor`. Claude then finds out what your project is built with, breaks things on purpose to see whether the checks notice, and writes what is missing to `docs/factory-doctor.md`. Do this when you add a framework or another language.
+For a deeper look, start `claude` in the project and type `/factory-doctor`. Claude then finds out what your project is built with, breaks things on purpose to see whether the checks notice, tells you in a few lines what is missing, and offers to fix it. Do this when you add a framework or another language.
 
 ## A project you already have
 
-It must be Kotlin with Gradle, and on GitHub. In its folder, run `factory init` and `factory sync ~/flock-factory`, then `/factory-doctor` in Claude Code, and work through its report. Most of it will be in the build: the starter's `build.gradle.kts` and `config/detekt/` show what is meant.
+It must be Kotlin with Gradle, and on GitHub. In its folder, run `factory init` and `factory sync ~/flock-factory`, then `/factory-doctor` in Claude Code, and let it fix what it finds. Most of it will be in the build: the starter's `build.gradle.kts` and `config/detekt/` show what is meant.

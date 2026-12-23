@@ -3,7 +3,7 @@ title: Review and merge
 description: What you get, and how to read it quickly.
 ---
 
-A run ends with a pull request. Its text says what was built, what was tried, what the reviewers found, and what the agents assumed.
+A run ends with a pull request. Its text is short: what your product can do now, what you have to decide, and what to look at. Everything else the run did is folded away under it, for when you or an agent want to know more.
 
 To read the change with the riskiest parts first:
 

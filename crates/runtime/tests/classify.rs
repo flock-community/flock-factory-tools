@@ -629,7 +629,7 @@ fn the_pull_request_counts_the_findings_and_lists_the_checks_they_ask_for() {
         Findings during the run: 2 raised, 2 fixed (`Price.kt` 1, the whole change 1), 0 open\n\n\
         Checks that would have caught what was fixed. The run added none of them: a product's \
         checks are a person's to change.\n\n\
-        - lint: `UseUnsigned` in `detekt.yml`, for `f-1` at `src/Price.kt:3`\n\n## Run\n";
+        - lint: `UseUnsigned` in `detekt.yml`, for `f-1` at `src/Price.kt:3`\n\n## Answers\n";
     assert!(body.starts_with(expected), "{body}");
 
     // Publishing again asks for the same text, and without the factory says what it can't know.
@@ -647,8 +647,9 @@ fn the_pull_request_counts_the_findings_and_lists_the_checks_they_ask_for() {
     };
     assert_eq!(again(Some(&w.factory)), body);
     assert!(
-        again(None)
-            .contains("## Findings\n\nNot counted: the run's factory can't be read.\n\n## Run\n")
+        again(None).contains(
+            "## Findings\n\nNot counted: the run's factory can't be read.\n\n## Answers\n"
+        )
     );
 }
 
@@ -751,8 +752,12 @@ fn no_text_of_a_worker_reaches_past_itself_or_notifies_anyone() {
          `[a](https://evil.example) - @flock/team`, for `a` at ``src/`@bob`.kt:7``"
     );
     assert!(!body.contains("\n## Merge this"), "{body}");
+    // The one tag there is is the runtime's, around the record of the run.
+    let tag = "<details>\n<summary>Everything the run did</summary>\n\n## Run\n";
+    assert_eq!(body.matches(tag).count(), 1, "{body}");
+    let rest = body.replace(tag, "");
     for called in ["@ann", "@bob", "@flock", "<details", "<!--"] {
-        assert!(!body.contains(called), "{called} in {body}");
+        assert!(!rest.contains(called), "{called} in {body}");
     }
     // The run's own file keeps the text as it was written.
     let found = Findings::of(&w.factory, &log);
@@ -771,7 +776,7 @@ fn a_run_without_a_review_has_no_findings_line_and_a_clean_one_says_zero() {
     let body = merged(&w);
     assert!(
         body.contains(
-            "## Findings\n\nFindings during the run: 0 raised, 0 fixed, 0 open\n\n## Run\n"
+            "## Findings\n\nFindings during the run: 0 raised, 0 fixed, 0 open\n\n## Answers\n"
         ),
         "{body}"
     );

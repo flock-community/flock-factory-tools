@@ -31,8 +31,10 @@ const NOTES_CHARS: usize = 200;
 
 /// The pull request's title and its text: the run's result, `result.md`, with what a worker
 /// wrote made harmless on GitHub, where an `@name` would notify someone and a tag could hide
-/// what follows. The title is the ticket key, when there is one, and the first line of the run's
-/// input. The text starts with the summary of the last stage that ended, under `## Summary`,
+/// what follows. A person reads the top: the description, what reviews found, the skills asked
+/// for and the answers given. The record of the run is folded away under it.
+///
+/// The title is the ticket key, when there is one, and the first line of the run's input. The text starts with the summary of the last stage that ended, under `## Summary`,
 /// which a factory can make the pull request's description; then what the run's reviews found
 /// and the checks that would have caught it, the ticket key, the run id, why a failed run
 /// failed, every round of every stage in full, every check that ran with its result, the routes
@@ -45,8 +47,18 @@ pub fn pull_request(
     review: &str,
     found: Option<&Findings>,
 ) -> (String, String) {
-    let body = body(state, records, review, found, false);
-    (title(state), harmless(&body))
+    let (mut top, record) = body(state, records, review, found, false);
+    // An answer the reader did not give must be seen before they merge.
+    let answers = answers(state, records);
+    if !answers.is_empty() {
+        let _ = writeln!(top, "{}\n", answers.trim());
+    }
+    let text = format!(
+        "{}<details>\n<summary>Everything the run did</summary>\n\n{}\n\n</details>\n",
+        harmless(&top),
+        harmless(&record).trim_end()
+    );
+    (title(state), text)
 }
 
 /// The run's `result.md`: the pull request's text as the workers wrote it, and in `## Run` what
@@ -57,16 +69,18 @@ pub fn result(
     review: &str,
     found: Option<&Findings>,
 ) -> String {
-    body(state, records, review, found, true)
+    let (top, record) = body(state, records, review, found, true);
+    top + &record
 }
 
+/// The text in two parts: what a person reads, and the record of the run.
 fn body(
     state: &RunState,
     records: &[Record],
     review: &str,
     found: Option<&Findings>,
     published: bool,
-) -> String {
+) -> (String, String) {
     let own = own(records);
     let records = own.as_slice();
     let starts = starts(records);
@@ -87,6 +101,7 @@ fn body(
         body.push_str(&findings(review, found));
     }
     body.push_str(&skills_asked(records));
+    let top = std::mem::take(&mut body);
     body.push_str("## Run\n\n");
     if let Some(ticket) = &state.ticket {
         let _ = writeln!(body, "Ticket: {ticket}");
@@ -210,13 +225,15 @@ fn body(
         }
     }
 
-    body.push_str(&answers(state, records));
+    if published {
+        body.push_str(&answers(state, records));
+    }
 
     body.push_str("\n## Review\n\n");
     body.push_str(&review_summary(review));
     body.push_str(&addons_given(&numbers.addons));
     body.push_str(&documents_given(&numbers.addons));
-    body
+    (top, body)
 }
 
 /// What the workers had to guess for want of a skill, each once: whether the factory or the
