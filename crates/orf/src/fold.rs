@@ -569,7 +569,8 @@ impl State {
                 Some(parent) => self.root_of(parent).and_then(Value::as_object),
                 None => Some(comment),
             };
-            if root.is_some_and(|root| !present(root, "line")) {
+            // An annotation is no thread, and has its own error for the suggestion.
+            if root.is_some_and(|root| !present(root, "line") && !is_annotation(root)) {
                 errors.push((
                     Rule::SuggestionWithoutLine,
                     format!("comment {id} has a suggestion but its thread's root has no line"),

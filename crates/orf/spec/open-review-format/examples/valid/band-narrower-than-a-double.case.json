@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "A band from 0.3 to 0.30000000000000000001 is a band: its `min` is below its `max`.",
+  "expect": [],
+  "view": true
+}

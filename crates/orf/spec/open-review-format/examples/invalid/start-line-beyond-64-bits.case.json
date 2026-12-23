@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "A `start_line` of 2^64 is after line 3: numbers have no upper limit.",
+  "expect": [
+    {
+      "code": "start-line-after-line",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

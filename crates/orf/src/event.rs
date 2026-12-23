@@ -1,5 +1,7 @@
 //! Log parsing and event instants.
 
+use std::cmp::Ordering;
+
 use serde_json::{Number, Value};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -18,7 +20,6 @@ pub fn parse_log<L: AsRef<[u8]> + ?Sized>(log: &L) -> (Vec<Value>, Vec<Diagnosti
     let mut events = Vec::new();
     let mut diagnostics = Vec::new();
     for (index, line) in log.as_ref().split(|byte| *byte == b'\n').enumerate() {
-        // The spec skips only spaces and tabs; the `\r` is that of a CRLF.
         if line.iter().all(|byte| b" \t\r".contains(byte)) {
             continue;
         }
@@ -66,13 +67,8 @@ pub fn parse_event(text: &str) -> Result<Value, String> {
         let reason = text.split(" at line ").next().unwrap_or(&text).to_string();
         format!("{reason} at column {}", error.column())
     })?;
-    if levels(&value) > MAX_EVENT_LEVELS {
-        return Err(too_deep(MAX_EVENT_LEVELS));
-    }
-    match too_long(&value) {
-        Some(literal) => Err(format!(
-            "the number {literal} has an exponent beyond {MAX_EXPONENT}"
-        )),
+    match beyond_limits(text) {
+        Some(reason) => Err(reason),
         None => Ok(value),
     }
 }
@@ -90,18 +86,48 @@ pub(crate) fn levels(value: &Value) -> usize {
     }
 }
 
-/// The first number whose literal exponent is out of range.
-fn too_long(value: &Value) -> Option<String> {
-    match value {
-        Value::Number(number) => {
-            let literal = number.to_string();
-            let fits = exponent(&literal).is_some_and(|e| e.unsigned_abs() <= MAX_EXPONENT);
-            (!fits).then_some(literal)
+/// Why a line of valid JSON is beyond the limits of the format. Read from the text and not the
+/// value: of a key that is there twice the value holds only the last, and the limits are the
+/// line's.
+fn beyond_limits(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let (mut at, mut depth) = (0, 0);
+    while let Some(byte) = bytes.get(at) {
+        match byte {
+            b'"' => {
+                at += 1;
+                while bytes.get(at).is_some_and(|byte| *byte != b'"') {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                if depth > MAX_EVENT_LEVELS {
+                    return Some(too_deep(MAX_EVENT_LEVELS));
+                }
+            }
+            b'}' | b']' => depth -= 1,
+            b'-' | b'0'..=b'9' => {
+                let end = bytes[at..]
+                    .iter()
+                    .position(|byte| {
+                        !matches!(byte, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E')
+                    })
+                    .map_or(bytes.len(), |length| at + length);
+                let literal = &text[at..end];
+                if exponent(literal).is_none_or(|e| e.unsigned_abs() > MAX_EXPONENT) {
+                    return Some(format!(
+                        "the number {literal} has an exponent beyond {MAX_EXPONENT}"
+                    ));
+                }
+                at = end;
+                continue;
+            }
+            _ => {}
         }
-        Value::Array(items) => items.iter().find_map(too_long),
-        Value::Object(map) => map.values().find_map(too_long),
-        _ => None,
+        at += 1;
     }
+    None
 }
 
 /// A literal's exponent, `0` without one; `None` when it does not fit an `i64`.
@@ -289,6 +315,24 @@ pub(crate) fn same_number(a: &Number, b: &Number) -> bool {
     }
 }
 
+/// How two numbers compare: exactly too, as `f64` calls a band from 0.3 to
+/// 0.30000000000000000001 empty and has no line above 2^64.
+pub(crate) fn compare_numbers(a: &Number, b: &Number) -> Option<Ordering> {
+    let (a, b) = (one_form(&a.to_string())?, one_form(&b.to_string())?);
+    let (a_below, b_below) = (a.starts_with('-'), b.starts_with('-'));
+    let size = |number: &str| {
+        let number = number.trim_start_matches('-');
+        let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+        (whole.len(), whole.to_string(), fraction.to_string())
+    };
+    Some(match (a_below, b_below) {
+        (false, true) => Ordering::Greater,
+        (true, false) => Ordering::Less,
+        (false, false) => size(&a).cmp(&size(&b)),
+        (true, true) => size(&b).cmp(&size(&a)),
+    })
+}
+
 /// A number written as JSON, as (negative, significant digits, exponent) with no leading or
 /// trailing zeros in the digits, so every spelling of one value gives the same triple.
 /// Decimal, not `f64`: two literals that round to one float are still two numbers.
@@ -370,6 +414,38 @@ mod tests {
         assert!(error.contains("309"), "{error}");
         assert!(parse_event(r#"{"x":2E-309}"#).is_err());
         assert!(parse_event("{").is_err());
+    }
+
+    #[test]
+    fn a_limit_is_the_lines_also_where_a_second_key_hides_it() {
+        assert!(parse_event(r#"{"x":1e309,"x":1}"#).is_err());
+        let deep = format!("{}{}", "[".repeat(64), "]".repeat(64));
+        assert!(parse_event(&format!(r#"{{"x":{deep},"x":1}}"#)).is_err());
+        // Neither is there inside a string.
+        let text = format!(r#"{{"x":"\\\"1e309 {deep}\\","y":1}}"#);
+        assert!(parse_event(&text).is_ok(), "{text}");
+    }
+
+    #[test]
+    fn numbers_compare_exactly() {
+        let number = |text: &str| serde_json::from_str::<Number>(text).unwrap();
+        for (a, b, order) in [
+            ("0.3", "0.30000000000000000001", Ordering::Less),
+            ("18446744073709551616", "3", Ordering::Greater),
+            ("10", "9.99", Ordering::Greater),
+            ("0.09", "0.1", Ordering::Less),
+            ("-0", "0.0", Ordering::Equal),
+            ("-1.5", "-1.25", Ordering::Less),
+            ("-10", "-9", Ordering::Less),
+            ("-1", "0", Ordering::Less),
+            ("1e2", "100.0", Ordering::Equal),
+        ] {
+            assert_eq!(
+                compare_numbers(&number(a), &number(b)),
+                Some(order),
+                "{a} {b}"
+            );
+        }
     }
 
     #[test]

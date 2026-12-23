@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "The first `c1` waits for its parent and its review, the second `c1` for that review only. The first keeps its place in front, so it is judged before `c1` exists, and only for being a reply with a `review_id`.",
+  "expect": [
+    {
+      "code": "root-only-field-on-reply",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

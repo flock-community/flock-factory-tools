@@ -1,0 +1,15 @@
+{
+  "case": "fold",
+  "about": "Bands from 0, -0 and 0.333: the first two start at the same number and keep their order, so the second and the third both overlap the one before.",
+  "expect": [
+    {
+      "code": "bands-overlap",
+      "severity": "error"
+    },
+    {
+      "code": "bands-overlap",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

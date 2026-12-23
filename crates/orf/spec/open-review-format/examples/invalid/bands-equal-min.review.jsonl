@@ -1,0 +1,2 @@
+{"eid":"d","type":"diff","at":"2026-01-01T00:00:00Z","actor":{"name":"a","type":"human"},"diff":{"base":"b","head":"h"}}
+{"eid":"e7","type":"define_tag","at":"2026-01-01T00:00:00Z","actor":{"name":"a","type":"human"},"tag":{"id":"risk","description":"one","bands":[{"min":0,"max":0.1,"meaning":"m"},{"min":-0,"max":1,"meaning":"m"},{"min":0.333,"max":1,"meaning":"m"}]}}

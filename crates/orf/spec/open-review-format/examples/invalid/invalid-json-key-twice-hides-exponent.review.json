@@ -1,0 +1,9 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "b",
+    "head": "h"
+  },
+  "comments": []
+}

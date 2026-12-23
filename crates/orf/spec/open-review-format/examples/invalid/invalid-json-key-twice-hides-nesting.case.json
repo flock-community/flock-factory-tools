@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "The key is there twice and only its first value is nested deeper than 64 levels. The limit is the line's, so the line is not read.",
+  "expect": [
+    {
+      "code": "invalid-json",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

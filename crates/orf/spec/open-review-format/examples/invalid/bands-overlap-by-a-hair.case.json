@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "The second band starts at 0.29999999999999999999, before the first ends at 0.3. As floating-point numbers they are the same.",
+  "expect": [
+    {
+      "code": "bands-overlap",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

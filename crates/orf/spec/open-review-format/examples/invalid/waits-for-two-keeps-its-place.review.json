@@ -1,0 +1,41 @@
+{
+  "format": "open-review-format",
+  "version": "0.1",
+  "diff": {
+    "base": "b",
+    "head": "h"
+  },
+  "reviews": [
+    {
+      "id": "v1",
+      "author": {
+        "name": "a",
+        "type": "human"
+      },
+      "head": "h",
+      "verdict": "COMMENT",
+      "submitted_at": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "comments": [
+    {
+      "id": "p1",
+      "author": {
+        "name": "a",
+        "type": "human"
+      },
+      "timestamp": "2026-01-01T00:00:00Z",
+      "body": "z"
+    },
+    {
+      "id": "c1",
+      "author": {
+        "name": "a",
+        "type": "human"
+      },
+      "timestamp": "2026-01-01T00:00:00Z",
+      "body": "y",
+      "review_id": "v1"
+    }
+  ]
+}

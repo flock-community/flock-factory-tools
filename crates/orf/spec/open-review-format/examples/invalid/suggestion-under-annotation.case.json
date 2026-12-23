@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "A reply with a `suggestion` to an annotation: the reply is the error, not the missing line.",
+  "expect": [
+    {
+      "code": "reply-to-annotation",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

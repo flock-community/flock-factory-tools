@@ -1,0 +1,5 @@
+{"eid":"d","type":"diff","at":"2026-01-01T00:00:00Z","actor":{"name":"a","type":"human"},"diff":{"base":"b","head":"h"}}
+{"eid":"e17","type":"comment","at":"2026-01-01T00:00:00Z","actor":{"name":"a","type":"human"},"comment":{"id":"c1","body":"x","reply_to":"p1","review_id":"v1"}}
+{"eid":"e18","type":"comment","at":"2026-01-01T00:00:00Z","actor":{"name":"a","type":"human"},"comment":{"id":"c1","body":"y","review_id":"v1"}}
+{"eid":"e19","type":"comment","at":"2026-01-01T00:00:00Z","actor":{"name":"a","type":"human"},"comment":{"id":"p1","body":"z"}}
+{"eid":"e20","type":"review","at":"2026-01-01T00:00:00Z","actor":{"name":"a","type":"human"},"review":{"id":"v1","head":"h","verdict":"COMMENT"}}

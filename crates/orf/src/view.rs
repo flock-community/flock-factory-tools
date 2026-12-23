@@ -1,10 +1,11 @@
 //! View validation: schema first, then the semantic rules and warnings.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 
-use crate::event::whole_number;
+use crate::event::compare_numbers;
 use crate::rule::{Diagnostic, Rule};
 
 /// The core tags of ORF: they need no namespace and mean the same in every review.
@@ -122,10 +123,11 @@ pub(crate) fn thread_fields(annotation: &Map<String, Value>) -> Vec<&'static str
 }
 
 /// `start_line` and `line` on one side, the start after the end.
-pub(crate) fn starts_after_line(comment: &Map<String, Value>) -> Option<(u64, u64)> {
-    let start = comment.get("start_line").and_then(whole_number)?;
-    let line = comment.get("line").and_then(whole_number)?;
-    (start > line && comment.get("start_side") == comment.get("side")).then_some((start, line))
+pub(crate) fn starts_after_line(comment: &Map<String, Value>) -> Option<(&Number, &Number)> {
+    let start = comment.get("start_line").and_then(Value::as_number)?;
+    let line = comment.get("line").and_then(Value::as_number)?;
+    let after = compare_numbers(start, line).is_some_and(Ordering::is_gt);
+    (after && comment.get("start_side") == comment.get("side")).then_some((start, line))
 }
 
 fn diagnostic(rule: Rule, at: String, message: String) -> Diagnostic {
@@ -303,6 +305,7 @@ fn check_replies(
         if present(c, "suggestion")
             && let Some(root) = roots[i]
             && !present(comments[root], "line")
+            && !is_annotation(comments[root])
         {
             let root_id = str_of(comments[root], "id").unwrap_or("?");
             let message = if root == i {
@@ -336,23 +339,26 @@ fn check_definitions(definitions: &[&Map<String, Value>], out: &mut Vec<Diagnost
 pub(crate) fn check_bands(definition: &Map<String, Value>, base: &str) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     let id = str_of(definition, "id").unwrap_or("?");
-    let bands: Vec<(f64, f64)> = objects(definition.get("bands"))
+    let missing = Number::from(0);
+    let listed = objects(definition.get("bands"));
+    let bands: Vec<(&Number, &Number)> = listed
         .iter()
         .map(|b| {
-            let num = |k: &str| b.get(k).and_then(Value::as_f64).unwrap_or(f64::NAN);
+            let num = |k: &str| b.get(k).and_then(Value::as_number).unwrap_or(&missing);
             (num("min"), num("max"))
         })
         .collect();
+    let compare = |a: &Number, b: &Number| compare_numbers(a, b).unwrap_or(Ordering::Equal);
     let band = |k: usize| format!("{base}/bands/{k}");
     for (k, &(min, max)) in bands.iter().enumerate() {
-        if min >= max {
+        if compare(min, max).is_ge() {
             out.push(diagnostic(
                 Rule::BandMinNotBelowMax,
                 band(k),
                 format!("band {k} of tag `{id}` has min {min} not below max {max}."),
             ));
         }
-        if k > 0 && min < bands[k - 1].0 {
+        if k > 0 && compare(min, bands[k - 1].0).is_lt() {
             out.push(diagnostic(
                 Rule::BandsUnsorted,
                 band(k),
@@ -367,17 +373,17 @@ pub(crate) fn check_bands(definition: &Map<String, Value>, base: &str) -> Vec<Di
     // Overlap and gap are judged in `min` order, so an unsorted list is not also reported
     // for gaps that sorting would close.
     let mut order: Vec<usize> = (0..bands.len()).collect();
-    order.sort_by(|&a, &b| bands[a].0.total_cmp(&bands[b].0));
+    order.sort_by(|&a, &b| compare(bands[a].0, bands[b].0));
     for pair in order.windows(2) {
         let (previous, k) = (pair[0], pair[1]);
         let (min, prev_max) = (bands[k].0, bands[previous].1);
-        if min < prev_max {
+        if compare(min, prev_max).is_lt() {
             out.push(diagnostic(
                 Rule::BandsOverlap,
                 band(k),
                 format!("band {k} of tag `{id}` starts at {min}, inside band {previous} which ends at {prev_max}."),
             ));
-        } else if min > prev_max {
+        } else if compare(min, prev_max).is_gt() {
             out.push(diagnostic(
                 Rule::BandGap,
                 band(k),

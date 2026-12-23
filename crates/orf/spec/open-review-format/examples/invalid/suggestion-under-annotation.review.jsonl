@@ -1,0 +1,3 @@
+{"eid":"d","type":"diff","at":"2026-01-01T00:00:00Z","actor":{"name":"a","type":"human"},"diff":{"base":"b","head":"h"}}
+{"eid":"e2","type":"comment","at":"2026-01-01T00:00:00Z","actor":{"name":"a","type":"human"},"comment":{"id":"c1","body":""}}
+{"eid":"e3","type":"comment","at":"2026-01-01T00:00:00Z","actor":{"name":"a","type":"human"},"comment":{"id":"c2","body":"y","reply_to":"c1","suggestion":"x"}}

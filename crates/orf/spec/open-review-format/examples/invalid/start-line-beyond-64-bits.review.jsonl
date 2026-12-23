@@ -1,0 +1,2 @@
+{"eid":"d","type":"diff","at":"2026-01-01T00:00:00Z","actor":{"name":"a","type":"human"},"diff":{"base":"b","head":"h"}}
+{"eid":"e4","type":"comment","at":"2026-01-01T00:00:00Z","actor":{"name":"a","type":"human"},"comment":{"id":"c1","body":"x","path":"p","side":"RIGHT","line":3,"start_side":"RIGHT","start_line":18446744073709551616}}

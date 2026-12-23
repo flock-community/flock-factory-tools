@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "Another definition of `risk` whose band is also wrong: it changes nothing, so only `tag-redefined` is reported.",
+  "expect": [
+    {
+      "code": "tag-redefined",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}

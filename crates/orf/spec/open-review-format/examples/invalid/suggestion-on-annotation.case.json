@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "An annotation is no thread, so its `suggestion` is an error for that alone, not also for the missing line.",
+  "expect": [
+    {
+      "code": "thread-field-on-annotation",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}
