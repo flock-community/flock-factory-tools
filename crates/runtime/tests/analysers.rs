@@ -357,6 +357,19 @@ fn a_restart_after_an_interruption_writes_nothing_twice() {
     assert_eq!(required.filter(|e| e["purpose"] == "require").count(), 2);
 }
 
+#[test]
+fn an_analyser_that_was_ended_is_run_again() {
+    let w = analysed("analyser-ended", below(0.5), "build");
+    w.commands.interrupted("cover");
+    w.commands.prints("cover", &printed(0.2));
+    assert_eq!(w.drive(), Progress::Interrupted);
+    assert!(w.of("analysers-ran").is_empty());
+
+    assert_eq!(w.resume(), Progress::Waiting);
+    assert_eq!(w.of("analysers-ran")[0]["analysers"][0]["passed"], true);
+    assert_eq!(w.round("build"), 1);
+}
+
 /// The driver died after the analyser's result was in the log and before the run's event was:
 /// what the events say is that nothing ran.
 #[test]

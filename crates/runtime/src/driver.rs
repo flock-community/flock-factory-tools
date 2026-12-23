@@ -26,8 +26,9 @@ use crate::machine::{self, Choice, Decision, Exit, Fact, Launch, Product, Starte
 use crate::publish::{pull_request, result};
 use crate::review;
 use crate::seam::{
-    Clock, CommandRequest, Commands, Ids, LaunchRequest, LaunchResult, Launcher, Processes,
-    Publication, PublishRequest, Publisher, Purpose, Review, SeamError, Workspace, WriteRules,
+    Clock, CommandRequest, CommandResult, Commands, Ids, LaunchRequest, LaunchResult, Launcher,
+    Processes, Publication, PublishRequest, Publisher, Purpose, Review, SeamError, Workspace,
+    WriteRules,
 };
 use crate::state::{ClosedThread, DriveOptions, RunState, Status};
 use crate::store::{LockFile, Store};
@@ -310,7 +311,9 @@ impl<'a> Driver<'a> {
                 } => {
                     // The start begins here: what the analysers write is part of it.
                     let lines = self.review_lines()?;
-                    let ran = self.analyse(&stage, round, &analysers)?;
+                    let Some(ran) = self.analyse(&stage, round, &analysers)? else {
+                        return Ok(Progress::Interrupted);
+                    };
                     self.fact_from(Fact::Analysed(ran), Some(lines))?;
                 }
                 Decision::Evaluate {
@@ -319,7 +322,9 @@ impl<'a> Driver<'a> {
                     checks,
                     ..
                 } => {
-                    let results = self.evaluate(&stage, round, &checks)?;
+                    let Some(results) = self.evaluate(&stage, round, &checks)? else {
+                        return Ok(Progress::Interrupted);
+                    };
                     self.fact(Fact::Evaluated(results))?;
                 }
                 Decision::Choose(choice) => self.choose(choice)?,
@@ -940,12 +945,29 @@ impl<'a> Driver<'a> {
         Ok(())
     }
 
+    /// Runs a check's or an analyser's command and keeps its output. One that was ended, or that
+    /// failed while the driver was asked to stop, is interrupted: it judged nothing, so nothing
+    /// is recorded and the next drive runs it again.
+    fn command(
+        &self,
+        stage: &Option<String>,
+        round: u64,
+        request: &CommandRequest,
+    ) -> Result<CommandResult, Error> {
+        let mut result = self.seams.commands.run(request).map_err(seam("commands"))?;
+        result.interrupted |= !result.passed && self.stopped();
+        self.store
+            .log_check(stage, round, &request.command, &result)?;
+        Ok(result)
+    }
+
+    /// The results of `checks`, or `None` when one was interrupted.
     fn evaluate(
         &self,
         stage: &Option<String>,
         round: u64,
         checks: &[Check],
-    ) -> Result<Vec<CheckResult>, Error> {
+    ) -> Result<Option<Vec<CheckResult>>, Error> {
         let worker = stage
             .as_deref()
             .and_then(|name| self.factory.blueprint.stage(name))
@@ -967,9 +989,10 @@ impl<'a> Driver<'a> {
                         worktree: self.store.worktree(),
                         ..CommandRequest::default()
                     };
-                    let result = self.seams.commands.run(&request);
-                    let result = result.map_err(seam("commands"))?;
-                    self.store.log_check(stage, round, command, &result)?;
+                    let result = self.command(stage, round, &request)?;
+                    if result.interrupted {
+                        return Ok(None);
+                    }
                     let tail = if result.passed {
                         String::new()
                     } else {
@@ -1011,7 +1034,7 @@ impl<'a> Driver<'a> {
                 millis: Some(millis_since(began)),
             });
         }
-        Ok(results)
+        Ok(Some(results))
     }
 
     /// Profile §16: every ticket file of the run's diff, with what is wrong with its size.
@@ -1058,13 +1081,14 @@ impl<'a> Driver<'a> {
 
     /// Profile §13: runs the analysers on every hunk of the run's diff and writes what they
     /// find to the review as their own. Every one is run, also after one failed, so the stage
-    /// that handles the failure gets all that is wrong at once.
+    /// that handles the failure gets all that is wrong at once. `None` when one was interrupted:
+    /// what the others wrote is found in the log when they are due again.
     fn analyse(
         &self,
         stage: &str,
         round: u64,
         analysers: &[String],
-    ) -> Result<Vec<AnalyserRan>, Error> {
+    ) -> Result<Option<Vec<AnalyserRan>>, Error> {
         let head = self.state.head.clone().unwrap_or_default();
         let diff = self.run_diff();
         let mut results = Vec::new();
@@ -1088,7 +1112,10 @@ impl<'a> Driver<'a> {
                 (Some(analyser), Ok(diff)) => {
                     let began = Instant::now();
                     let found = self.run_analyser(analyser, (stage, round), (&head, diff), &log);
-                    match found? {
+                    let Some(found) = found? else {
+                        return Ok(None);
+                    };
+                    match found {
                         Ok(hunks) => {
                             ran.passed = true;
                             ran.hunks = hunks;
@@ -1100,17 +1127,17 @@ impl<'a> Driver<'a> {
             }
             results.push(ran);
         }
-        Ok(results)
+        Ok(Some(results))
     }
 
-    /// One analyser: how many hunks it tagged, or why it failed.
+    /// One analyser: how many hunks it tagged, or why it failed. `None` when it was interrupted.
     fn run_analyser(
         &self,
         analyser: &Analyser,
         (stage, round): (&str, u64),
         (head, diff): (&str, &orf::UnifiedDiff),
         log: &str,
-    ) -> Result<Result<usize, String>, Error> {
+    ) -> Result<Option<Result<usize, String>>, Error> {
         let base = self.state.base.as_deref().unwrap_or(head);
         let request = CommandRequest {
             command: analyser.run.clone(),
@@ -1119,18 +1146,18 @@ impl<'a> Driver<'a> {
             input: Some(analyse::input(base, head, diff).to_string()),
             ..CommandRequest::default()
         };
-        let result = self.seams.commands.run(&request);
-        let result = result.map_err(seam("commands"))?;
-        self.store
-            .log_check(&Some(stage.to_string()), round, &analyser.run, &result)?;
+        let result = self.command(&Some(stage.to_string()), round, &request)?;
+        if result.interrupted {
+            return Ok(None);
+        }
         let command = format!("Its command is `{}`.", analyser.run);
         if !result.passed {
             let printed = tail(&result.output);
-            return Ok(Err(if printed.is_empty() {
+            return Ok(Some(Err(if printed.is_empty() {
                 format!("It did not end with exit code 0 and said nothing on stderr. {command}")
             } else {
                 format!("It did not end with exit code 0. {command} On stderr:\n\n{printed}")
-            }));
+            })));
         }
         let at = self.seams.clock.now();
         let target = analyse::Target {
@@ -1144,19 +1171,21 @@ impl<'a> Driver<'a> {
         let found = match analyse::output(&result.stdout, diff, &target) {
             Ok(found) => found,
             Err(why) => {
-                return Ok(Err(format!("Its output can't be used: {why}. {command}")));
+                return Ok(Some(Err(format!(
+                    "Its output can't be used: {why}. {command}"
+                ))));
             }
         };
         if !found.events.is_empty() {
             let appended = self.seams.review.append_all(&found.events);
             if let Err(lines) = appended.map_err(seam("review"))? {
-                return Ok(Err(format!(
+                return Ok(Some(Err(format!(
                     "The review log refuses what it found, so none of it was written:\n\n{}\n\n{command}",
                     lines.join("\n")
-                )));
+                ))));
             }
         }
-        Ok(Ok(found.hunks))
+        Ok(Some(Ok(found.hunks)))
     }
 }
 

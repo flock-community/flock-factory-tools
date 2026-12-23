@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use crate::confine::{Confinement, Outbox, Process, Worker, spawn_confined};
+use crate::machine::INTERRUPTED;
 use crate::process::{Interrupt, exit_code, finish};
 use crate::seam::{
     CommandRequest, CommandResult, Commands, LaunchRequest, LaunchResult, Launcher, Processes,
@@ -149,6 +150,7 @@ pub fn run_check(request: &CommandRequest, confinement: &Confinement) -> SeamRes
     }
     Ok(CommandResult {
         passed: !timed_out && status.success(),
+        interrupted: !timed_out && exit_code(status) == INTERRUPTED,
         output,
         stdout,
     })
@@ -389,5 +391,20 @@ mod output_tests {
         let result = check("seq 1 30000");
         let whole: String = (1..=30000).map(|n| format!("{n}\n")).collect();
         assert_eq!(result.output, whole);
+    }
+
+    #[test]
+    fn a_check_ended_by_a_signal_is_interrupted_and_one_out_of_time_is_not() {
+        let ended = check("kill -TERM $$; sleep 5");
+        assert!(ended.interrupted && !ended.passed);
+        assert!(!check("exit 1").interrupted);
+        let request = CommandRequest {
+            command: "sleep 30".to_string(),
+            timeout: Some(1),
+            worktree: std::env::temp_dir(),
+            ..CommandRequest::default()
+        };
+        let late = run_check(&request, &Confinement::default()).unwrap();
+        assert!(!late.interrupted && !late.passed);
     }
 }

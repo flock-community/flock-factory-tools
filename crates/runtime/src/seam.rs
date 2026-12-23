@@ -353,6 +353,8 @@ pub struct CommandRequest {
 pub struct CommandResult {
     /// Exit code 0, within the timeout.
     pub passed: bool,
+    /// Something else ended it with a SIGTERM, exit code 143: it says nothing about the code.
+    pub interrupted: bool,
     /// Everything it printed; for a request with an input, on stderr only.
     pub output: String,
     /// What a request with an input printed on stdout.

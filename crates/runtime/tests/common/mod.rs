@@ -658,9 +658,26 @@ impl Launcher for ScriptedLauncher {
 pub struct ScriptedCommands {
     queues: Mutex<HashMap<String, VecDeque<CommandResult>>>,
     calls: Mutex<Vec<CommandRequest>>,
+    stops: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl ScriptedCommands {
+    /// A command that something else ended before it was done, as a machine that shuts down does.
+    pub fn interrupted(&self, command: &str) {
+        let mut queues = self.queues.lock().unwrap();
+        let queue = queues.entry(command.to_string()).or_default();
+        queue.push_back(CommandResult {
+            interrupted: true,
+            output: "half a line".to_string(),
+            ..CommandResult::default()
+        });
+    }
+
+    /// The next command asks the driver to stop, by its flag, while it runs.
+    pub fn stops(&self, flag: &Arc<AtomicBool>) {
+        *self.stops.lock().unwrap() = Some(flag.clone());
+    }
+
     pub fn then(&self, command: &str, passed: bool, output: &str) {
         self.queues
             .lock()
@@ -670,7 +687,7 @@ impl ScriptedCommands {
             .push_back(CommandResult {
                 passed,
                 output: output.to_string(),
-                stdout: String::new(),
+                ..CommandResult::default()
             });
     }
 
@@ -683,8 +700,8 @@ impl ScriptedCommands {
             .or_default()
             .push_back(CommandResult {
                 passed: true,
-                output: String::new(),
                 stdout: stdout.to_string(),
+                ..CommandResult::default()
             });
     }
 
@@ -696,6 +713,9 @@ impl ScriptedCommands {
 impl Commands for ScriptedCommands {
     fn run(&self, request: &CommandRequest) -> SeamResult<CommandResult> {
         self.calls.lock().unwrap().push(request.clone());
+        if let Some(flag) = self.stops.lock().unwrap().take() {
+            flag.store(true, Ordering::SeqCst);
+        }
         let scripted = self
             .queues
             .lock()
@@ -705,7 +725,7 @@ impl Commands for ScriptedCommands {
         Ok(scripted.unwrap_or(CommandResult {
             passed: true,
             output: "BUILD SUCCESSFUL\n".to_string(),
-            stdout: String::new(),
+            ..CommandResult::default()
         }))
     }
 }
@@ -898,6 +918,7 @@ impl World {
             commands: ScriptedCommands {
                 queues: Mutex::new(HashMap::new()),
                 calls: Mutex::new(Vec::new()),
+                stops: Mutex::new(None),
             },
             publisher: FakePublisher(Mutex::new(Vec::new())),
             ids: FakeIds(AtomicU64::new(0)),

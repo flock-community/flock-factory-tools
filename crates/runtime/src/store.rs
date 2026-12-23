@@ -259,6 +259,8 @@ impl Store {
         }
         text.push_str(if result.passed {
             "-- passed\n"
+        } else if result.interrupted {
+            "-- interrupted\n"
         } else {
             "-- failed\n"
         });

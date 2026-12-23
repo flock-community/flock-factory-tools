@@ -29,7 +29,7 @@ pub const CHOICE_ATTEMPTS: u32 = 3;
 pub const ESCALATION_ANSWERS: [&str; 3] = ["continue", "rework", "stop"];
 
 /// SIGTERM: interrupted, not failed.
-const INTERRUPTED: i32 = 143;
+pub(crate) const INTERRUPTED: i32 = 143;
 
 /// DESIGN §3: a failed worker's last message goes to the next start, cut at this many
 /// characters.

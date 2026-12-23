@@ -203,6 +203,63 @@ fn a_stop_request_ends_the_batch_and_resume_goes_on_in_the_same_rounds() {
     w.only(ItemKind::Gate);
 }
 
+/// A machine that shuts down ends the check too: that says nothing about the code.
+#[test]
+fn a_check_that_was_ended_is_run_again_and_fails_nothing() {
+    let w = World::new("check-ended");
+    w.deliver(0.8);
+    w.commands.interrupted("./gradlew check");
+
+    assert_eq!(w.drive(), Progress::Interrupted);
+    w.check_snapshot();
+    assert!(w.of("checks-evaluated").is_empty());
+    assert!(w.of("stage-failed").is_empty());
+    assert!(!w.store.dir().join("lock").exists());
+    let log = fs::read_to_string(w.store.dir().join("checks/verify-build-1.log")).unwrap();
+    assert!(log.ends_with("half a line\n-- interrupted\n"), "{log}");
+
+    assert_eq!(w.resume(), Progress::Waiting);
+    assert_eq!(w.commands.calls().len(), 2);
+    assert_eq!(w.round("build"), 1);
+    assert_eq!(w.launcher.stage("verify-build").len(), 1);
+    w.only(ItemKind::Gate);
+}
+
+/// Its exit code need not say so: a build tool that is told to stop may just fail.
+#[test]
+fn a_check_that_fails_while_the_driver_stops_is_run_again() {
+    let w = World::new("check-stop");
+    w.deliver(0.8);
+    let flag = Arc::new(AtomicBool::new(false));
+    w.commands.stops(&flag);
+    w.commands.then("./gradlew check", false, "stopped\n");
+
+    let mut driver = w.driver();
+    driver.stop_when(&flag);
+    assert_eq!(driver.drive().unwrap(), Progress::Interrupted);
+    drop(driver);
+    assert!(w.of("checks-evaluated").is_empty());
+
+    assert_eq!(w.resume(), Progress::Waiting);
+    assert_eq!(w.round("build"), 1);
+}
+
+#[test]
+fn a_check_that_passes_while_the_driver_stops_has_passed() {
+    let w = World::new("check-stop-passed");
+    w.deliver(0.8);
+    let flag = Arc::new(AtomicBool::new(false));
+    w.commands.stops(&flag);
+
+    let mut driver = w.driver();
+    driver.stop_when(&flag);
+    assert_eq!(driver.drive().unwrap(), Progress::Interrupted);
+    drop(driver);
+
+    assert_eq!(w.resume(), Progress::Waiting);
+    assert_eq!(w.commands.calls().len(), 1);
+}
+
 #[test]
 fn a_stop_request_while_the_foreman_chooses_asks_it_again_after_resume() {
     let w = World::new("stop-choice");
