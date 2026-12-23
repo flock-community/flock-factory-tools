@@ -236,9 +236,27 @@ pub fn actor_id(actor: &Value) -> String {
     }
 }
 
-/// Parse an RFC 3339 timestamp as an instant, so offsets compare correctly.
-pub fn instant(at: &str) -> Option<OffsetDateTime> {
-    OffsetDateTime::parse(at, &Rfc3339).ok()
+/// A point in time that keeps every digit of its second's fraction: events are ordered by all of
+/// them, and `time` holds nine.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Instant {
+    /// Since the epoch, in UTC.
+    seconds: i64,
+    /// The digits after the point without trailing zeros, which compare as text as their numbers do.
+    fraction: String,
+}
+
+/// Read an RFC 3339 time as an instant, so offsets compare correctly.
+pub fn instant(at: &str) -> Option<Instant> {
+    let seconds = OffsetDateTime::parse(at, &Rfc3339).ok()?.unix_timestamp();
+    let digits = at.split_once('.').map_or("", |(_, rest)| rest);
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    Some(Instant {
+        seconds,
+        fraction: digits[..end].trim_end_matches('0').to_string(),
+    })
 }
 
 /// Whether two JSON values are equal: key order doesn't count and numbers compare by value,
@@ -365,5 +383,23 @@ mod tests {
         let built: Value = serde_json::from_str(&nested(65)).unwrap();
         let found = check_event(&built, "the event");
         assert_eq!(found[0].rule, Rule::InvalidJson);
+    }
+
+    #[test]
+    fn instants_compare_by_every_digit_and_across_offsets() {
+        let at = |text: &str| instant(text).unwrap();
+        assert!(at("2026-12-18T10:00:00.1Z") < at("2026-12-18T10:00:00.10000000001Z"));
+        assert!(at("2026-12-18T10:00:00.09Z") < at("2026-12-18T10:00:00.1Z"));
+        assert!(at("2026-12-18T10:00:00.99999999999Z") < at("2026-12-18T10:00:01Z"));
+        assert_eq!(
+            at("2026-12-18T10:00:00.100Z"),
+            at("2026-12-18T11:00:00.1+01:00")
+        );
+        assert_eq!(
+            at("2026-12-18T10:00:00.0Z"),
+            at("2026-12-18T10:00:00-00:00")
+        );
+        assert!(at("1969-12-31T23:59:58.9Z") < at("1969-12-31T23:59:59.1Z"));
+        assert_eq!(instant("yesterday"), None);
     }
 }

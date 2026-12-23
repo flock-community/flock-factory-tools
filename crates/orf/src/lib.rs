@@ -19,8 +19,8 @@ pub use diff::{
     DiffFile, Hunk, HunkAt, HunkLine, LineKind, UnifiedDiff, check_anchors, parse_unified_diff,
 };
 pub use event::{
-    MAX_EVENT_LEVELS, MAX_EXPONENT, MAX_VIEW_LEVELS, actor_id, check_event, instant, one_form,
-    parse_event, parse_log, same_json, whole_number,
+    Instant, MAX_EVENT_LEVELS, MAX_EXPONENT, MAX_VIEW_LEVELS, actor_id, check_event, instant,
+    one_form, parse_event, parse_log, same_json, whole_number,
 };
 pub use fold::{Folded, State, fold, fold_sources, fold_state, to_pretty};
 pub use github::{Export, OnGitHub, Request, github_export, hidden_block, inline_comment_ids};

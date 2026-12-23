@@ -7,7 +7,7 @@
   "properties": {
     "eid": { "$ref": "urn:open-review-format:0.1#/$defs/id" },
     "type": { "enum": ["diff", "define_tag", "review", "comment", "tag", "untag", "status", "anchor", "applied"] },
-    "at": { "type": "string", "format": "date-time" },
+    "at": { "$ref": "urn:open-review-format:0.1#/$defs/time" },
     "actor": { "$ref": "urn:open-review-format:0.1#/$defs/author" }
   },
   "patternProperties": { "^x_": {} },

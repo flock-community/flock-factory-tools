@@ -213,7 +213,10 @@ fn lines_by_time(records: &[Record], at: usize, log: &str) -> Option<usize> {
     let after = |event: &Value| {
         let eid = event["eid"].as_str().unwrap_or_default();
         let who = event["actor"]["name"].as_str().unwrap_or_default();
-        event["at"].as_str().and_then(orf::instant) > Some(began)
+        event["at"]
+            .as_str()
+            .and_then(orf::instant)
+            .is_some_and(|at| at > began)
             || marks.iter().any(|mark| eid.contains(mark))
             || analysed.contains(&who)
     };

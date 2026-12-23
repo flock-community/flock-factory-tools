@@ -1,0 +1,6 @@
+{
+  "case": "fold",
+  "about": "Every digit of a fraction counts: `c1` is later than `c2` by its eleventh digit. `.1` and `.100` are one instant, so `c2` and `c3` keep the order of the log.",
+  "expect": [],
+  "view": true
+}

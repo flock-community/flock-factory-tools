@@ -4,9 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
-use time::OffsetDateTime;
 
-use crate::event::{actor_id, instant, one_form, same_json, same_number};
+use crate::event::{Instant, actor_id, instant, one_form, same_json, same_number};
 use crate::rule::{Diagnostic, Rule, Severity};
 use crate::view::{
     check_bands, is_annotation, present, root_only_fields, starts_after_line, thread_fields,
@@ -62,9 +61,9 @@ pub fn fold_state(events: &[Value]) -> (State, Vec<Diagnostic>) {
 fn fold_sources_state<S: AsRef<[Value]>>(sources: &[S]) -> (State, Vec<Diagnostic>) {
     let mut diagnostics = Vec::new();
     let collected = collect(sources, &mut diagnostics);
-    let mut ordered: Vec<(OffsetDateTime, &Value)> = collected;
+    let mut ordered: Vec<(Instant, &Value)> = collected;
     // Stable, so events at the same instant keep the order of step 1.
-    ordered.sort_by_key(|(at, _)| *at);
+    ordered.sort_by(|(a, _), (b, _)| a.cmp(b));
     let mut state = State::default();
     for (_, event) in ordered {
         diagnostics.extend(state.apply(event));
@@ -77,8 +76,8 @@ fn fold_sources_state<S: AsRef<[Value]>>(sources: &[S]) -> (State, Vec<Diagnosti
 fn collect<'a, S: AsRef<[Value]>>(
     sources: &'a [S],
     diagnostics: &mut Vec<Diagnostic>,
-) -> Vec<(OffsetDateTime, &'a Value)> {
-    let mut readable: Vec<Vec<(&'a str, OffsetDateTime, &'a Value)>> = Vec::new();
+) -> Vec<(Instant, &'a Value)> {
+    let mut readable: Vec<Vec<(&'a str, Instant, &'a Value)>> = Vec::new();
     for source in sources {
         let mut events = Vec::new();
         for (index, event) in source.as_ref().iter().enumerate() {
@@ -100,7 +99,7 @@ fn collect<'a, S: AsRef<[Value]>>(
     }
     // Byte order per eid; a source that is the start of another sorts first, as slices do.
     readable.sort_by(|a, b| {
-        let eids = |s: &[(&'a str, OffsetDateTime, &'a Value)]| {
+        let eids = |s: &[(&'a str, Instant, &'a Value)]| {
             s.iter()
                 .map(|(eid, _, _)| eid.as_bytes())
                 .collect::<Vec<_>>()
@@ -109,7 +108,7 @@ fn collect<'a, S: AsRef<[Value]>>(
     });
 
     let mut first_met: Vec<&str> = Vec::new();
-    let mut versions: HashMap<&str, Vec<(OffsetDateTime, &Value)>> = HashMap::new();
+    let mut versions: HashMap<&str, Vec<(Instant, &Value)>> = HashMap::new();
     for (eid, at, event) in readable.into_iter().flatten() {
         let seen = versions.entry(eid).or_default();
         if seen.is_empty() {
@@ -122,9 +121,9 @@ fn collect<'a, S: AsRef<[Value]>>(
     let mut kept = Vec::new();
     for eid in first_met {
         let versions = &versions[eid];
-        let earliest = versions.iter().map(|(at, _)| *at).min();
+        let earliest = versions.iter().map(|(at, _)| at).min();
         let first: Vec<usize> = (0..versions.len())
-            .filter(|&k| Some(versions[k].0) == earliest)
+            .filter(|&k| Some(&versions[k].0) == earliest)
             .collect();
         // The earliest `at` wins; when two share it, no one does.
         let winner = (first.len() == 1).then(|| first[0]);
@@ -140,7 +139,7 @@ fn collect<'a, S: AsRef<[Value]>>(
             }
         }
         if let Some(k) = winner {
-            kept.push(versions[k]);
+            kept.push(versions[k].clone());
         }
     }
     kept

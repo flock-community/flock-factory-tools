@@ -9,7 +9,6 @@ use std::fmt::Write as _;
 use profile::{Catcher, Factory, Stage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use time::OffsetDateTime;
 
 /// A checker's tag's field for the rule it proposes.
 const RULE: &str = "x_rule";
@@ -46,7 +45,7 @@ pub(crate) struct Resolved {
     /// The next head in the log.
     next: Option<String>,
     /// The moment.
-    at: Option<OffsetDateTime>,
+    at: Option<orf::Instant>,
     /// An agent did it, so what it did about the finding may be uncommitted still.
     by_agent: bool,
 }
@@ -70,14 +69,14 @@ impl Finding {
     /// The head the fix is in: `commits` are the run's quiet points with their heads. A worker
     /// resolves a thread before the runtime commits what it did about it, so its fix is in the
     /// next head, unless a quiet point has passed since that changed nothing.
-    pub(crate) fn resolved_at(&self, commits: &[(OffsetDateTime, String)]) -> &str {
+    pub(crate) fn resolved_at(&self, commits: &[(orf::Instant, String)]) -> &str {
         let End::Fixed(resolved) = &self.end else {
             return &self.raised;
         };
         let unchanged = || {
             commits
                 .iter()
-                .any(|(when, head)| Some(*when) > resolved.at && *head == resolved.head)
+                .any(|(when, head)| Some(when) > resolved.at.as_ref() && *head == resolved.head)
         };
         match &resolved.next {
             Some(next) if resolved.by_agent && !unchanged() => next,

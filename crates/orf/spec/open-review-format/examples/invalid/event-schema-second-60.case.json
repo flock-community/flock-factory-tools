@@ -1,0 +1,11 @@
+{
+  "case": "fold",
+  "about": "An `at` with second 60, as in a leap second: a time has no second 60.",
+  "expect": [
+    {
+      "code": "event-schema",
+      "severity": "error"
+    }
+  ],
+  "view": true
+}
