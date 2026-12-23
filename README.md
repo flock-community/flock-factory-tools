@@ -6,7 +6,7 @@ They run factories defined with [Open Factory Spec](https://github.com/warpdotde
 
 Status: in use on its first product. [DESIGN.md](DESIGN.md) says how it works and what is not built yet.
 
-Install with `cargo install --path crates/cli --bin factory`.
+**Set it up and use it:** the guide is in [site/](site/src/content/docs/index.md), an Astro site. Start with [Install on Debian](site/src/content/docs/install.md). To read it as a site: `npm ci && npm run dev` in `site/`.
 
 ```text
 factory orf …        append, fold, check and export review logs
