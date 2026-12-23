@@ -1012,7 +1012,8 @@ fn drive(args: DriveArgs, resume: bool) -> Result<u8, Fail> {
                 "interrupted"
             };
             eprintln!(
-                "factory run: {how}; go on with `factory run resume {}`",
+                "factory run: {how}{}; go on with `factory run resume {}`",
+                unserved(&state),
                 state.id
             );
             3
@@ -1112,7 +1113,8 @@ fn again(run: &str, stage: &str, round: Option<u64>, how: LaunchArgs) -> Result<
         Progress::Failed if !state.interrupted() => 1,
         Progress::Failed | Progress::Interrupted => {
             eprintln!(
-                "factory run again: interrupted; start it again with `{}`",
+                "factory run again: interrupted{}; start it again with `{}`",
+                unserved(&state),
                 go_on(&state)
             );
             3
@@ -1605,6 +1607,13 @@ fn waiting(out: &mut String, open: &[Item]) {
     }
 }
 
+/// Why the model's provider ended an interrupted run's workers, when it did.
+fn unserved(run: &runtime::RunState) -> String {
+    run.unserved
+        .as_ref()
+        .map_or_else(String::new, |reason| format!(" ({reason})"))
+}
+
 /// Where a run is and who drives it, with how to go on when nobody does. `driver` is `None` when
 /// it doesn't matter or isn't known.
 pub(crate) fn headline(run: &runtime::RunState, driver: Option<DriverLock>) -> String {
@@ -1615,7 +1624,12 @@ pub(crate) fn headline(run: &runtime::RunState, driver: Option<DriverLock>) -> S
         // The recorded status stays `running` through an interrupt; what the person needs is
         // that nothing runs and how to go on.
         Some(DriverLock::Stale(_) | DriverLock::Absent) if run.interrupted() => {
-            let _ = writeln!(out, "run {}: interrupted: go on with {next}", run.id);
+            let _ = writeln!(
+                out,
+                "run {}: interrupted{}: go on with {next}",
+                run.id,
+                unserved(run)
+            );
         }
         Some(DriverLock::Stale(pid)) => {
             let _ = writeln!(
@@ -1790,8 +1804,16 @@ fn describe_with(record: &Record, went: Option<String>) -> String {
                 "worker-exited {stage} round {round}: {outcome} (exit {exit_code}{limit}{denied})"
             )
         }
-        Event::Interrupted { stages, requested } => {
-            let how = if *requested { " (stop requested)" } else { "" };
+        Event::Interrupted {
+            stages,
+            requested,
+            reason,
+        } => {
+            let how = match reason {
+                Some(reason) => format!(": {reason}"),
+                None if *requested => " (stop requested)".to_string(),
+                None => String::new(),
+            };
             format!("interrupted {}{how}", stages.join(", "))
         }
         Event::WorkRejected {

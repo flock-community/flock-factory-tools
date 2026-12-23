@@ -337,6 +337,10 @@ pub fn read_result(ran: &WorkerRun, command_line: String) -> LaunchResult {
             Err(_) => true,
         })
         .map(str::to_string);
+    if fields.get("terminal_reason").and_then(Value::as_str) == Some("api_error") {
+        let said = result.message.as_deref().map(str::trim);
+        result.unserved = Some(cut(said.unwrap_or("the API refused the request")));
+    }
     if result.is_error {
         result.error = Some(cut(&format!(
             "Claude Code ended with `{subtype}`{}",

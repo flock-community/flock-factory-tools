@@ -781,7 +781,7 @@ fn classify(stage: &Stage, result: &LaunchResult) -> Outcome {
     if result.timed_out {
         return failed("the worker timed out: it ran past its time limit and was stopped");
     }
-    if result.exit_code == INTERRUPTED {
+    if result.exit_code == INTERRUPTED || result.unserved.is_some() {
         return Outcome::Interrupted;
     }
     // What the launcher knows beyond the exit code, such as a stale synced file.
@@ -1220,6 +1220,7 @@ impl Turn<'_> {
             )));
         }
         let mut interrupted = false;
+        let mut unserved = None;
         for exit in exits {
             let Some(stage) = self.factory.blueprint.stage(&exit.stage) else {
                 continue;
@@ -1244,6 +1245,7 @@ impl Turn<'_> {
                 outcome = Outcome::Failed { reason };
             }
             interrupted |= outcome == Outcome::Interrupted;
+            unserved = unserved.or_else(|| exit.result.unserved.clone());
             let message = last_message(&exit.result);
             let session = exit
                 .result
@@ -1273,6 +1275,7 @@ impl Turn<'_> {
             self.emit(Event::Interrupted {
                 stages: running,
                 requested: stopped,
+                reason: unserved,
             });
         }
         Ok(())
@@ -1588,11 +1591,13 @@ impl Turn<'_> {
         let Some(asked) = choice(self.factory, &self.state, origin) else {
             return;
         };
-        let interrupted = stopped || (!result.timed_out && result.exit_code == INTERRUPTED);
+        let interrupted = stopped
+            || (!result.timed_out
+                && (result.exit_code == INTERRUPTED || result.unserved.is_some()));
         let verdict = verdict(&asked.eligible, result);
         let (choice, reason) = match &verdict {
             Ok(choice) => (Some(choice.clone()), None),
-            Err(_) if interrupted => (None, None),
+            Err(_) if interrupted => (None, result.unserved.clone()),
             Err((choice, reason)) => (choice.clone(), Some(reason.clone())),
         };
         self.emit(Event::ChoiceExited {

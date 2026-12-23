@@ -230,9 +230,12 @@ pub enum Event {
         /// The stages that were running together.
         stages: Vec<String>,
         /// The driver was asked to stop (SIGINT or SIGTERM) and ended them, whatever they
-        /// returned; otherwise a worker died of SIGTERM.
+        /// returned; otherwise a worker died of SIGTERM or its model's provider ended it.
         #[serde(default)]
         requested: bool,
+        /// What the provider said.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// A drive or resume took the run, with these options.
     DriveStarted {

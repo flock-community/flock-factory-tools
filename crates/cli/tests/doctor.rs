@@ -922,13 +922,20 @@ fn a_check_runs_on_the_commit_and_not_on_what_only_this_checkout_has() {
 }
 
 #[test]
-fn every_write_folder_must_exist() {
+fn every_write_folder_must_exist_unless_git_ignores_it() {
     let env = Env::passing("folders");
     fs::remove_dir_all(env.repo.join("src")).unwrap();
     fs::remove_file(env.repo.join("build.txt")).unwrap();
     let text = env.only_failure("write folders");
     assert!(
         text.starts_with("FAIL write folders: missing: `build.txt`, `src`, `src/acceptanceTest`"),
+        "{text}"
+    );
+    env.write(".gitignore", "/build.txt\n");
+    env.commit("build.txt is made by the build");
+    let text = env.only_failure("write folders");
+    assert!(
+        text.starts_with("FAIL write folders: missing: `src`, `src/acceptanceTest`"),
         "{text}"
     );
 }

@@ -952,6 +952,51 @@ fn drive_refuses_another_claude_code_before_any_worker_starts() {
 }
 
 #[test]
+fn a_usage_limit_interrupts_a_run_with_its_reason_and_costs_no_round() {
+    let env = Env::new("usage-limit");
+    env.synced();
+    let run = env
+        .ok(&["run", "start", fixture().to_str().unwrap(), "--idea", "x"])
+        .trim()
+        .to_string();
+    // What Claude Code 2.1.356 printed when the API answered 429 with the plan's headers.
+    let said = "You've hit your 5-hour limit · resets 9:04am (UTC)";
+    let limit = json!({ "exit": 1, "result": {
+        "is_error": true,
+        "terminal_reason": "api_error",
+        "api_error_status": 429,
+        "result": said,
+        "structured_output": null
+    } });
+    let define = json!({ "result": { "structured_output": { "choice": "define" } } });
+    env.script_with(json!({ "plays": {
+        "choice:foreman": [limit, define],
+        "writer": [limit],
+    } }));
+    let stopped =
+        format!("factory run: interrupted ({said}); go on with `factory run resume {run}`\n");
+    // More often than the stage has rounds: the limit says nothing about the work.
+    for command in ["drive", "resume", "resume", "resume", "resume"] {
+        let (code, _, stderr) = env.factory(&["run", command, "--no-wait", &run]);
+        assert_eq!(code, 3, "{command}: {stderr}");
+        assert!(stderr.ends_with(&stopped), "{command}: {stderr}");
+        let shown = env.ok(&["run", "status", &run]);
+        assert!(
+            shown.starts_with(&format!(
+                "run {run}: interrupted ({said}): go on with `factory run resume {run}`\n"
+            )),
+            "{shown}"
+        );
+    }
+    let rounds: Vec<Value> = env
+        .of(&run, "stage-started")
+        .iter()
+        .map(|start| start["round"].clone())
+        .collect();
+    assert_eq!(rounds, [1, 1, 1, 1]);
+}
+
+#[test]
 fn a_newer_patch_warns_and_is_recorded_in_the_lock_and_once_per_drive() {
     let env = Env::new("newer-patch");
     env.script_with(json!({ "plays": {}, "version": "2.1.353" }));

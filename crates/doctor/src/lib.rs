@@ -584,7 +584,11 @@ fn write_folders(factory: &Factory, repo: &Path) -> Item {
     if paths.is_empty() {
         return Item::note(NAME, "no worker's write rule names a path");
     }
-    let missing: Vec<&String> = paths.iter().filter(|p| !repo.join(p).exists()).collect();
+    // What git ignores is made by whoever writes there: no clone and no run's worktree has it.
+    let missing: Vec<&String> = paths
+        .iter()
+        .filter(|p| !repo.join(p).exists() && git(repo, &["check-ignore", "-q", "--", p]).is_err())
+        .collect();
     if missing.is_empty() {
         return Item::note(NAME, paths.join(", "));
     }

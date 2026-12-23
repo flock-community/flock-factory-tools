@@ -215,6 +215,10 @@ pub struct LaunchResult {
     /// What went wrong, in the launcher's words, when it knows more than the exit code says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Why the model's provider ended the session, such as a usage limit or a lost sign-in. It
+    /// says nothing about the work, so the start counts as interrupted and not as failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unserved: Option<String>,
     /// Tool calls the harness denied; the worker carried on without them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub denials: Vec<Denial>,

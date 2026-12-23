@@ -23,7 +23,9 @@ pub fn owns(codeowners: &str, pattern: &str, is_dir: bool) -> bool {
         }
         let mut words = line.split_whitespace();
         let Some(rule) = words.next() else { continue };
-        let has_owners = words.next().is_some();
+        // An owner is a `@user`, an `@org/team` or an e-mail address; GitHub ignores a line with
+        // anything else, such as a template's `<your-name>` that nobody filled in.
+        let has_owners = words.next().is_some_and(|word| word.contains('@'));
         let hit = match &base {
             Some(base) => covers(rule, base, is_dir),
             None => {
@@ -125,6 +127,8 @@ mod tests {
         assert!(owns("* @everyone\n", "config/lint/**", true));
         assert!(owns("* @everyone\n", "**/*.pem", false));
         assert!(!owns("/docs/ @a\n", "**/*.pem", false));
+        assert!(!owns("* <your-name>\n", "**/*.pem", false));
+        assert!(owns("* ann@flock.community\n", "**/*.pem", false));
     }
 
     #[test]

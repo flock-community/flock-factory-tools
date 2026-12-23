@@ -80,6 +80,9 @@ pub struct RunState {
     pub status: Status,
     /// Why the run failed.
     pub failure: Option<String>,
+    /// Why the model's provider ended the workers, until the run is resumed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unserved: Option<String>,
     /// The commit the run started from (`diff.base`).
     pub base: Option<String>,
     /// The last commit the driver made or saw (`diff.head`).
@@ -896,6 +899,7 @@ impl RunState {
                 {
                     if *interrupted {
                         *stopped = true;
+                        self.unserved = reason.clone();
                     } else if !accepted {
                         *attempts += 1;
                         refused.extend(reason.clone());
@@ -940,7 +944,11 @@ impl RunState {
                 .retain(|queued| !queued.as_ref().is_some_and(|name| stages.contains(name)));
             self.uncommitted = false;
         }
+        if let Event::Interrupted { reason, .. } = event {
+            self.unserved = reason.clone();
+        }
         if let Event::Resumed { .. } = event {
+            self.unserved = None;
             for node in self.stages.values_mut().chain([&mut self.start]) {
                 if let Phase::Choosing { stopped, .. } = &mut node.phase {
                     *stopped = false;
@@ -1079,6 +1087,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         entry: entry.clone(),
         status: Status::Created,
         failure: None,
+        unserved: None,
         base: None,
         head: None,
         current: Vec::new(),
