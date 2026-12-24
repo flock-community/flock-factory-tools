@@ -58,27 +58,15 @@ pub fn provider_hosts(base_url: Option<&str>) -> Vec<String> {
     vec![host, "platform.claude.com".to_string()]
 }
 
-/// Turns per stage start until the profile has a key for it (DESIGN §4).
-pub const MAX_TURNS: u32 = 100;
-/// US dollars per stage start until the profile has a key for it (DESIGN §4).
-pub const MAX_BUDGET_USD: f64 = 5.0;
-
-/// What one launch may spend. The time limit is the runtime's: Claude Code has none.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What one launch may spend: nothing is limited unless a person asked for it. A limit ends a
+/// worker in the middle of its work, past the hook that would have kept it until its checks
+/// pass. The time limit is the runtime's: Claude Code has none.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Limits {
     /// `--max-turns`.
-    pub max_turns: u32,
+    pub max_turns: Option<u32>,
     /// `--max-budget-usd`.
-    pub max_budget_usd: f64,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Limits {
-            max_turns: MAX_TURNS,
-            max_budget_usd: MAX_BUDGET_USD,
-        }
-    }
+    pub max_budget_usd: Option<f64>,
 }
 
 /// How much of Claude Code's own error text a launch result keeps.
@@ -207,11 +195,13 @@ impl ClaudeLauncher {
             request.result_schema().to_string(),
             "--output-format".into(),
             "json".into(),
-            "--max-turns".into(),
-            self.limits.max_turns.to_string(),
-            "--max-budget-usd".into(),
-            self.limits.max_budget_usd.to_string(),
         ]);
+        if let Some(turns) = self.limits.max_turns {
+            args.extend(["--max-turns".into(), turns.to_string()]);
+        }
+        if let Some(usd) = self.limits.max_budget_usd {
+            args.extend(["--max-budget-usd".into(), usd.to_string()]);
+        }
         match &request.resume {
             Some(resume) => args.extend(["--resume".into(), resume.session.clone()]),
             None => args.extend(["--session-id".into(), request.session.clone()]),

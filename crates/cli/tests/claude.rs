@@ -331,8 +331,8 @@ fn a_stage_launch_passes_every_flag_and_the_input_on_stdin() {
     let env = Env::new("flags");
     env.synced_in_process();
     let limits = Limits {
-        max_turns: 12,
-        max_budget_usd: 0.5,
+        max_turns: Some(12),
+        max_budget_usd: Some(0.5),
     };
     env.plays(json!({}));
     let result = env
@@ -409,16 +409,12 @@ fn every_launch_is_without_auto_memory_and_background_commands() {
 }
 
 #[test]
-fn the_default_limits_are_100_turns_and_5_dollars() {
+fn nothing_limits_a_worker_unless_a_person_asked_for_it() {
     let env = Env::new("limits");
     env.synced_in_process();
     let (_, call) = env.launch("builder", json!({}));
     let args = argv(&call);
-    let at = args.iter().position(|a| a == "--max-turns").unwrap();
-    assert_eq!(
-        args[at..at + 4],
-        ["--max-turns", "100", "--max-budget-usd", "5"]
-    );
+    assert!(!args.iter().any(|a| a.starts_with("--max-")), "{args:?}");
 }
 
 #[test]
@@ -445,17 +441,7 @@ fn a_resumed_launch_names_the_session_and_passes_every_other_flag_again() {
         "haiku",
         &stage_schema(),
     );
-    expected.extend(
-        [
-            "--max-turns",
-            "100",
-            "--max-budget-usd",
-            "5",
-            "--resume",
-            "c3d1f1a0-5e1b-4f5e-8a77-0d0f2bd1e5a9",
-        ]
-        .map(String::from),
-    );
+    expected.extend(["--resume", "c3d1f1a0-5e1b-4f5e-8a77-0d0f2bd1e5a9"].map(String::from));
     assert_eq!(argv(call), expected);
     assert!(!argv(call).iter().any(|arg| arg == "--session-id"));
     assert_eq!(call["stdin"], "Your questions were answered:\n- Euros\n");
@@ -496,17 +482,7 @@ fn the_foremans_choice_goes_the_same_way_with_the_choice_schema() {
         schema
     );
     let mut expected = flags(&env, "foreman", "Glob,Grep,Read,Skill", "haiku", &schema);
-    expected.extend(
-        [
-            "--max-turns",
-            "100",
-            "--max-budget-usd",
-            "5",
-            "--session-id",
-            SESSION,
-        ]
-        .map(String::from),
-    );
+    expected.extend(["--session-id", SESSION].map(String::from));
     assert_eq!(argv(call), expected);
 }
 

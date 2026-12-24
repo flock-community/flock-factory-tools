@@ -22,8 +22,8 @@ use profile::Factory;
 pub use control::{CONTROL_HOOKS, protected_paths};
 pub use error::Error;
 pub use launcher::{
-    ClaudeLauncher, Installed, Limits, MAX_BUDGET_USD, MAX_TURNS, SIGN_IN, SyncedWriteRules,
-    WORKER_ENV, check_version, provider_hosts, read_result,
+    ClaudeLauncher, Installed, Limits, SIGN_IN, SyncedWriteRules, WORKER_ENV, check_version,
+    provider_hosts, read_result,
 };
 pub use lock::{
     SyncLock, lay_over, locked_files, read_lock, recorded_factory_path, run_files, verify,

@@ -104,7 +104,7 @@ Without `<run>`: the only unfinished one; `publish` and `status` then take the l
 
 **Exit codes** of `drive`, `resume` and `again`: 0 `done`, 1 `failed`, 3 interrupted, 2 any other error. With `--no-wait`, for an operator that is itself a program, a run that waits prints its open items, releases the lock and exits 4; `run answer` and then `resume` go on.
 
-**Limits.** A worker gets 60 minutes, 100 turns and 5 USD per start unless `drive` is given others; `resume` keeps those of the last `drive`. A `run` check without `timeout` gets 30 minutes, and at its limit its whole process tree is ended.
+**Limits.** A worker gets 60 minutes per start unless `drive` is given another time. Turns and money are not limited unless `--max-turns` or `--max-budget-usd` says so: with a default of 5 USD, which no person had asked for, two builders of storm-review were cut off with only lint findings left, past the `Stop` hook that would have sent them back, and each cost a round; `resume` keeps those of the last `drive`. A `run` check without `timeout` gets 30 minutes, and at its limit its whole process tree is ended.
 
 **There is no daemon.** `drive` holds `lock` until it exits, also while it waits at a gate, and a second driver is refused. A lock whose process is gone, or whose id now belongs to a process with another start time, is stale, and only `resume` takes it over.
 
@@ -226,7 +226,7 @@ You commit what `sync` writes under `.claude/`, so every worktree has it, with i
 - **Review log.** `factory review append <event>` is a worker's only way to it. The event is a file, `-` for stdin, or the JSON itself in single quotes, as a review worker may write no file and Claude Code always denies a here-document. The command walks up its parent processes to one the runtime started (by the worker's `pid` file, looking again for up to 300 ms) and takes the actor from there, so there is no token to read or pass on. Outside a worker it refuses. Under confinement it goes through the outbox (8). The folder of the running `factory` is first on the worker's `PATH`.
 - **Deleting.** `factory work rm <path>…` deletes files that the worker's write rules cover: all of them or none, no folders. Every worker with a shell may use it and none may use `rm`; without it scratch files were committed.
 - **Answers.** **Workers never answer questions or finish a run.** `run answer`, `close`, `drive`, `resume` and `again`, and `queue run`, refuse to run inside a worker's process tree, inside a run's confinement, or from a Claude Code tool call (`CLAUDECODE` is set there), whatever the deny rules say.
-- **`Stop` hooks.** One that exits 2 keeps a worker going until `--max-turns`; it should let go when its input says `stop_hook_active`.
+- **`Stop` hooks.** One that exits 2 keeps a worker going until its limit; it should let go when its input says `stop_hook_active`.
 
 ### The control room
 

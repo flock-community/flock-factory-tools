@@ -311,11 +311,11 @@ pub struct LaunchArgs {
     #[arg(long, value_name = "SECONDS")]
     pub(crate) worker_timeout: Option<f64>,
     /// Claude Code's `--max-turns` for each stage start [default: what the last drive of this
-    /// run was given, else 100].
+    /// run was given, else no limit].
     #[arg(long, value_name = "N", conflicts_with = "launcher")]
     pub(crate) max_turns: Option<u32>,
     /// Claude Code's `--max-budget-usd` for each stage start [default: what the last drive of
-    /// this run was given, else 5].
+    /// this run was given, else no limit].
     #[arg(long, value_name = "USD", conflicts_with = "launcher")]
     pub(crate) max_budget_usd: Option<f64>,
 }
@@ -323,8 +323,8 @@ pub struct LaunchArgs {
 /// The limits a drive runs with: given, else the last drive's, else the defaults.
 pub(crate) struct Limits {
     worker_timeout: f64,
-    max_turns: u32,
-    max_budget_usd: f64,
+    max_turns: Option<u32>,
+    max_budget_usd: Option<f64>,
 }
 
 impl LaunchArgs {
@@ -352,9 +352,8 @@ impl LaunchArgs {
                 "--worker-timeout takes a positive number of seconds",
             ));
         }
-        if !(limits.max_budget_usd.is_finite() && limits.max_budget_usd > 0.0)
-            || limits.max_turns == 0
-        {
+        let positive = |usd: f64| usd.is_finite() && usd > 0.0;
+        if !limits.max_budget_usd.is_none_or(positive) || limits.max_turns == Some(0) {
             return Err(Fail::usage(
                 "--max-turns and --max-budget-usd take positive numbers",
             ));
@@ -369,14 +368,8 @@ impl LaunchArgs {
                 .worker_timeout
                 .or(last.worker_timeout)
                 .unwrap_or(WORKER_TIMEOUT.as_secs_f64()),
-            max_turns: self
-                .max_turns
-                .or(last.max_turns)
-                .unwrap_or(claude_code::MAX_TURNS),
-            max_budget_usd: self
-                .max_budget_usd
-                .or(last.max_budget_usd)
-                .unwrap_or(claude_code::MAX_BUDGET_USD),
+            max_turns: self.max_turns.or(last.max_turns),
+            max_budget_usd: self.max_budget_usd.or(last.max_budget_usd),
         }
     }
 }
@@ -1258,8 +1251,8 @@ pub(crate) fn drive_store(
             .as_ref()
             .map(|program| program.to_string_lossy().into_owned()),
         worker_timeout: Some(limits.worker_timeout),
-        max_turns: Some(limits.max_turns),
-        max_budget_usd: Some(limits.max_budget_usd),
+        max_turns: limits.max_turns,
+        max_budget_usd: limits.max_budget_usd,
     });
     driver.observe(driving.observe);
     driver.stop_when(driving.stop);
