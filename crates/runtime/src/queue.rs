@@ -34,6 +34,10 @@ pub struct Ticket {
     /// The tickets that are merged before this one starts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<String>,
+    /// The tickets that are merged before this one is built. An idea is written out before that:
+    /// the tickets that come of it wait.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub build_after: Vec<String>,
     /// The run that builds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
@@ -219,8 +223,11 @@ impl Queue {
         let refined = self.tickets.iter().filter(|other| {
             ticket.refines && other.refines && other.run.is_some() && other.end.is_none()
         });
-        let after = ticket.after.iter().filter(|key| !self.settled(key));
+        // An idea is written out before what it builds on is merged; a ticket is not built.
+        let build_after = ticket.build_after.iter().filter(|_| !ticket.refines);
+        let after = ticket.after.iter().chain(build_after);
         after
+            .filter(|key| !self.settled(key))
             .chain(refined.map(|other| &other.key))
             .cloned()
             .collect()
@@ -252,7 +259,8 @@ impl Queue {
                  `factory queue remove {key}` takes it out"
             )));
         }
-        if let Some(other) = ticket.after.iter().find(|k| self.ticket(k).is_none()) {
+        let mut others = ticket.after.iter().chain(&ticket.build_after);
+        if let Some(other) = others.find(|k| self.ticket(k).is_none()) {
             return Err(refused(format!(
                 "{other} is not in the queue: add it first, or leave it out when it is merged"
             )));
@@ -267,7 +275,14 @@ impl Queue {
         let waiting: Vec<&str> = self
             .tickets
             .iter()
-            .filter(|other| other.end.is_none() && other.after.iter().any(|k| k == key))
+            .filter(|other| other.end.is_none())
+            .filter(|other| {
+                other
+                    .after
+                    .iter()
+                    .chain(&other.build_after)
+                    .any(|k| k == key)
+            })
             .map(|other| other.key.as_str())
             .collect();
         if !waiting.is_empty() && !self.settled(key) {
@@ -279,6 +294,7 @@ impl Queue {
         self.tickets.retain(|ticket| ticket.key != key);
         for other in &mut self.tickets {
             other.after.retain(|k| k != key);
+            other.build_after.retain(|k| k != key);
             other.made.retain(|k| k != key);
         }
         Ok(())
@@ -309,12 +325,13 @@ impl Queue {
     }
 
     /// The tickets that `key`'s run wrote, merged, take its place: in the order of their keys and
-    /// each after the one before. One the queue has already stays as it is.
+    /// each after the one before, the first after what the refined one builds on. One the queue
+    /// has already stays as it is.
     pub fn made(&mut self, key: &str, mut written: Vec<Ticket>) {
         let Some(at) = self.tickets.iter().position(|ticket| ticket.key == key) else {
             return;
         };
-        let mut before: Option<String> = None;
+        let mut before = self.tickets[at].build_after.clone();
         // The refined ticket may keep its key: then it is the first one to build.
         if let Some(same) = written.iter().position(|ticket| ticket.key == key) {
             let refined = written.remove(same);
@@ -325,13 +342,13 @@ impl Queue {
             ticket.end = None;
             let run = ticket.run.take();
             ticket.earlier.extend(run);
-            before = Some(key.to_string());
+            before = vec![key.to_string()];
         }
         written.retain(|ticket| self.ticket(&ticket.key).is_none());
         written.sort_by_key(|ticket| by_number(&ticket.key));
         for (n, mut ticket) in written.into_iter().enumerate() {
-            ticket.after = before.iter().cloned().collect();
-            before = Some(ticket.key.clone());
+            ticket.after = before;
+            before = vec![ticket.key.clone()];
             self.tickets[at].made.push(ticket.key.clone());
             self.tickets.insert(at + 1 + n, ticket);
         }
@@ -504,6 +521,55 @@ mod tests {
             stand(&queue, queue.ticket("J-6").unwrap(), None),
             Stand::Next
         );
+    }
+
+    #[test]
+    fn what_an_idea_builds_on_holds_its_tickets_back_and_not_the_writing_of_them() {
+        let mut queue = queue(&[("J-1", &[]), ("SR-2", &[])]);
+        let idea = Ticket {
+            build_after: vec!["J-1".into()],
+            refines: true,
+            ..ticket("J-3", &[])
+        };
+        queue.add(idea).unwrap();
+        assert_eq!(stands(&queue)[2], Stand::Next, "it is written out now");
+        queue.ticket_mut("J-3").unwrap().end = Some(End::Merged);
+        queue.made("J-3", ["SR-7", "SR-8"].map(|key| ticket(key, &[])).to_vec());
+        assert_eq!(queue.ticket("SR-7").unwrap().after, ["J-1"]);
+        assert_eq!(queue.ticket("SR-8").unwrap().after, ["SR-7"]);
+
+        // J-1 is an idea too: all that came of it is merged first.
+        queue.ticket_mut("J-1").unwrap().end = Some(End::Merged);
+        queue.made("J-1", vec![ticket("SR-5", &[])]);
+        let first = |queue: &Queue| stand(queue, queue.ticket("SR-7").unwrap(), None);
+        assert_eq!(first(&queue), Stand::Waits(vec!["J-1".into()]));
+        queue.ticket_mut("SR-5").unwrap().end = Some(End::Merged);
+        assert_eq!(first(&queue), Stand::Next);
+    }
+
+    #[test]
+    fn what_a_ticket_builds_on_holds_it_back_when_there_is_nothing_to_write() {
+        let mut queue = queue(&[("SR-1", &[])]);
+        let on = |key: &str, other: &str| Ticket {
+            build_after: vec![other.into()],
+            ..ticket(key, &[])
+        };
+        queue.add(on("SR-2", "SR-1")).unwrap();
+        assert_eq!(stands(&queue)[1], Stand::Waits(vec!["SR-1".into()]));
+        let refused = queue.add(on("SR-3", "SR-9")).unwrap_err().to_string();
+        assert!(refused.contains("SR-9 is not in the queue"), "{refused}");
+        let refused = queue.remove("SR-1").unwrap_err().to_string();
+        assert!(refused.contains("SR-2 waits for SR-1"), "{refused}");
+
+        // One that was refined and keeps its key waits as the ticket it now is.
+        let refined = queue.ticket_mut("SR-2").unwrap();
+        refined.refines = true;
+        refined.end = Some(End::Merged);
+        queue.made("SR-2", vec![ticket("SR-2", &[])]);
+        assert_eq!(stands(&queue)[1], Stand::Waits(vec!["SR-1".into()]));
+        queue.ticket_mut("SR-1").unwrap().end = Some(End::Merged);
+        queue.remove("SR-1").unwrap();
+        assert_eq!(stands(&queue), [Stand::Next]);
     }
 
     #[test]

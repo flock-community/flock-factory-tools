@@ -122,13 +122,13 @@ Without `<run>`: the only unfinished one; `publish` and `status` then take the l
 
 | Command | Behaviour |
 |---|---|
-| `queue add [<key>] --idea <text> \| --input <file> [--after <key>…]` | Puts a ticket at the end. The key is the file's name when none is given, `idea-<n>` for an idea. Refused for a key the queue has, and for an `--after` it doesn't have |
+| `queue add [<key>] --idea <text> \| --input <file> [--after <key>…] [--build-after <key>…]` | Puts a ticket at the end. The key is the file's name when none is given, `idea-<n>` for an idea. Refused for a key the queue has, and for an `--after` or `--build-after` it doesn't have |
 | `queue list` | Each ticket and how it stands: what it waits for, building, what it asks, failed, ready to merge with its pull request. Merged ones are counted |
 | `queue remove <key>`, `queue again <key>` | Takes a ticket out; builds it again in a new run. Refused while its run goes on, and `remove` while another ticket waits for it |
 | `queue run [--parallel <n>] [--no-wait]`, the confinement's options (8) and `drive`'s limits | Works through the queue in the foreground until Ctrl-C, one ticket at a time unless told otherwise (`FACTORY_PARALLEL`). One per repository. `--no-wait` ends when nothing goes on without a person: 0 nothing is wrong, 1 a ticket failed or can't start, 4 one waits for an answer; stopped is 3 |
 
 - **Every ticket starts from the latest default branch** of `origin`, fetched just before, whatever this checkout is on, and its pull request goes there. Without an `origin`: from the branch checked out. What `sync` wrote here must be what that commit has, else the ticket can't start and says so.
-- **`--after` waits for the merge**, not for the pull request: only then does the next ticket start from that code.
+- **`--after` waits for the merge**, not for the pull request: only then does the next ticket start from that code. It holds the writing of an idea back too; `--build-after` lets that go on beside the builds and holds back only the tickets that come of it. Without either, tickets of one idea are built beside those of another it builds on: twice the same code, a conflict and a rebuild.
 - **What comes from outside goes to refinement first.** Only a ticket file that is merged in the product (`x-tickets`) and fits is built as it is, read as it is by then. Any other text was never held against the product's decisions, however clear: a Jira ticket with good examples contradicted one, which no builder may change, and three rounds went to nothing. Its run has no ticket key, so the blueprint asks its questions and writes the tickets. When a person has merged those, the queue takes them in where the first one stood, each after the one before, since they were cut from one piece. What waits for the first ticket waits for all of them.
 - **Refinement has a place of its own**, so that who answers it doesn't wait for a build. One at a time and until its merge: two from the same commit would give their tickets the same numbers.
 - **A run that waits for a person takes no place.** The queue drives with `--no-wait`; an answer brings the run back, before any new ticket.

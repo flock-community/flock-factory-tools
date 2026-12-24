@@ -55,6 +55,10 @@ pub enum QueueCommand {
         /// A ticket in the queue that must be merged before this one starts.
         #[arg(long, value_name = "KEY", num_args = 1..)]
         after: Vec<String>,
+        /// A ticket in the queue that must be merged before this one is built. An idea is written
+        /// out at once, beside the builds, and the tickets that come of it wait.
+        #[arg(long, value_name = "KEY", num_args = 1..)]
+        build_after: Vec<String>,
     },
     /// Show each ticket and how it stands.
     List,
@@ -114,9 +118,10 @@ pub fn run(command: QueueCommand) -> ExitCode {
             idea,
             input,
             after,
+            build_after,
         } => (
             "add",
-            no_worker().and_then(|()| add(key, idea, input, after)),
+            no_worker().and_then(|()| add(key, idea, input, after, build_after)),
         ),
         QueueCommand::List => ("list", list()),
         QueueCommand::Remove { key } => (
@@ -162,6 +167,7 @@ fn add(
     idea: Option<String>,
     input: Option<PathBuf>,
     after: Vec<String>,
+    build_after: Vec<String>,
 ) -> Result<u8, Fail> {
     let repo = product()?;
     runtime::exclude_run_directory(&repo).map_err(|e| Fail::usage(e.to_string()))?;
@@ -191,6 +197,7 @@ fn add(
                 input: text,
                 input_file: from.map(|path| in_product(&repo, &path)),
                 after,
+                build_after,
                 ..Ticket::default()
             })?;
             Ok(key)

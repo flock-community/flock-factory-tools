@@ -301,6 +301,7 @@ fn what_is_no_ticket_yet_is_refined_and_its_tickets_take_its_place() {
     let clear = ticket("Show shops");
     env.ok(&["queue", "add", "PROJ-13", "--idea", &clear]);
     env.add("P-2", &["--after", "PROJ-12"]);
+    env.add("P-3", &["--build-after", "P-2"]);
 
     let out = env.work(4).stdout;
     assert!(
@@ -326,6 +327,7 @@ fn what_is_no_ticket_yet_is_refined_and_its_tickets_take_its_place() {
     assert!(out.contains("PROJ-12 is merged, as SR-9, SR-10"), "{out}");
     assert!(out.contains("SR-10 waits until SR-9 is merged"), "{out}");
     assert!(out.contains("P-2 waits until PROJ-12 is merged"), "{out}");
+    assert!(out.contains("P-3 waits until P-2 is merged"), "{out}");
     let first = env.state(&env.run_of("SR-9"));
     assert_eq!(first["ticket"], "SR-9");
     assert_eq!(first["input"], ticket("First"));
