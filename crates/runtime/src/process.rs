@@ -5,6 +5,7 @@
 use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -46,25 +47,27 @@ pub(crate) fn exit_code(status: ExitStatus) -> i32 {
 /// child first gets SIGINT and that long to exit by itself: Claude Code then still prints its
 /// result. A child that exits in time has its group ended too: what it left running would
 /// outlive the stage, and hold its output pipe open. Returns the status and whether the limit
-/// was reached.
+/// was reached. Once `stop` is set the child is ended as at its limit.
 pub(crate) fn finish(
     child: &mut Child,
     limit: Duration,
     interrupt: Option<Interrupt>,
+    stop: Option<&AtomicBool>,
 ) -> io::Result<(ExitStatus, bool)> {
-    let mut status = wait(child, limit)?;
-    let timed_out = status.is_none();
+    let mut status = wait(child, limit, stop)?;
+    let ended_early = status.is_none();
+    let timed_out = ended_early && !stop.is_some_and(|stop| stop.load(Ordering::SeqCst));
     // While the child lives: once it is gone, what it started belongs to init.
-    let tree = if timed_out {
+    let tree = if ended_early {
         descendants(child.id())?
     } else {
         Vec::new()
     };
-    if let Some(interrupt) = interrupt.filter(|_| timed_out) {
+    if let Some(interrupt) = interrupt.filter(|_| ended_early) {
         for pid in at_depth(child.id(), interrupt.wrappers)? {
             signal(pid, "INT", false)?;
         }
-        status = wait(child, interrupt.grace)?;
+        status = wait(child, interrupt.grace, None)?;
     }
     end_group(child.id(), Some(child))?;
     end_processes(&tree)?;
@@ -75,14 +78,18 @@ pub(crate) fn finish(
     Ok((status, timed_out))
 }
 
-fn wait(child: &mut Child, limit: Duration) -> io::Result<Option<ExitStatus>> {
+fn wait(
+    child: &mut Child,
+    limit: Duration,
+    stop: Option<&AtomicBool>,
+) -> io::Result<Option<ExitStatus>> {
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
         }
         let left = limit.saturating_sub(started.elapsed());
-        if left.is_zero() {
+        if left.is_zero() || stop.is_some_and(|stop| stop.load(Ordering::SeqCst)) {
             return Ok(None);
         }
         sleep(POLL.min(left));

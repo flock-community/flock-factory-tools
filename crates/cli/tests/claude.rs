@@ -333,6 +333,7 @@ fn a_stage_launch_passes_every_flag_and_the_input_on_stdin() {
     let limits = Limits {
         max_turns: Some(12),
         max_budget_usd: Some(0.5),
+        max_tokens: None,
     };
     env.plays(json!({}));
     let result = env
@@ -415,6 +416,59 @@ fn nothing_limits_a_worker_unless_a_person_asked_for_it() {
     let (_, call) = env.launch("builder", json!({}));
     let args = argv(&call);
     assert!(!args.iter().any(|a| a.starts_with("--max-")), "{args:?}");
+}
+
+#[test]
+fn a_worker_past_its_tokens_is_stopped_while_it_works_and_has_failed() {
+    let env = Env::new("tokens");
+    env.synced_in_process();
+    let event = |event: Value| json!({ "type": "stream_event", "event": event });
+    let read = |fresh: u64, cached: u64| {
+        event(json!({ "type": "message_start", "message": { "usage": {
+            "input_tokens": 1,
+            "cache_creation_input_tokens": fresh,
+            "cache_read_input_tokens": cached,
+            "output_tokens": 1,
+        } } }))
+    };
+    let wrote = |n: u64| event(json!({ "type": "message_delta", "usage": { "output_tokens": n } }));
+    // 601 and 40, then 101 and 60: what is read again from the cache is not counted.
+    let stream = [
+        read(600, 0),
+        wrote(10),
+        wrote(40),
+        read(100, 9000),
+        wrote(60),
+    ];
+    env.plays(json!({ "builder": [
+        { "stream": stream },
+        { "stream": stream, "sleep_ms": 60000 },
+    ] }));
+    let launch = |max: u64| {
+        let limits = Limits {
+            max_tokens: Some(max),
+            ..Limits::default()
+        };
+        let request = env.request("builder", Purpose::Stage, None);
+        env.launcher(limits).launch(&request)
+    };
+
+    let result = launch(802);
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert!(!result.is_error && result.structured_output.is_some());
+
+    let started = std::time::Instant::now();
+    let result = launch(801);
+    assert!(
+        started.elapsed().as_secs() < 30,
+        "it was not left to finish"
+    );
+    assert!(result.is_error && !result.timed_out, "{result:?}");
+    // Not the code of a signal, which would start it again as interrupted.
+    assert_eq!(result.exit_code, 1);
+    assert!(result.error.unwrap().contains("more than 801 tokens"));
+    let args = argv(&env.calls("builder")[0]);
+    assert!(args.iter().any(|arg| arg == "stream-json"), "{args:?}");
 }
 
 #[test]

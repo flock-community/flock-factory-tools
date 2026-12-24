@@ -196,6 +196,7 @@ The runtime starts each worker in the run's worktree with its input on stdin. Ev
 | `--strict-mcp-config`, `--mcp-config` | Only the `mcpServers` of the factory and the worker |
 | `--json-schema` | The worker result's schema (3); the answer comes back as `structured_output` |
 | `--output-format json` | One result, with the denials, turns and cost |
+| `--output-format stream-json --verbose --include-partial-messages` | Instead, only with `maxTokens` in `x-limits`: Claude Code has no option for tokens, so the launcher counts them as they are printed, and stops the worker past the limit. The last line is the same result |
 | `--max-turns`, `--max-budget-usd` | The limits per start (3). Claude Code has no time limit, so the runtime keeps one |
 | `--session-id <uuid>` | New for every launch, since Claude Code refuses an id that exists, and recorded: `claude --resume <id>` opens any worker's session afterwards |
 | `--resume <session-id>` | Instead of `--session-id`, after questions: the same session goes on, with your answers on stdin |
@@ -460,4 +461,3 @@ Open, not built:
 - Remote gates: answering from Slack or a phone without a Claude session, by MCP and REST layers over `run questions` and `run answer`.
 - Auto-merge, as factory configuration.
 - A background service (launchd, systemd) instead of a terminal, for unattended runs.
-- A limit on tokens in `x-limits` (profile §17): Claude Code has no option for it, so the launcher has to count while the worker runs.

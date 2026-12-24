@@ -514,7 +514,8 @@ x-limits:
 What one start of a worker may take, for every stage alike. Each key is optional, and a factory that doesn't write one doesn't set that limit:
 
 - `timeout`: seconds. A runtime MAY have a time limit of its own for a factory that sets none, so that a worker that hangs doesn't hang forever.
-- `maxUsd`: US dollars. A runtime MUST NOT limit the money when neither the factory nor a person asks for it: such a limit ends a worker in the middle of its work, often with little left to do, and the next start pays for it again.
+- `maxUsd`: US dollars. A runtime MUST NOT limit money or tokens when neither the factory nor a person asks for it: such a limit ends a worker in the middle of its work, often with little left to do, and the next start pays for it again.
+- `maxTokens`: the tokens the model read for the first time, plus those it wrote. What it reads again from its cache at every step is not counted: that says how many steps there were, not how much work.
 
 **A ticket that takes too long is too big.** When a worker of a run with a ticket key runs past the time limit and the factory has [`x-tickets`](#16-size-of-a-ticket), the runtime MUST NOT start its stage again: the run ends as failed and says that the ticket is to be split. What was built stays on the run's branch. A runtime that takes tickets from a queue SHOULD give the ticket to the stage that writes tickets, with the reason. In a run without a ticket key, and without `x-tickets`, running past the limit is a failure of the worker like any other.
 

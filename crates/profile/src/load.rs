@@ -213,6 +213,7 @@ impl Cx<'_> {
             limits: Limits {
                 timeout: value.pointer("/x-limits/timeout").and_then(Value::as_u64),
                 max_usd: value.pointer("/x-limits/maxUsd").and_then(Value::as_f64),
+                max_tokens: value.pointer("/x-limits/maxTokens").and_then(Value::as_u64),
             },
             tickets: value.get("x-tickets").map(|t| Tickets {
                 files: str_at(t, "/files"),

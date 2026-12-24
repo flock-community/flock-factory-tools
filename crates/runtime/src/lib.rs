@@ -62,7 +62,7 @@ pub use markdown::{code, harmless};
 pub use process::{interrupt, spawn_group};
 pub use program::{
     CHECK_TIMEOUT, ConfinedCommands, INTERRUPT_GRACE, NETWORK, ProgramLauncher, ShellCommands,
-    WORKER_TIMEOUT, WorkerRun, not_started, run_check, run_worker,
+    WORKER_TIMEOUT, Watch, WorkerRun, not_started, run_check, run_worker,
 };
 pub use publish::{
     Ending, GitPublisher, NoPublisher, Pull, RunNumbers, Spent, StartAddons, numbers, pull_request,

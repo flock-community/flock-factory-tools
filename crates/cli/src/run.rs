@@ -927,6 +927,7 @@ fn workers(
     let limits = claude_code::Limits {
         max_turns: limits.max_turns,
         max_budget_usd: limits.max_budget_usd,
+        max_tokens: factory.limits.max_tokens,
     };
     let mut launcher =
         claude_code::ClaudeLauncher::new(CLAUDE, &root, limits, limit).with_installed(installed);

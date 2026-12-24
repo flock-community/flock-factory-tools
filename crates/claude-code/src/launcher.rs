@@ -67,6 +67,9 @@ pub struct Limits {
     pub max_turns: Option<u32>,
     /// `--max-budget-usd`.
     pub max_budget_usd: Option<f64>,
+    /// Tokens read for the first time or written. Claude Code has no option for it: it is made
+    /// to print what it does, and [`Tokens`] counts.
+    pub max_tokens: Option<u64>,
 }
 
 /// How much of Claude Code's own error text a launch result keeps.
@@ -194,8 +197,13 @@ impl ClaudeLauncher {
             "--json-schema".into(),
             request.result_schema().to_string(),
             "--output-format".into(),
-            "json".into(),
         ]);
+        match self.limits.max_tokens {
+            Some(_) => args.extend(
+                ["stream-json", "--verbose", "--include-partial-messages"].map(String::from),
+            ),
+            None => args.push("json".into()),
+        }
         if let Some(turns) = self.limits.max_turns {
             args.extend(["--max-turns".into(), turns.to_string()]);
         }
@@ -294,10 +302,58 @@ impl Launcher for ClaudeLauncher {
             &self.confinement,
             &pass,
             network.as_deref(),
+            self.limits.max_tokens.map(|max| {
+                let mut tokens = Tokens::default();
+                Box::new(move |line: &[u8]| tokens.add(line) > max) as runtime::Watch
+            }),
         ) {
-            Ok(ran) => read_result(&ran, line),
+            Ok(ran) => {
+                let mut result = read_result(&ran, line);
+                if let (true, Some(max)) = (ran.stopped, self.limits.max_tokens) {
+                    // Not a signal's exit code: that says interrupted, and would start it again.
+                    result.exit_code = 1;
+                    result.is_error = true;
+                    result.error = Some(format!(
+                        "it used more than {max} tokens, `maxTokens` in the factory's x-limits, and was stopped"
+                    ));
+                }
+                result
+            }
             Err(error) => runtime::not_started(request, &line, &error.to_string()),
         }
+    }
+}
+
+/// Counts a worker's tokens from what `--output-format stream-json --include-partial-messages`
+/// prints: what each message read for the first time, and what it wrote.
+#[derive(Debug, Default)]
+struct Tokens {
+    /// Of the messages before the one being written, with what that one read.
+    before: u64,
+    /// What the message being written has so far.
+    written: u64,
+}
+
+impl Tokens {
+    /// The tokens so far, with this line's.
+    fn add(&mut self, line: &[u8]) -> u64 {
+        if let Ok(value) = serde_json::from_slice::<Value>(line)
+            && value["type"] == "stream_event"
+        {
+            let event = &value["event"];
+            let count = |usage: &Value, name: &str| usage[name].as_u64().unwrap_or(0);
+            if event["type"] == "message_start" {
+                let usage = &event["message"]["usage"];
+                self.before += self.written
+                    + count(usage, "input_tokens")
+                    + count(usage, "cache_creation_input_tokens");
+                self.written = 0;
+            } else if event["type"] == "message_delta" {
+                // The count of the whole message so far, not of this part.
+                self.written = self.written.max(count(&event["usage"], "output_tokens"));
+            }
+        }
+        self.before + self.written
     }
 }
 

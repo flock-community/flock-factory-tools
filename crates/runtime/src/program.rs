@@ -3,9 +3,11 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -83,6 +85,31 @@ fn read_all(mut reader: impl Read + Send + 'static, keep: Keep) -> JoinHandle<io
     })
 }
 
+/// Looks at each line a worker prints, while it works; `true` stops the worker.
+pub type Watch = Box<dyn FnMut(&[u8]) -> bool + Send>;
+
+/// Reads to the end, showing `watch` every line; keeps the last one that says something.
+fn read_lines(
+    reader: impl Read + Send + 'static,
+    mut watch: Watch,
+    stop: Arc<AtomicBool>,
+) -> JoinHandle<io::Result<Vec<u8>>> {
+    thread::spawn(move || {
+        let mut reader = BufReader::new(reader);
+        let (mut line, mut last) = (Vec::new(), Vec::new());
+        while reader.read_until(b'\n', &mut line)? > 0 {
+            if !line.trim_ascii().is_empty() {
+                if watch(&line) {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                std::mem::swap(&mut last, &mut line);
+            }
+            line.clear();
+        }
+        Ok(last)
+    })
+}
+
 fn joined(reading: JoinHandle<io::Result<Vec<u8>>>) -> io::Result<Vec<u8>> {
     reading
         .join()
@@ -137,7 +164,7 @@ pub fn run_check(request: &CommandRequest, confinement: &Confinement) -> SeamRes
     }
     let reading = read_all(reader, LOG);
     let printed = child.stdout.take().map(|out| read_all(out, RESULT));
-    let (status, timed_out) = finish(child, limit, None)?;
+    let (status, timed_out) = finish(child, limit, None, None)?;
     let stdout = match printed {
         Some(printed) => String::from_utf8_lossy(&joined(printed)?).into_owned(),
         None => String::new(),
@@ -177,7 +204,9 @@ pub struct WorkerRun {
     pub exit_code: i32,
     /// It ran past its time limit and was stopped.
     pub timed_out: bool,
-    /// Everything it printed on stdout.
+    /// Its [`Watch`] stopped it.
+    pub stopped: bool,
+    /// Everything it printed on stdout; only the last line of it when a [`Watch`] looked on.
     pub stdout: Vec<u8>,
     /// What it printed on stderr in this launch; all of it is also in `stderr.log`.
     pub stderr: String,
@@ -191,7 +220,9 @@ pub struct WorkerRun {
 /// [`INTERRUPT_GRACE`] to print a result, and then its tree is ended. Every launcher that
 /// starts a process goes through here, so `resume` and Ctrl-C find every worker the same way,
 /// and every worker is in its run's `confinement`, with the names in `pass` from the driver's
-/// environment besides the base, and may reach `network`'s hosts only.
+/// environment besides the base, and may reach `network`'s hosts only. A `watch` sees each line
+/// it prints and may stop it, as at its limit.
+#[allow(clippy::too_many_arguments)]
 pub fn run_worker(
     mut command: Command,
     request: &LaunchRequest,
@@ -200,6 +231,7 @@ pub fn run_worker(
     confinement: &Confinement,
     pass: &[String],
     network: Option<&[String]>,
+    watch: Option<Watch>,
 ) -> io::Result<WorkerRun> {
     fs::create_dir_all(&request.dir)?;
     let log = request.dir.join("stderr.log");
@@ -235,7 +267,11 @@ pub fn run_worker(
             let _ = stdin.write_all(&input);
         });
     }
-    let reading = read_all(stdout, RESULT);
+    let stop = Arc::new(AtomicBool::new(false));
+    let reading = match watch {
+        Some(watch) => read_lines(stdout, watch, stop.clone()),
+        None => read_all(stdout, RESULT),
+    };
     // Without a start time the pid can't be told from a later process with the same id.
     if let Ok(Some(started)) = PsProcesses.start_time(child.id()) {
         let _ = write_whole(
@@ -247,7 +283,7 @@ pub fn run_worker(
         grace: INTERRUPT_GRACE,
         wrappers: confinement.isolation.kind.wrappers(),
     };
-    let ended = finish(child, limit, Some(interrupt));
+    let ended = finish(child, limit, Some(interrupt), Some(&stop));
     let _ = fs::remove_file(&pid_file);
     let (status, timed_out) = ended?;
     let stdout = joined(reading).unwrap_or_default();
@@ -260,6 +296,7 @@ pub fn run_worker(
     Ok(WorkerRun {
         exit_code: exit_code(status),
         timed_out,
+        stopped: stop.load(Ordering::SeqCst),
         stdout,
         stderr,
         refused: started
@@ -332,6 +369,7 @@ impl Launcher for ProgramLauncher {
             &self.confinement,
             &[],
             self.confinement.network.as_deref(),
+            None,
         ) {
             Ok(ran) => ran,
             Err(error) => return not_started(request, &self.command_line(), &error.to_string()),

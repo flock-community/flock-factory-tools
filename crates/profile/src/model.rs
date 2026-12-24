@@ -96,6 +96,8 @@ pub struct Limits {
     pub timeout: Option<u64>,
     /// `maxUsd`.
     pub max_usd: Option<f64>,
+    /// `maxTokens`.
+    pub max_tokens: Option<u64>,
 }
 
 /// `x-tickets` (profile §16).

@@ -635,6 +635,11 @@
           "description": "US dollars",
           "type": "number",
           "exclusiveMinimum": 0
+        },
+        "maxTokens": {
+          "description": "Tokens the model read for the first time or wrote",
+          "type": "integer",
+          "minimum": 1
         }
       }
     },

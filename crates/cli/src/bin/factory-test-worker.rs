@@ -30,7 +30,7 @@
 //!
 //! Called as `claude` it is a fake Claude Code: see [`claude`]. It records `{argv, stdin, cwd,
 //! session, env}` (`env` holds the variables Claude Code reads its settings from) as the request and plays the same plays; `factory` in the script may be a plain name, found on
-//! the `PATH` the launcher gave it.
+//! the `PATH` the launcher gave it. Asked for `stream-json` it first prints the lines in `stream`.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -258,6 +258,11 @@ fn claude(called: &Path) -> Result<u8, String> {
         .map(Path::to_path_buf)
         .ok_or("the script has no directory")?;
     let play = Play::new(&script, &key, &request, &worktree, &dir)?;
+    if args.iter().any(|arg| arg == "stream-json") {
+        for event in play.play["stream"].as_array().into_iter().flatten() {
+            println!("{event}");
+        }
+    }
     play.act()?;
     if let Some(text) = play.play["stdout"].as_str() {
         print!("{text}");
