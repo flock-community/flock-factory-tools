@@ -24,7 +24,7 @@ Everything is an OFS `x-` extension, so a factory using this profile is still a 
 
 `factory.yaml` declares `x-profile: "open-factory-profile@0.1"`.
 
-A runtime that implements this profile MUST enforce every profile key that governs a run (checks, stage, gate and edge keys, analysers, skill sources, add-ons, documents, size of a ticket, hooks), or reject the run before any worker starts. `x-learning` and the benchmark keys govern how the factory changes, not a run; `x-stacks` governs a product repository, not a run. A runtime that doesn't implement it will ignore the `x-` keys (OFS lets it), so authors SHOULD back their most important checks with [hooks](#10-hook-format-claude-code) as well, which OFS runtimes must enforce or reject.
+A runtime that implements this profile MUST enforce every profile key that governs a run (checks, stage, gate and edge keys, analysers, skill sources, add-ons, documents, size of a ticket, limits, hooks), or reject the run before any worker starts. `x-learning` and the benchmark keys govern how the factory changes, not a run; `x-stacks` governs a product repository, not a run. A runtime that doesn't implement it will ignore the `x-` keys (OFS lets it), so authors SHOULD back their most important checks with [hooks](#10-hook-format-claude-code) as well, which OFS runtimes must enforce or reject.
 
 ## 2. Checks
 
@@ -504,7 +504,21 @@ The runtime counts at two moments:
 
 A factory with the check but without `x-tickets` is an error.
 
-## 17. Out of scope
+## 17. Limits of a worker
+
+```yaml
+x-limits:
+  timeout: 3600
+```
+
+What one start of a worker may take, for every stage alike. Each key is optional, and a factory that doesn't write one doesn't set that limit:
+
+- `timeout`: seconds. A runtime MAY have a time limit of its own for a factory that sets none, so that a worker that hangs doesn't hang forever.
+- `maxUsd`: US dollars. A runtime MUST NOT limit the money when neither the factory nor a person asks for it: such a limit ends a worker in the middle of its work, often with little left to do, and the next start pays for it again.
+
+**A ticket that takes too long is too big.** When a worker of a run with a ticket key runs past the time limit and the factory has [`x-tickets`](#16-size-of-a-ticket), the runtime MUST NOT start its stage again: the run ends as failed and says that the ticket is to be split. What was built stays on the run's branch. A runtime that takes tickets from a queue SHOULD give the ticket to the stage that writes tickets, with the reason. In a run without a ticket key, and without `x-tickets`, running past the limit is a failure of the worker like any other.
+
+## 18. Out of scope
 
 Run state, evidence storage, the controller's API, and the GitHub or Jira wiring are runtime concerns. This profile defines files, not tooling.
 

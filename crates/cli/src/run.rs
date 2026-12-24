@@ -307,7 +307,7 @@ pub struct LaunchArgs {
     #[arg(long, value_name = "PROGRAM")]
     pub(crate) launcher: Option<PathBuf>,
     /// Seconds a worker may run before its process tree is ended [default: what the last drive
-    /// of this run was given, else 3600].
+    /// of this run was given, else `x-limits` of the factory, else 3600].
     #[arg(long, value_name = "SECONDS")]
     pub(crate) worker_timeout: Option<f64>,
     /// Claude Code's `--max-turns` for each stage start [default: what the last drive of this
@@ -315,12 +315,13 @@ pub struct LaunchArgs {
     #[arg(long, value_name = "N", conflicts_with = "launcher")]
     pub(crate) max_turns: Option<u32>,
     /// Claude Code's `--max-budget-usd` for each stage start [default: what the last drive of
-    /// this run was given, else no limit].
+    /// this run was given, else `x-limits` of the factory, else no limit].
     #[arg(long, value_name = "USD", conflicts_with = "launcher")]
     pub(crate) max_budget_usd: Option<f64>,
 }
 
-/// The limits a drive runs with: given, else the last drive's, else the defaults.
+/// The limits a drive runs with: given, else the last drive's, else the factory's, else none but
+/// the runtime's time limit.
 pub(crate) struct Limits {
     worker_timeout: f64,
     max_turns: Option<u32>,
@@ -346,7 +347,7 @@ impl LaunchArgs {
 
     /// Checked, so that nothing is made for a drive that can't start.
     pub(crate) fn checked_limits(&self, last: Option<&DriveOptions>) -> Result<Limits, Fail> {
-        let limits = self.limits(last);
+        let limits = self.limits(last, profile::Limits::default());
         if !(limits.worker_timeout.is_finite() && limits.worker_timeout > 0.0) {
             return Err(Fail::usage(
                 "--worker-timeout takes a positive number of seconds",
@@ -361,15 +362,19 @@ impl LaunchArgs {
         Ok(limits)
     }
 
-    fn limits(&self, last: Option<&DriveOptions>) -> Limits {
+    fn limits(&self, last: Option<&DriveOptions>, factory: profile::Limits) -> Limits {
         let last = last.cloned().unwrap_or_default();
         Limits {
             worker_timeout: self
                 .worker_timeout
                 .or(last.worker_timeout)
+                .or(factory.timeout.map(|seconds| seconds as f64))
                 .unwrap_or(WORKER_TIMEOUT.as_secs_f64()),
             max_turns: self.max_turns.or(last.max_turns),
-            max_budget_usd: self.max_budget_usd.or(last.max_budget_usd),
+            max_budget_usd: self
+                .max_budget_usd
+                .or(last.max_budget_usd)
+                .or(factory.max_usd),
         }
     }
 }
@@ -1224,8 +1229,8 @@ pub(crate) fn drive_store(
     driving: &Driving<'_>,
 ) -> Result<(Progress, runtime::RunState), Fail> {
     let how = &args.how;
-    let limits = how.limits(state.options.as_ref());
     let factory = load(&store.factory_dir(state), 2)?;
+    let limits = how.limits(state.options.as_ref(), factory.limits);
     let (launcher, write_rules) = workers(command, how, &limits, repo, &factory, &store, state)?;
     let commands = ConfinedCommands(confinement(repo, &store, state, &factory)?);
     let layers = store.dir().join(runtime::LAYERS);
@@ -2138,7 +2143,7 @@ fn describe_with(record: &Record, went: Option<String>) -> String {
             ),
             None => format!("published: {}", publication.note),
         },
-        Event::RunFailed { reason } => format!("run-failed: {reason}"),
+        Event::RunFailed { reason, .. } => format!("run-failed: {reason}"),
         Event::Again(again) => format!(
             "again {} round {} of run {}, at {}",
             again.stage,

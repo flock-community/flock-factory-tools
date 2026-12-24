@@ -287,6 +287,10 @@ fn line(ticket: &Ticket, stand: &Stand, seen: Option<&Seen>) -> String {
         Stand::Next if ticket.rebuilt > 0 => {
             "waits its turn, to be built again: its pull request conflicted".to_string()
         }
+        Stand::Next if ticket.outgrew.is_some() => format!(
+            "waits its turn, to be split: it ran past the time limit in `{}`",
+            ticket.outgrew.as_deref().unwrap_or_default()
+        ),
         Stand::Next => "waits its turn".to_string(),
         Stand::Building => {
             let stages = seen.map(|seen| seen.look.run.current.join(", "));
@@ -536,6 +540,7 @@ impl Runner<'_> {
             if self.looked.is_none_or(|at| at.elapsed() >= REMOTE_EVERY) {
                 self.look_upstream()?;
             }
+            self.split()?;
             self.weigh()?;
             let queue = self.file.read()?;
             let stands = self.stands(&queue);
@@ -725,6 +730,22 @@ impl Runner<'_> {
         Ok(())
     }
 
+    /// Profile §17: a ticket that ran past the time limit is too big, and is split.
+    fn split(&mut self) -> Result<(), Fail> {
+        let queue = self.file.read()?;
+        for ticket in &queue.tickets {
+            let key = &ticket.key;
+            if ticket.end.is_some() || self.drives.contains_key(key) {
+                continue;
+            }
+            let seen = Seen::of(&self.repo, ticket);
+            if let Some(stage) = seen.and_then(|seen| seen.look.run.outgrown) {
+                self.file.change(|queue| queue.split(key, &stage))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Finds out which of the new tickets are to be refined first: all but those the product has
     /// merged as its own, and that fit. Only those were held against its decisions, and approved.
     /// Those are read as they are now. A factory that can't be read is said when a ticket starts.
@@ -760,7 +781,7 @@ impl Runner<'_> {
                 None => factory.tickets.is_some(),
             };
             self.with(&ticket.key, |ticket| {
-                ticket.refines = refines;
+                ticket.refines = refines || ticket.outgrew.is_some();
                 if let Some(text) = own {
                     ticket.input = text;
                 }
@@ -805,6 +826,16 @@ impl Runner<'_> {
             format!("{key}: {text}")
         } else {
             text.clone()
+        };
+        let input = match (&ticket.outgrew, ticket.earlier.last()) {
+            (Some(stage), Some(run)) if refines => format!(
+                "{}\n\n---\n\nThis is ticket {key}. Building it ran past the time limit in `{stage}`, so \
+                 it is too big for one run: split it into tickets that are each much smaller, \
+                 the first under the key {key}. What was built is not merged; it is on the branch \
+                 `factory/{run}`.\n",
+                input.trim_end()
+            ),
+            _ => input,
         };
         let (run, _) = create_run(
             &self.repo,

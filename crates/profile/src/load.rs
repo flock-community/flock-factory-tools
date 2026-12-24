@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::model::{
     self, Accept, AcceptRule, Analyse, Analyser, Band, Blueprint, Catcher, Check, Edge, Edges,
-    Factory, Gate, Given, Harness, HiddenTests, HookDir, Kind, Loaded, NotRun, RepoRef,
+    Factory, Gate, Given, Harness, HiddenTests, HookDir, Kind, Limits, Loaded, NotRun, RepoRef,
     Requirement, Stack, Stage, StageCheck, Suite, SuiteTarget, TagDefinition, Target, Task,
     Tickets, When, Worker,
 };
@@ -210,6 +210,10 @@ impl Cx<'_> {
                 .map(|path| path.trim_end_matches('/').to_string()),
             shared_guides,
             documents,
+            limits: Limits {
+                timeout: value.pointer("/x-limits/timeout").and_then(Value::as_u64),
+                max_usd: value.pointer("/x-limits/maxUsd").and_then(Value::as_f64),
+            },
             tickets: value.get("x-tickets").map(|t| Tickets {
                 files: str_at(t, "/files"),
                 max_examples: t["maxExamples"].as_u64().unwrap_or_default(),

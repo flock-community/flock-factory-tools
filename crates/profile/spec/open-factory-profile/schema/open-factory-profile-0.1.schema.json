@@ -617,6 +617,27 @@
         }
       }
     },
+    "x-limits": {
+      "appliesTo": [
+        "factory.yaml"
+      ],
+      "description": "What one start of a worker may take; what is not written is not limited by the factory",
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "timeout": {
+          "description": "Seconds",
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxUsd": {
+          "description": "US dollars",
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
     "x-tickets": {
       "appliesTo": [
         "factory.yaml"

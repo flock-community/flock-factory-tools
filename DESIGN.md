@@ -104,7 +104,7 @@ Without `<run>`: the only unfinished one; `publish` and `status` then take the l
 
 **Exit codes** of `drive`, `resume` and `again`: 0 `done`, 1 `failed`, 3 interrupted, 2 any other error. With `--no-wait`, for an operator that is itself a program, a run that waits prints its open items, releases the lock and exits 4; `run answer` and then `resume` go on.
 
-**Limits.** A worker gets 60 minutes per start unless `drive` is given another time. Turns and money are not limited unless `--max-turns` or `--max-budget-usd` says so: with a default of 5 USD, which no person had asked for, two builders of storm-review were cut off with only lint findings left, past the `Stop` hook that would have sent them back, and each cost a round; `resume` keeps those of the last `drive`. A `run` check without `timeout` gets 30 minutes, and at its limit its whole process tree is ended.
+**Limits.** What one start of a worker may take is the factory's `x-limits` (profile §17), which `--worker-timeout` and `--max-budget-usd` replace for a run; `--max-turns` is only an option. Without any of them a worker gets 60 minutes, so that one that hangs ends, and turns and money are not limited: with a default of 5 USD, which no person had asked for, two builders of storm-review were cut off with only lint findings left, past the `Stop` hook that would have sent them back, and each cost a round; `resume` keeps those of the last `drive`. A `run` check without `timeout` gets 30 minutes, and at its limit its whole process tree is ended.
 
 **There is no daemon.** `drive` holds `lock` until it exits, also while it waits at a gate, and a second driver is refused. A lock whose process is gone, or whose id now belongs to a process with another start time, is stale, and only `resume` takes it over.
 
@@ -133,6 +133,7 @@ Without `<run>`: the only unfinished one; `publish` and `status` then take the l
 - **Refinement has a place of its own**, so that who answers it doesn't wait for a build. One at a time and until its merge: two from the same commit would give their tickets the same numbers.
 - **A run that waits for a person takes no place.** The queue drives with `--no-wait`; an answer brings the run back, before any new ticket.
 - **Merged** is: the run's last commit is in the default branch, or GitHub says so (a squash). Looked at once a minute.
+- **A ticket that runs past the time limit is split** (profile §17), not tried again: its run ends as failed (`run-failed` with `outgrown`, the stage), and the queue gives the ticket to refinement with the reason and the branch of what was built. A person approves the smaller tickets as always.
 - **A pull request that conflicts with the default branch is built again** from the latest one, at most twice, and the old one closed with a comment. Not when somebody else pushed to it, and not for a refinement, which would ask everything again: those say that they conflict.
 - When the provider ends a run (a usage limit), everything waits 15 minutes and goes on.
 - Each driver is a process of its own that writes to `drive.log` in its run's directory. It gets Ctrl-C passed on; when the queue is killed it finishes, and the next `queue run` finds it.
@@ -328,7 +329,7 @@ For this the runtime can enter a run at a named stage and start it at a named co
 
 What a run depends on is done or refused loudly; nothing is accepted silently.
 
-**Isolation is not the specs' and not the factory's** (profile §17). A run executes on the machine where `factory run drive` is called, and that machine is the boundary to everything outside the run.
+**Isolation is not the specs' and not the factory's** (profile §18). A run executes on the machine where `factory run drive` is called, and that machine is the boundary to everything outside the run.
 
 ### Confinement
 
@@ -459,4 +460,4 @@ Open, not built:
 - Remote gates: answering from Slack or a phone without a Claude session, by MCP and REST layers over `run questions` and `run answer`.
 - Auto-merge, as factory configuration.
 - A background service (launchd, systemd) instead of a terminal, for unattended runs.
-- Stage limits (turns, budget, time) in the profile; until then they are the runtime's defaults (3).
+- A limit on tokens in `x-limits` (profile §17): Claude Code has no option for it, so the launcher has to count while the worker runs.

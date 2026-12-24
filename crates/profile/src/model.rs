@@ -68,6 +68,8 @@ pub struct Factory {
     pub documents: Vec<Document>,
     /// `x-tickets`; `None` without it, and then no ticket is counted.
     pub tickets: Option<Tickets>,
+    /// `x-limits`; without it the factory limits nothing.
+    pub limits: Limits,
     /// `x-stacks`, in the order written; `None` without `x-stacks`.
     pub stacks: Option<Vec<Stack>>,
     /// `x-analysers`, in the order written; empty when omitted.
@@ -85,6 +87,15 @@ pub struct Document {
     pub given: Given,
     /// `workers`: who is given it.
     pub workers: Vec<String>,
+}
+
+/// `x-limits` (profile §17): what one start of a worker may take, where the factory says so.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Limits {
+    /// `timeout`, in seconds.
+    pub timeout: Option<u64>,
+    /// `maxUsd`.
+    pub max_usd: Option<f64>,
 }
 
 /// `x-tickets` (profile §16).

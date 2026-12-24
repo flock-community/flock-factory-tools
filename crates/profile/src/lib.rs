@@ -15,7 +15,7 @@ pub use codeowners::{CODEOWNERS, owns};
 pub use load::load;
 pub use model::{
     Accept, AcceptRule, Analyse, Analyser, Band, Blueprint, Catcher, Check, Checker, Document,
-    Edge, Edges, Factory, Gate, Given, Harness, HiddenTests, HookDir, Kind, Loaded, NotRun,
+    Edge, Edges, Factory, Gate, Given, Harness, HiddenTests, HookDir, Kind, Limits, Loaded, NotRun,
     RepoRef, Requirement, Stack, Stage, StageCheck, Suite, SuiteTarget, TagDefinition, Target,
     Task, Tickets, When, Worker,
 };

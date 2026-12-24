@@ -423,6 +423,9 @@ pub enum Event {
     RunFailed {
         /// Why.
         reason: String,
+        /// The stage that ran past the time limit: the ticket is to be split.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outgrown: Option<String>,
     },
     /// The run does one stage start of another run again. The events before this one are that
     /// run's, up to that start; the run's own come after it.

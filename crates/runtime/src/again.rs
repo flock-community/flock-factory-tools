@@ -322,7 +322,7 @@ fn outcome(records: &[Record], stage: &str, round: u64) -> String {
                 causes,
                 ..
             } if of(stage, *round) => outcome = format!("failed: {}", failure(causes)),
-            Event::RunFailed { reason }
+            Event::RunFailed { reason, .. }
                 if rerun == Some(true) && (outcome == "not ended" || outcome == "passed") =>
             {
                 outcome = format!("failed: {reason}");

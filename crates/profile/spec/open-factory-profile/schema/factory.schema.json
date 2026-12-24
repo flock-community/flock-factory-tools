@@ -14,7 +14,7 @@
       ],
       "propertyNames": {
         "not": {
-          "pattern": "^x-(?!(profile|version|skill-sources|learning|addons|documents|tickets|stacks|analysers|tags|warp)$)"
+          "pattern": "^x-(?!(profile|version|skill-sources|learning|addons|documents|tickets|limits|stacks|analysers|tags|warp)$)"
         }
       },
       "properties": {
@@ -38,6 +38,9 @@
         },
         "x-tickets": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-tickets"
+        },
+        "x-limits": {
+          "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-limits"
         },
         "x-stacks": {
           "$ref": "open-factory-profile-0.1.schema.json#/$defs/x-stacks"

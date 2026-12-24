@@ -47,6 +47,9 @@ pub struct Ticket {
     /// Its run writes tickets from it, or will: it is not one yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refines: bool,
+    /// The stage in which building it ran past the time limit: it is to be split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outgrew: Option<String>,
     /// The tickets that run wrote.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made: Vec<String>,
@@ -317,6 +320,15 @@ impl Queue {
         Ok(())
     }
 
+    /// Sends a ticket whose run ran past the time limit in `stage` back to be split.
+    pub fn split(&mut self, key: &str, stage: &str) -> Result<(), Error> {
+        self.again(key)?;
+        let ticket = self.ticket_mut(key).expect("it is known");
+        ticket.refines = true;
+        ticket.outgrew = Some(stage.to_string());
+        Ok(())
+    }
+
     fn known(&self, key: &str) -> Result<(), Error> {
         match self.ticket(key) {
             Some(_) => Ok(()),
@@ -339,6 +351,7 @@ impl Queue {
             ticket.input = refined.input;
             ticket.input_file = refined.input_file;
             ticket.refines = false;
+            ticket.outgrew = None;
             ticket.end = None;
             let run = ticket.run.take();
             ticket.earlier.extend(run);

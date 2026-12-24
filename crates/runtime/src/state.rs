@@ -80,6 +80,9 @@ pub struct RunState {
     pub status: Status,
     /// Why the run failed.
     pub failure: Option<String>,
+    /// The stage that ran past the time limit, which ended the run: its ticket is to be split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outgrown: Option<String>,
     /// Why the model's provider ended the workers, until the run is resumed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unserved: Option<String>,
@@ -310,6 +313,9 @@ pub struct StageState {
     /// The last message of the worker that last exited, cut short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The worker that last exited ran past its time limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
     /// The tool calls denied to the worker that last exited.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub denials: Vec<Denial>,
@@ -362,6 +368,7 @@ static UNTOUCHED: StageState = StageState {
     session: None,
     answers: None,
     message: None,
+    timed_out: false,
     denials: Vec::new(),
     counted: None,
     analysed: None,
@@ -743,9 +750,11 @@ impl RunState {
                 outcome,
                 message,
                 denials,
+                timed_out,
                 ..
             } => {
                 let node = self.stages.entry(stage.clone()).or_default();
+                node.timed_out = *timed_out;
                 node.session = Some(session.clone());
                 node.message = message.clone();
                 node.denials = denials.clone();
@@ -927,7 +936,8 @@ impl RunState {
                 self.unpublished = publication.missing.clone();
             }
             Event::WorkRejected { .. } => self.uncommitted = false,
-            Event::RunFailed { reason } => {
+            Event::RunFailed { reason, outgrown } => {
+                self.outgrown = outgrown.clone();
                 self.status = Status::Failed;
                 self.failure = Some(reason.clone());
             }
@@ -1087,6 +1097,7 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         entry: entry.clone(),
         status: Status::Created,
         failure: None,
+        outgrown: None,
         unserved: None,
         base: None,
         head: None,

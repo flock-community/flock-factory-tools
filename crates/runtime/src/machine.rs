@@ -1205,6 +1205,20 @@ impl Turn<'_> {
             match self.next() {
                 Next::Fail(stage, reason) => {
                     let node = self.state.stage(&stage);
+                    // Profile §17: more time is not what the ticket needs.
+                    if node.timed_out
+                        && self.state.ticket.is_some()
+                        && self.factory.tickets.is_some()
+                        && self.state.again.is_none()
+                    {
+                        self.emit(Event::RunFailed {
+                            reason: format!(
+                                "`{stage}` ran past its time limit: the ticket is too big and is to be split"
+                            ),
+                            outgrown: Some(stage),
+                        });
+                        continue;
+                    }
                     let cause = Cause::WorkerFailed {
                         stage: stage.clone(),
                         round: node.round,
@@ -1229,7 +1243,10 @@ impl Turn<'_> {
                     }
                 }
                 Next::Conclude(Ok(())) => self.emit(Event::RunDone),
-                Next::Conclude(Err(reason)) => self.emit(Event::RunFailed { reason }),
+                Next::Conclude(Err(reason)) => self.emit(Event::RunFailed {
+                    reason,
+                    outgrown: None,
+                }),
                 _ => return,
             }
         }
@@ -1452,6 +1469,7 @@ impl Turn<'_> {
         if self.state.again.is_some() {
             self.emit(Event::RunFailed {
                 reason: failure(&causes),
+                outgrown: None,
             });
             return;
         }
@@ -1718,6 +1736,7 @@ impl Turn<'_> {
         if answer == "stop" {
             self.emit(Event::RunFailed {
                 reason: format!("stopped by a human at escalation {id}"),
+                outgrown: None,
             });
             return Ok(());
         }
