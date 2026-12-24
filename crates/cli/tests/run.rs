@@ -665,6 +665,12 @@ fn deliver_runs_to_the_merge_gate_and_ends_with_one_commit_per_quiet_point() {
         [base.clone(), commits[0].clone(), commits[1].clone()]
     );
 
+    // Where its time went: the failed check, and the run by its ticket.
+    let times = env.ok(&["run", "times"]);
+    assert!(times.starts_with("1 finished run, on average "), "{times}");
+    assert!(times.contains("1 x verify-build: run: grep"), "{times}");
+    assert!(times.contains(&format!("{run} PRICE-7")), "{times}");
+
     // Status tells the story.
     let status = env.ok(&["run", "status", &run]);
     assert!(

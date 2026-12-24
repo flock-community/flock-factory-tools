@@ -1,5 +1,7 @@
 //! `factory run …`: start, drive and answer runs in the product repository (DESIGN §3).
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,13 +18,14 @@ use runtime::{
     AnswerSource, AnyPath, CheckPurpose, ConfinedCommands, Confinement, DriveOptions, Driver,
     DriverLock, Error, Event, GitPublisher, GitWorkspace, Isolation, IsolationKind, Item, ItemKind,
     Launcher, NETWORK, NewRun, Outcome, ProgramLauncher, Progress, PsProcesses, QueueFile,
-    RandomIds, Record, RefReview, Rerun, Seams, StartMode, Status, Store, SystemClock,
+    RandomIds, Record, RefReview, Rerun, Seams, StartMode, Status, Store, SystemClock, Times,
     WORKER_TIMEOUT, WaitingAt, WriteRules,
 };
 use serde_json::Value;
 use time::OffsetDateTime;
 
 use crate::items;
+use crate::watch::printable;
 
 /// How often a driver that waits at a gate looks for answers.
 const POLL: Duration = Duration::from_secs(1);
@@ -146,6 +149,13 @@ pub enum RunCommand {
     Status {
         /// The run [default: the only unfinished run, else the last one].
         run: Option<String>,
+    },
+    /// Where the time of the last finished runs went: how long each step took, how long they
+    /// waited for a person, and which checks sent work back.
+    Times {
+        /// How many runs, the latest first.
+        #[arg(long, value_name = "N", default_value_t = 20, value_parser = clap::value_parser!(u16).range(1..))]
+        last: u16,
     },
 }
 
@@ -447,6 +457,7 @@ pub fn run(command: RunCommand) -> ExitCode {
         ),
         RunCommand::Publish { run } => ("publish", publish(run)),
         RunCommand::Status { run } => ("status", status(run)),
+        RunCommand::Times { last } => ("times", times(last.into())),
     };
     match result {
         Ok(code) => ExitCode::from(code),
@@ -1504,6 +1515,107 @@ fn git_user(repo: &Path) -> Result<String, Fail> {
 
 /// How much of the history `run status` shows when no run is named.
 const LAST_EVENTS: usize = 10;
+
+/// The last finished runs that deliver something, the latest first, and where their time went.
+fn times(last: usize) -> Result<u8, Fail> {
+    let repo = product()?;
+    let mut runs = Vec::new();
+    if let Ok(entries) = fs::read_dir(runs_dir(&repo)) {
+        for entry in entries.flatten() {
+            let store = Store::open(entry.path());
+            // One that can't be read is `run status`'s to report.
+            if let Ok(state) = store.state()
+                && state.again.is_none()
+                && let Some(times) = Times::of(&store.events()?)
+            {
+                runs.push((state, times));
+            }
+        }
+    }
+    runs.sort_by(|a, b| b.0.id.cmp(&a.0.id));
+    runs.truncate(last);
+    if runs.is_empty() {
+        return Err(Fail::usage("no run has finished here"));
+    }
+    let count = runs.len() as u64;
+    let average =
+        |of: fn(&Times) -> u64| took(runs.iter().map(|(_, t)| of(t)).sum::<u64>() / count);
+    let mut out = format!(
+        "{count} finished {}, on average {}, of which {} waiting for a person\n\n",
+        if count == 1 { "run" } else { "runs" },
+        average(|t| t.total),
+        average(|t| t.waited)
+    );
+
+    let mut steps: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    let mut back: BTreeMap<&str, u64> = BTreeMap::new();
+    for (_, times) in &runs {
+        for (step, millis) in &times.steps {
+            let sum = steps.entry(step).or_default();
+            *sum = (sum.0 + 1, sum.1 + millis);
+        }
+        for why in &times.sent_back {
+            *back.entry(why).or_default() += 1;
+        }
+    }
+    // Under a second it holds nobody up.
+    steps.retain(|_, (runs, sum)| *sum / *runs >= 1000);
+    let mut steps: Vec<_> = steps.into_iter().collect();
+    steps.sort_by_key(|(_, (_, sum))| Reverse(*sum));
+    let _ = writeln!(
+        out,
+        "{:<32} {:>4} {:>12} {:>12}",
+        "step", "runs", "average", "together"
+    );
+    for (step, (runs, sum)) in steps {
+        let _ = writeln!(
+            out,
+            "{step:<32} {runs:>4} {:>12} {:>12}",
+            took(sum / runs),
+            took(sum)
+        );
+    }
+    out.push_str("Steps can run beside each other, so they don't add up to a run.\n");
+
+    if !back.is_empty() {
+        out.push_str("\nsent work back:\n");
+        let mut back: Vec<_> = back.into_iter().collect();
+        back.sort_by_key(|(_, times)| Reverse(*times));
+        for (why, times) in back {
+            let _ = writeln!(out, "{times:>4} x {}", printable(why));
+        }
+    }
+
+    out.push_str("\nruns:\n");
+    for (state, times) in &runs {
+        let _ = writeln!(
+            out,
+            "  {} {:<12} {:<6} {:>12}, waited {}, sent back {}",
+            state.id,
+            state.ticket.as_deref().unwrap_or("-"),
+            if state.status == Status::Done {
+                "done"
+            } else {
+                "failed"
+            },
+            took(times.total),
+            took(times.waited),
+            times.sent_back.len()
+        );
+    }
+    print!("{out}");
+    Ok(0)
+}
+
+/// A duration as a person compares it.
+fn took(millis: u64) -> String {
+    let seconds = millis / 1000;
+    match seconds {
+        0..60 => format!("{seconds} s"),
+        60..3600 => format!("{} min", (seconds + 30) / 60),
+        _ => format!("{} h {:02} min", seconds / 3600, seconds % 3600 / 60),
+    }
+}
 
 fn status(run: Option<String>) -> Result<u8, Fail> {
     let repo = product()?;

@@ -31,6 +31,7 @@ mod seam;
 mod state;
 mod store;
 mod tickets;
+mod times;
 mod upstream;
 mod worker;
 
@@ -90,5 +91,6 @@ pub use state::{
     rebuild,
 };
 pub use store::{DriverLock, Store};
+pub use times::Times;
 pub use upstream::{Upstream, changed, conflicts, default_branch, holds, same_as};
 pub use worker::{WorkerProcess, find_worker, find_worker_patiently};

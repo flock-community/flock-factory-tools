@@ -549,7 +549,7 @@ fn pre_tool(input: &Input) -> Result<Verdict, String> {
     }
 }
 
-/// Whether a command is one of the three that only read a run, and nothing more: plain words, so
+/// Whether a command is one of the four that only read runs, and nothing more: plain words, so
 /// no part of it can be another command.
 fn only_looks(command: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-');
@@ -557,7 +557,7 @@ fn only_looks(command: &str) -> bool {
     command.chars().all(plain)
         && matches!(
             words[..],
-            ["factory", "watch", ..] | ["factory", "run", "status" | "questions", ..]
+            ["factory", "watch", ..] | ["factory", "run", "status" | "questions" | "times", ..]
         )
 }
 

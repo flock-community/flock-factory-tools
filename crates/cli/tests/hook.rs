@@ -594,6 +594,7 @@ fn the_commands_that_only_look_need_no_permission() {
     };
     for command in [
         "factory run questions".to_string(),
+        "factory run times --last 5".to_string(),
         format!("factory run status {run}"),
         format!("factory watch {run} --until-waiting --skip {run}.1"),
     ] {
