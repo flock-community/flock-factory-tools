@@ -11,6 +11,8 @@ The starter is a small Kotlin app that has everything the factory asks for: test
 cp -r ~/flock-factory/starters/kotlin-gradle ~/my-app && cd ~/my-app && git init -b main
 ```
 
+For a server with a desktop and a web app, copy `starters/kotlin-multiplatform` instead: four modules, with Ktor and Compose. Its `README.md` says what differs.
+
 ## 2. Make it yours
 
 - **`docs/product-brief.md`**: who the product is for, what it does, what it doesn't do. Replace the lines in angle brackets. The factory decides from this, so it is worth ten good minutes.
