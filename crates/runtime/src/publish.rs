@@ -29,6 +29,14 @@ const TITLE_CHARS: usize = 100;
 /// Notes longer than this are cut in the pull request; the events keep them whole.
 const NOTES_CHARS: usize = 200;
 
+/// The longest text GitHub takes for a pull request is 65 536 characters. Counted in bytes here,
+/// which are never fewer, however GitHub counts a character.
+const TEXT_BYTES: usize = 65_536;
+
+/// What a text that was cut ends with.
+const CUT: &str =
+    "\n\nThe rest is left out: GitHub takes no longer text. It is in the run's `result.md`.\n";
+
 /// The pull request's title and its text: the run's result, `result.md`, with what a worker
 /// wrote made harmless on GitHub, where an `@name` would notify someone and a tag could hide
 /// what follows. A person reads the top: the description, what reviews found, the skills asked
@@ -41,24 +49,59 @@ const NOTES_CHARS: usize = 200;
 /// edge conditions chose, every answer with its question and where it came from, the threads a
 /// person closed, and a summary of the review. `found` is `None` when the run's factory can't
 /// be read, which says whose threads are findings.
+///
+/// GitHub refuses a longer text than [`TEXT_BYTES`], so the oldest reports are left out until it
+/// fits: `result.md` has them, and the newest say how the run ended.
 pub fn pull_request(
     state: &RunState,
     records: &[Record],
     review: &str,
     found: Option<&Findings>,
 ) -> (String, String) {
-    let (mut top, record) = body(state, records, review, found, false);
-    // An answer the reader did not give must be seen before they merge.
     let answers = answers(state, records);
-    if !answers.is_empty() {
-        let _ = writeln!(top, "{}\n", answers.trim());
-    }
-    let text = format!(
-        "{}<details>\n<summary>Everything the run did</summary>\n\n{}\n\n</details>\n",
-        harmless(&top),
-        harmless(&record).trim_end()
-    );
+    let parts = |left_out: usize| {
+        let (mut top, record) = body(state, records, review, found, false, left_out);
+        // An answer the reader did not give must be seen before they merge.
+        if !answers.is_empty() {
+            let _ = writeln!(top, "{}\n", answers.trim());
+        }
+        (harmless(&top), harmless(&record).trim_end().to_string())
+    };
+    let folded = |top: &str, record: &str| {
+        format!(
+            "{top}<details>\n<summary>Everything the run did</summary>\n\n{record}\n\n</details>\n"
+        )
+    };
+    let text = (0..=rounds(records).len())
+        .map(|left_out| {
+            let (top, record) = parts(left_out);
+            folded(&top, &record)
+        })
+        .find(|text| text.len() <= TEXT_BYTES)
+        .unwrap_or_else(|| {
+            // Too long without any report: what a person reads gets the room the record leaves.
+            let (top, record) = parts(rounds(records).len());
+            let record = cut(&record, TEXT_BYTES / 4);
+            let top = cut(&top, TEXT_BYTES - folded("", &record).len());
+            folded(&top, &record)
+        });
     (title(state), text)
+}
+
+/// `text` in at most `most` bytes: whole, or cut after a line with [`CUT`] under it. A code block
+/// the cut leaves open is closed.
+fn cut(text: &str, most: usize) -> String {
+    /// Room for the marker that closes a code block.
+    const MARKER: usize = 100;
+    if text.len() <= most {
+        return text.to_string();
+    }
+    let mut end = most.saturating_sub(CUT.len() + MARKER);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let end = text[..end].rfind('\n').unwrap_or(end);
+    closed(&text[..end]) + CUT
 }
 
 /// The run's `result.md`: the pull request's text as the workers wrote it, and in `## Run` what
@@ -69,17 +112,19 @@ pub fn result(
     review: &str,
     found: Option<&Findings>,
 ) -> String {
-    let (top, record) = body(state, records, review, found, true);
+    let (top, record) = body(state, records, review, found, true, 0);
     top + &record
 }
 
-/// The text in two parts: what a person reads, and the record of the run.
+/// The text in two parts: what a person reads, and the record of the run, without the first
+/// `left_out` reports.
 fn body(
     state: &RunState,
     records: &[Record],
     review: &str,
     found: Option<&Findings>,
     published: bool,
+    left_out: usize,
 ) -> (String, String) {
     let own = own(records);
     let records = own.as_slice();
@@ -158,8 +203,19 @@ fn body(
             body.push('\n');
         }
     }
-    // Whole: a ticket run's tickets exist nowhere else.
-    for (index, round) in rounds.iter().enumerate() {
+    let left_out = left_out.min(rounds.len());
+    if left_out > 0 {
+        let (reports, are, they) = match left_out {
+            1 => ("report".to_string(), "is", "It is"),
+            n => (format!("{n} reports"), "are", "They are"),
+        };
+        let _ = writeln!(
+            body,
+            "The first {reports} {are} left out: GitHub takes no longer text. {they} in the run's `result.md`.\n"
+        );
+    }
+    // Each one whole: a ticket run's tickets exist nowhere else.
+    for (index, round) in rounds.iter().skip(left_out).enumerate() {
         if index > 0 {
             body.push('\n');
         }

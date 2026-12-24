@@ -992,3 +992,102 @@ fn the_result_of_a_real_run_lists_denials_minutes_publication_and_every_verdict_
     );
     assert!(!body.contains("Published:"), "{body}");
 }
+
+// ---- a pull request's text that is longer than GitHub takes (storm-review SR-40: 86 408 characters)
+
+/// A run whose `build` ended `rounds` times, each with a report of `length` letters é.
+fn run_with_long_reports(rounds: u64, length: usize) -> (runtime::RunState, Vec<runtime::Record>) {
+    let created = runtime::Event::RunCreated {
+        id: "run-1".into(),
+        factory: runtime::FactoryRef {
+            reference: "f".into(),
+            name: "f".into(),
+            version: "1.0.0".into(),
+            kept: false,
+        },
+        ticket: None,
+        branch: "factory/run-1".into(),
+        started_from: None,
+        input: "An idea.".into(),
+        input_file: None,
+        entry: None,
+        isolation: Default::default(),
+    };
+    let records = (1..=rounds)
+        .flat_map(|round| {
+            let report = format!("Report {round}. {}", "é".repeat(length));
+            [
+                json!({ "at": "2026-12-24T07:00:00Z", "type": "stage-started", "stage": "build",
+                    "worker": "builder", "round": round, "launch": 1, "session": "s",
+                    "mode": "start" }),
+                json!({ "at": "2026-12-24T07:01:00Z", "type": "worker-exited", "stage": "build",
+                    "round": round, "launch": 1, "session": "s", "exit_code": 0,
+                    "is_error": false, "timed_out": false, "cost_usd": 0.5, "turns": 3,
+                    "command_line": null,
+                    "message": "", "outcome": { "status": "done", "summary": report } }),
+            ]
+        })
+        .map(|record| serde_json::from_value(record).unwrap())
+        .collect();
+    (runtime::rebuild([&created]).unwrap(), records)
+}
+
+#[test]
+fn a_text_longer_than_github_takes_leaves_out_the_oldest_reports_and_says_so() {
+    let (state, records) = run_with_long_reports(6, 10_000);
+    let (_, body) = runtime::pull_request(&state, &records, "", None);
+    assert!(body.len() <= 65_536, "{}", body.len());
+    for round in 1..=3 {
+        assert!(!body.contains(&format!("Report {round}.")), "{round}");
+    }
+    for round in 4..=6 {
+        assert!(body.contains(&format!("### `build`, round {round}\n\nReport {round}. éé")));
+    }
+    assert!(
+        body.contains(
+            "The first 3 reports are left out: GitHub takes no longer text. They are in the run's `result.md`.\n"
+        ),
+        "the reader must know"
+    );
+    // Everything else stays: the table has every start, and the text ends as always.
+    assert!(body.contains("| `build`, round 1 | 0.50 | 3 |"));
+    assert!(body.contains("\n## Checks\n") && body.contains("\n## Review\n"));
+    assert!(body.ends_with("\n\n</details>\n"));
+
+    let result = runtime::result(&state, &records, "", None);
+    for round in 1..=6 {
+        assert!(result.contains(&format!("Report {round}. éé")), "{round}");
+    }
+    assert!(!result.contains("left out"));
+}
+
+#[test]
+fn a_text_that_fits_leaves_nothing_out() {
+    let (state, records) = run_with_long_reports(6, 5_000);
+    let (_, body) = runtime::pull_request(&state, &records, "", None);
+    assert!(body.contains("Report 1. éé") && !body.contains("left out"));
+}
+
+#[test]
+fn a_text_too_long_without_any_report_is_cut_and_keeps_its_form() {
+    let (mut state, records) = run_with_long_reports(2, 100);
+    let summary = format!("Read this first.\n\n```\n{}```\n", "é<b>\n".repeat(20_000));
+    state.summaries.push(runtime::Summary {
+        stage: "merge".into(),
+        round: 1,
+        summary,
+    });
+    let (_, body) = runtime::pull_request(&state, &records, "", None);
+    assert!(body.len() <= 65_536, "{}", body.len());
+    assert!(body.starts_with("## Summary\n\nRead this first.\n"));
+    // The code block that was cut is closed, so what follows is read as text.
+    assert!(
+        body.contains(
+            "\n```\n\nThe rest is left out: GitHub takes no longer text. It is in the run's `result.md`.\n"
+        ),
+        "{}",
+        &body[body.len() - 400..]
+    );
+    assert!(body.contains("<summary>Everything the run did</summary>"));
+    assert!(body.ends_with("\n\n</details>\n"));
+}
