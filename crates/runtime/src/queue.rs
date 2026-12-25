@@ -220,6 +220,15 @@ impl Queue {
         })
     }
 
+    /// Whether `key` no longer holds `ticket` back. A ticket split from `key`, which kept its own
+    /// key, waits for `key` alone: it is one of those made from it, so it would wait for itself.
+    fn lets(&self, ticket: &Ticket, key: &str) -> bool {
+        match self.ticket(key) {
+            Some(other) if other.made.contains(&ticket.key) => other.end == Some(End::Merged),
+            _ => self.settled(key),
+        }
+    }
+
     /// What `ticket` still waits for. Two refinements from the same commit would give their
     /// tickets and decisions the same numbers, so one waits for the merge of the other.
     fn waits_for(&self, ticket: &Ticket) -> Vec<String> {
@@ -230,7 +239,7 @@ impl Queue {
         let build_after = ticket.build_after.iter().filter(|_| !ticket.refines);
         let after = ticket.after.iter().chain(build_after);
         after
-            .filter(|key| !self.settled(key))
+            .filter(|key| !self.lets(ticket, key))
             .chain(refined.map(|other| &other.key))
             .cloned()
             .collect()
@@ -534,6 +543,22 @@ mod tests {
             stand(&queue, queue.ticket("J-6").unwrap(), None),
             Stand::Next
         );
+    }
+
+    #[test]
+    fn what_was_split_from_a_ticket_waits_for_that_ticket_and_not_for_itself() {
+        let mut queue = queue(&[("SR-50", &[]), ("SR-51", &["SR-50"])]);
+        let written = ["SR-50", "SR-75", "SR-76"].map(|key| ticket(key, &[]));
+        queue.made("SR-50", written.to_vec());
+        let waits = |on: &str| Stand::Waits(vec![on.into()]);
+        let of = |queue: &Queue, key: &str| stand(queue, queue.ticket(key).unwrap(), None);
+        assert_eq!(of(&queue, "SR-75"), waits("SR-50"));
+
+        for (merged, next) in [("SR-50", "SR-75"), ("SR-75", "SR-76"), ("SR-76", "SR-51")] {
+            assert_eq!(of(&queue, "SR-51"), waits("SR-50"));
+            queue.ticket_mut(merged).unwrap().end = Some(End::Merged);
+            assert_eq!(of(&queue, next), Stand::Next, "after {merged}");
+        }
     }
 
     #[test]
