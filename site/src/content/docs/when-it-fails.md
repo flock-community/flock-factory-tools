@@ -22,6 +22,7 @@ factory run status <run>
 | A check fails before anything was built | `factory doctor`. It is your machine or your project, not the ticket. |
 | `the networkPolicy refused <host>` | The build wanted to download something from a place that isn't allowed. Run the build once yourself, and `factory queue again <ticket>`. If it's a package registry you need, add it under `networkPolicy` in the factory's `factory.yaml`. |
 | It failed three times and asks you | Read the failure in `factory run questions`. Often the ticket is unclear or too big: stop, and split it. |
+| You see that a ticket is too big for one run | `factory queue split <ticket>` has it split first, and you approve the smaller tickets. |
 | A ticket failed, or you closed its pull request | `factory queue again <ticket>` builds it again. `factory queue remove <ticket>` drops it. |
 | A reviewer is wrong | `factory run close <thread> wontfix "<why>"`. The ids are in `factory run status <run>`. |
 | The pull request is missing | `factory run publish <run>`. |

@@ -77,6 +77,14 @@ pub enum QueueCommand {
         /// The ticket.
         key: String,
     },
+    /// Have a ticket split into smaller ones before it is built: you see that it is too big for
+    /// one run. You approve the tickets, as with an idea.
+    ///
+    /// Exit codes: 0 done; 1 refused: its run goes on, or it is merged.
+    Split {
+        /// The ticket.
+        key: String,
+    },
     /// Work through the queue, in the foreground until Ctrl-C.
     ///
     /// Every ticket starts from the latest default branch of `origin`. A run that waits for you
@@ -131,6 +139,10 @@ pub fn run(command: QueueCommand) -> ExitCode {
         QueueCommand::Again { key } => (
             "again",
             no_worker().and_then(|()| change(&key, "will be built again", Queue::again)),
+        ),
+        QueueCommand::Split { key } => (
+            "split",
+            no_worker().and_then(|()| change(&key, "will be split", Queue::split_first)),
         ),
         QueueCommand::Run(args) => ("run", human().and_then(|()| work(&args))),
     };
@@ -291,6 +303,7 @@ fn line(ticket: &Ticket, stand: &Stand, seen: Option<&Seen>) -> String {
             "waits its turn, to be split: it ran past the time limit in `{}`",
             ticket.outgrew.as_deref().unwrap_or_default()
         ),
+        Stand::Next if ticket.split => "waits its turn, to be split: you asked for it".to_string(),
         Stand::Next => "waits its turn".to_string(),
         Stand::Building => {
             let stages = seen.map(|seen| seen.look.run.current.join(", "));
@@ -781,7 +794,7 @@ impl Runner<'_> {
                 None => factory.tickets.is_some(),
             };
             self.with(&ticket.key, |ticket| {
-                ticket.refines = refines || ticket.outgrew.is_some();
+                ticket.refines = refines || ticket.outgrew.is_some() || ticket.split;
                 if let Some(text) = own {
                     ticket.input = text;
                 }
@@ -835,6 +848,13 @@ impl Runner<'_> {
                  and reviewed on its own, so keep together what works on the same part of the \
                  product: a split into two to four is usual. What was built is not merged; it is on the branch \
                  `factory/{run}`.\n",
+                input.trim_end()
+            ),
+            _ if refines && ticket.split => format!(
+                "{}\n\n---\n\nThis is ticket {key}. A person judged it too big for one run: split it \
+                 into as few tickets as will each fit well within one, the first under the key \
+                 {key}. Every ticket is built, checked and reviewed on its own, so keep together \
+                 what works on the same part of the product: a split into two to four is usual.\n",
                 input.trim_end()
             ),
             _ => input,

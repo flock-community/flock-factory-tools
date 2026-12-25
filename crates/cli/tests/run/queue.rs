@@ -626,3 +626,49 @@ fn a_ticket_that_runs_past_the_time_limit_is_split_and_not_tried_again() {
     assert_eq!(halved["outgrew"], Value::Null);
     assert_eq!(env.state(&env.run_of("P-1"))["ticket"], "P-1");
 }
+
+#[test]
+fn a_person_has_a_ticket_split_before_it_is_built() {
+    let env = env("queue-split");
+    env.plays(json!({
+        "choice:start": [choice("ticket")[0]],
+        "ticket": [{ "write": {
+            "docs/tickets/P-1.md": ticket("The first half"),
+            "docs/tickets/P-3.md": ticket("The other half"),
+        } }],
+    }));
+    env.add("P-1", &[]);
+    env.add("P-2", &["--after", "P-1"]);
+
+    let out = env.ok(&["queue", "split", "P-1"]);
+    assert!(out.contains("P-1 will be split"), "{out}");
+    let out = env.ok(&["queue", "list"]);
+    assert!(
+        out.contains("P-1 waits its turn, to be split: you asked for it"),
+        "{out}"
+    );
+
+    env.work(4);
+    let run = env.run_of("P-1");
+    let state = env.state(&run);
+    assert_eq!(state["ticket"], Value::Null, "it is not built as it is");
+    let input = state["input"].as_str().unwrap();
+    for part in [
+        "Price P-1",
+        "too big for one run",
+        "the first under the key P-1",
+    ] {
+        assert!(input.contains(part), "{part}: {input}");
+    }
+    assert!(!input.contains("time limit in"), "nothing ran: {input}");
+    let gate = env.wait_item(&run, "gate", "ticket");
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    env.work(0);
+    env.merge(&run, "--no-ff");
+
+    env.plays(plays(OWN_FILE));
+    let out = env.work(4).stdout;
+    assert!(out.contains("P-3 waits until P-1 is merged"), "{out}");
+    assert_eq!(env.queued("P-1")["split"], Value::Null);
+    assert_eq!(env.state(&env.run_of("P-1"))["ticket"], "P-1");
+}
