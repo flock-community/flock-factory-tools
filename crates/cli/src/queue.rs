@@ -830,8 +830,10 @@ impl Runner<'_> {
         let input = match (&ticket.outgrew, ticket.earlier.last()) {
             (Some(stage), Some(run)) if refines => format!(
                 "{}\n\n---\n\nThis is ticket {key}. Building it ran past the time limit in `{stage}`, so \
-                 it is too big for one run: split it into tickets that are each much smaller, \
-                 the first under the key {key}. What was built is not merged; it is on the branch \
+                 it is too big for one run: split it into as few tickets as will each fit well \
+                 within that limit, the first under the key {key}. Every ticket is built, checked \
+                 and reviewed on its own, so keep together what works on the same part of the \
+                 product: a split into two to four is usual. What was built is not merged; it is on the branch \
                  `factory/{run}`.\n",
                 input.trim_end()
             ),

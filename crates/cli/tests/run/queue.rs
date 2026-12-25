@@ -605,7 +605,12 @@ fn a_ticket_that_runs_past_the_time_limit_is_split_and_not_tried_again() {
     let state = env.state(&run);
     assert_eq!(state["ticket"], Value::Null);
     let input = state["input"].as_str().unwrap();
-    for part in ["Price P-1", "time limit", &format!("factory/{old}")] {
+    for part in [
+        "Price P-1",
+        "time limit",
+        "as few tickets as",
+        &format!("factory/{old}"),
+    ] {
         assert!(input.contains(part), "{part}: {input}");
     }
     let gate = env.wait_item(&run, "gate", "ticket");
