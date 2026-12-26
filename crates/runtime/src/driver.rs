@@ -606,8 +606,9 @@ impl<'a> Driver<'a> {
         self.seams.review.append(&event).map_err(seam("review"))
     }
 
-    /// Open Factory Profile §5: the factory's tag definitions, before any worker starts, and
-    /// the runtime's own `catcher/*` for a factory with a stage that uses them (§14). What
+    /// Open Factory Profile §5: the factory's tag definitions, before any worker starts, those of
+    /// the core tags only its analysers use, and the runtime's own `catcher/*` for a factory with a
+    /// stage that uses them (§14). What
     /// the log defines stays as it is, so a driver that died halfway writes only the rest, and a
     /// rerun what is new in its factory: ORF lets no tag change its meaning.
     fn define_tags(&self) -> Result<(), Error> {
@@ -622,6 +623,27 @@ impl<'a> Driver<'a> {
                 definition
             })
             .collect();
+        // An analyser may write a core tag the factory says nothing about: whoever first uses a tag
+        // defines it, or a reader of the log warns.
+        let mut core: Vec<&String> = self
+            .factory
+            .analysers
+            .iter()
+            .flat_map(|analyser| &analyser.tags)
+            .filter(|id| {
+                !self
+                    .factory
+                    .tags
+                    .iter()
+                    .any(|tag| tag.raw["id"] == id.as_str())
+            })
+            .collect();
+        core.sort();
+        core.dedup();
+        definitions.extend(core.into_iter().filter_map(|id| {
+            let meaning = orf::core_tag_meaning(id)?;
+            Some(json!({ "id": id, "description": meaning }))
+        }));
         if self.factory.blueprint.stages.iter().any(|s| s.classify) {
             definitions.extend(
                 Catcher::ALL.map(|c| json!({ "id": c.tag(), "description": findings::meaning(c) })),

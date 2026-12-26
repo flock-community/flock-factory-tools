@@ -3742,6 +3742,16 @@ fn coverage_of_the_changed_lines_decides_whether_the_worker_starts() {
         let events = log.iter();
         events.filter(|e| e["actor"]["name"] == name).collect()
     };
+    // A reader finds in the log what each tag means, also one the factory did not define.
+    for (id, meaning) in [
+        ("untested", "No test covers this"),
+        ("attention", "How much a reviewer should look at this"),
+    ] {
+        let defined = log.iter().filter(|e| e["type"] == "define_tag");
+        let defined: Vec<_> = defined.filter(|e| e["tag"]["id"] == id).collect();
+        assert_eq!(defined.len(), 1, "{id}");
+        assert_eq!(defined[0]["tag"]["description"], meaning);
+    }
     let coverage = by("coverage");
     assert_eq!(coverage.len(), 4, "one hunk and the diff, at two heads");
     let head = coverage[0]["comment"]["tags"][0]["head"].as_str().unwrap();

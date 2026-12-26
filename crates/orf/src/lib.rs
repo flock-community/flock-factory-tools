@@ -32,4 +32,4 @@ pub use reading::{
 pub use refstore::{RefError, RefLog, Snapshot};
 pub use rule::{Diagnostic, Rule, Severity};
 pub use schema::{validate_event_schema, validate_view_schema};
-pub use view::{CORE_TAGS, validate_view};
+pub use view::{CORE_TAGS, core_tag_meaning, validate_view};

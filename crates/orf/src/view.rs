@@ -19,6 +19,26 @@ pub const CORE_TAGS: [&str; 7] = [
     "unexamined",
 ];
 
+/// What the core tag `id` means, in the words of the spec's table; none for another tag.
+pub fn core_tag_meaning(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "assumption" => "The author chose something the request does not say",
+        "untested" => "No test covers this",
+        "attention" => "How much a reviewer should look at this",
+        "risk" => "How carefully a person should read this",
+        "confidence" => "How sure its author is of what the item says",
+        "noise" => "How little this added for its reader",
+        "unexamined" => "Whoever applied it did not look at this",
+        _ => return None,
+    })
+}
+
+#[test]
+fn every_core_tag_has_a_meaning() {
+    assert!(CORE_TAGS.iter().all(|id| core_tag_meaning(id).is_some()));
+    assert_eq!(core_tag_meaning("perf/slow"), None);
+}
+
 // The ✓ rows of the spec's Comments table.
 const ROOT_ONLY: [&str; 10] = [
     "review_id",
