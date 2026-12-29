@@ -15,6 +15,12 @@ And for everything about one run:
 factory run status <run>
 ```
 
+What the agent of a stage did, up to where it stopped:
+
+```bash
+factory logs <run> <stage>
+```
+
 | What happened | What to do |
 |---|---|
 | The terminal closed, or the machine restarted | `factory queue run`. The step it was in starts again; everything before it is kept. |
@@ -29,9 +35,11 @@ factory run status <run>
 
 ## Where to look
 
-Everything of a run is in `.factory/runs/<run>/` in your project. `result.md` is the summary, `checks/` has the output of the builds, and `events.jsonl` every step.
+Everything of a run is in `.factory/runs/<run>/` in your project. `result.md` is the summary, `checks/` has the output of the builds, `events.jsonl` every step, and `workers/` what each agent was given and printed.
 
 ## Disk
+
+The agents' logs [keep themselves small](../follow/#what-an-agent-does).
 
 The copy of your project that a run works in is removed when it's done. A run that failed keeps it, so you can look. When you no longer need it, use its own id:
 

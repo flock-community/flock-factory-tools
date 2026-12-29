@@ -39,6 +39,12 @@ Do the first one small. One idea, one or two examples.
 factory queue list
 ```
 
+To [follow a run](../follow/) stage by stage:
+
+```bash
+factory flow
+```
+
 The first five tickets on the starter took 4 to 9 minutes each. On a bigger project it was 10 to 30, because builds are slower.
 
 ### In Orca
