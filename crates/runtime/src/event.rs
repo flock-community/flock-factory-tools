@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::confine::Isolation;
 use crate::documents::StartDocuments;
-use crate::seam::{Denial, Publication};
+use crate::seam::{Denial, Publication, Tokens};
 use crate::state::{
     Again, AnswerSource, Cause, ClosedThread, DriveOptions, FactoryRef, Item, ItemKind, Outcome,
 };
@@ -21,6 +21,13 @@ pub struct Record {
     /// What happened.
     #[serde(flatten)]
     pub event: Event,
+}
+
+impl Record {
+    /// [`Record::at`] in milliseconds since the epoch; `None` when it can't be read.
+    pub fn at_millis(&self) -> Option<u64> {
+        crate::times::millis(&self.at)
+    }
 }
 
 /// How a stage's worker is launched.
@@ -210,6 +217,9 @@ pub enum Event {
         cost_usd: Option<f64>,
         /// The result's turns.
         turns: Option<u64>,
+        /// The result's tokens; absent in runs from before they were recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens: Option<Tokens>,
         /// The worker's own wall-clock run time; a batch's exits are recorded together, so the
         /// records' times cannot tell parallel starts apart.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -382,6 +392,9 @@ pub enum Event {
         cost_usd: Option<f64>,
         /// The result's turns.
         turns: Option<u64>,
+        /// The result's tokens; absent in runs from before they were recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens: Option<Tokens>,
         /// The worker's own wall-clock run time; a batch's exits are recorded together, so the
         /// records' times cannot tell parallel starts apart.
         #[serde(default, skip_serializing_if = "Option::is_none")]

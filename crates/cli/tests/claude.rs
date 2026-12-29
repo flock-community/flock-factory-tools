@@ -294,7 +294,7 @@ fn flags(env: &Env, worker: &str, tools: &str, model: &str, schema: &Value) -> V
     .map(|s| s.to_string())
     .collect();
     flags.push(schema.to_string());
-    flags.extend(["--output-format", "json"].map(String::from));
+    flags.extend(["--output-format", "stream-json", "--verbose"].map(String::from));
     flags
 }
 
@@ -470,6 +470,139 @@ fn a_worker_past_its_tokens_is_stopped_while_it_works_and_has_failed() {
     assert!(result.error.unwrap().contains("more than 801 tokens"));
     let args = argv(&env.calls("builder")[0]);
     assert!(args.iter().any(|arg| arg == "stream-json"), "{args:?}");
+}
+
+#[test]
+fn what_a_worker_prints_is_kept_for_its_owner_and_its_tokens_are_read() {
+    let env = Env::new("output");
+    env.synced_in_process();
+    let said = |text: &str| json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": text }] } });
+    let usage = json!({
+        "input_tokens": 3,
+        "cache_creation_input_tokens": 700,
+        "cache_read_input_tokens": 9000,
+        "output_tokens": 50,
+    });
+    env.plays(json!({ "builder": [
+        { "stream": [said("first")], "result": { "usage": usage } },
+        // Killed in the middle: what it said last is no result.
+        { "stream": [said("second")], "stdout": "", "exit": 143 },
+    ] }));
+    let request = env.request("builder", Purpose::Stage, None);
+    let launcher = env.launcher(Limits::default());
+
+    let tokens = launcher.launch(&request).tokens.unwrap();
+    assert_eq!((tokens.input, tokens.cache_write), (3, 700));
+    assert_eq!((tokens.cache_read, tokens.output), (9000, 50));
+    let killed = launcher.launch(&request);
+    assert_eq!((killed.exit_code, killed.tokens), (143, None));
+    let error = killed.error.unwrap();
+    assert!(
+        error.starts_with("Claude Code printed no result"),
+        "{error}"
+    );
+
+    let log = request.dir.join(runtime::OUTPUT);
+    let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&log).unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o600);
+    let kinds: Vec<Value> = fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["type"].clone())
+        .collect();
+    assert_eq!(kinds, ["assistant", "result", "assistant"]);
+}
+
+/// From the events of a run and the output of its agents to what a person reads of them.
+#[test]
+fn stats_and_logs_show_what_the_agents_of_a_run_did() {
+    let env = Env::new("stats");
+    env.synced();
+    let run = env
+        .ok(&["run", "start", fixture().to_str().unwrap(), "--idea", "x"])
+        .trim()
+        .to_string();
+    let none = env.factory(&["stats"]);
+    assert_eq!(none.0, 2, "{none:?}");
+    let limit = json!({ "exit": 1, "result": {
+        "is_error": true, "terminal_reason": "api_error", "structured_output": null,
+    } });
+    env.script_with(json!({ "plays": {
+        "choice:foreman": [{ "result": {
+            "structured_output": { "choice": "define" },
+            "usage": { "input_tokens": 1500, "output_tokens": 20 },
+        } }],
+        "writer": [{ "stream": [
+            { "type": "assistant", "message": { "content": [
+                { "type": "text", "text": "I write \u{1b}[2J the ticket" },
+                { "type": "tool_use", "name": "Bash", "input": { "command": "ls" } },
+            ] } },
+        ], "exit": limit["exit"], "result": limit["result"] }],
+    } }));
+    assert_eq!(env.factory(&["run", "drive", "--no-wait", &run]).0, 3);
+
+    let shown = env.ok(&["logs", "define"]);
+    assert_eq!(
+        shown.lines().take(2).collect::<Vec<_>>(),
+        ["I write \u{fffd}[2J the ticket", "→ Bash: ls"],
+        "{shown}"
+    );
+    assert_eq!(shown, env.ok(&["logs", &run, "define", "--follow"]));
+    let json = env.ok(&["logs", &run, "define", "--json"]);
+    assert!(json.starts_with('{') && json.lines().count() == 2, "{json}");
+    let (code, _, stderr) = env.factory(&["logs", &run, "build"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("these have: define"), "{stderr}");
+
+    let stats: Value = serde_json::from_str(&env.ok(&["stats", &run, "--json"])).unwrap();
+    let agents = stats["agents"].as_array().unwrap();
+    let names: Vec<&Value> = agents.iter().map(|agent| &agent["name"]).collect();
+    assert_eq!(names, ["foreman", "writer"]);
+    assert_eq!(agents[0]["tokens"]["input"], 1500);
+    assert_eq!(agents[1]["tokens"], Value::Null);
+    assert_eq!(stats["stages"][0]["name"], "(choosing)");
+    let tables = env.ok(&["stats", &run]);
+    assert!(
+        tables.contains("1.5k") && tables.contains("together"),
+        "{tables}"
+    );
+    let csv = env.ok(&["stats", &run, "--csv"]);
+    let columns = |line: &str| line.matches(',').count();
+    let head = columns(csv.lines().next().unwrap());
+    assert!(csv.lines().all(|line| columns(line) == head), "{csv}");
+
+    let output = env.run_dir(&run).join("workers/define-1");
+    fs::remove_file(output.join(runtime::OUTPUT)).unwrap();
+    let (code, _, stderr) = env.factory(&["logs", &run, "define"]);
+    assert_eq!(
+        (code, stderr.as_str()),
+        (1, "factory logs: no output was recorded\n")
+    );
+    fs::write(output.join(runtime::OUTPUT_REMOVED), "").unwrap();
+    let (_, _, stderr) = env.factory(&["logs", &run, "define"]);
+    assert!(stderr.contains("removed to save space"), "{stderr}");
+
+    // A second run: now there is a list of them.
+    let other = env
+        .ok(&[
+            "run",
+            "start",
+            fixture().to_str().unwrap(),
+            "--idea",
+            "y",
+            "--ticket",
+            "SR-2",
+        ])
+        .trim()
+        .to_string();
+    assert_ne!(run, other);
+    let list = env.ok(&["flow"]);
+    assert!(
+        list.starts_with("2 runs going on, 0 tickets besides"),
+        "{list}"
+    );
+    assert!(list.contains("SR-2"), "{list}");
+    assert!(env.ok(&["flow", &run]).contains("define"));
 }
 
 #[test]

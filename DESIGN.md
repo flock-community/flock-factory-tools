@@ -98,6 +98,9 @@ Without `<run>`: the only unfinished one; `publish` and `status` then take the l
 | `run status [<run>]` | Without a run named: state, cost, the last 10 events and what waits, to fit a session's context. With it, everything. Says when nobody drives the run and how to go on, and what of a `done` run is not published and why |
 | `run times [--last <n>]` | Where the time of the last finished runs went (20 unless told otherwise): each step's average and sum, how long they waited for a person, and which checks sent work back |
 | `factory watch [<run>] [--until-waiting] [--skip <id>…]` | Follows one run or every unfinished one and changes nothing: each event, with a bell and a desktop notification when something waits or a run ends. `--until-waiting`, for an agent, is silent until something waits, a run ends or its driver is gone, then says which and exits 0, since Claude Code shows any other exit of a background command as "failed". It waits for a run that was never driven. `--skip` leaves out an item the person put off. Refused in a worker |
+| `factory flow [<run>] [--timeline] [--all] [--once]` | The run's stages as a list that follows it on a terminal: worker, state, round and time, stages that run beside each other bracketed, the route not taken left out. Its keys: a timeline, the numbers of `stats`, a stage's log. A stage's time is its worker, analysers and checks over all rounds, never a person's. Exits of stages beside each other are recorded together, so that one has ended is seen by its `pid` file. Without a run named, and with several going on or tickets waiting: the list of those. With `--factory <dir>`: the stages of a factory and where each can lead. Changes nothing; refused in a worker, as are the next two |
+| `factory stats [<run>] [--last <n>] [--json \| --csv]` | Per agent and per stage: starts, failures, time, cost, turns and tokens; per stage also rounds, check time and what sent work back. Of one run, or of the last 20 finished ones. Counted from the events, which are the only place the numbers are kept; one that was not recorded is no 0 |
+| `factory logs [<run>] <stage> [--round <n>] [--follow] [--json]` | What the stage's agent said and did, from its `output.jsonl` |
 
 `run questions` and `run answer` are the only way in for answers; the control room is a thin layer over them.
 
@@ -198,8 +201,8 @@ The runtime starts each worker in the run's worktree with its input on stdin. Ev
 | `--append-system-prompt-file` | Its prompt, with the required skills whole and the others listed by name |
 | `--strict-mcp-config`, `--mcp-config` | Only the `mcpServers` of the factory and the worker |
 | `--json-schema` | The worker result's schema (3); the answer comes back as `structured_output` |
-| `--output-format json` | One result, with the denials, turns and cost |
-| `--output-format stream-json --verbose --include-partial-messages` | Instead, only with `maxTokens` in `x-limits`: Claude Code has no option for tokens, so the launcher counts them as they are printed, and stops the worker past the limit. The last line is the same result |
+| `--output-format stream-json --verbose` | Each message as it comes, kept as `output.jsonl` (see below). The last line is the result, with the denials, turns, tokens and cost |
+| `--include-partial-messages` | Only with `maxTokens` in `x-limits`: Claude Code has no option for tokens, so the launcher counts them as they are printed, and stops the worker past the limit |
 | `--max-turns`, `--max-budget-usd` | The limits per start (3). Claude Code has no time limit, so the runtime keeps one |
 | `--session-id <uuid>` | New for every launch, since Claude Code refuses an id that exists, and recorded: `claude --resume <id>` opens any worker's session afterwards |
 | `--resume <session-id>` | Instead of `--session-id`, after questions: the same session goes on, with your answers on stdin |
@@ -208,7 +211,9 @@ The runtime starts each worker in the run's worktree with its input on stdin. Ev
 
 The environment adds `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (no usage reports or update checks), `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (only add-ons carry text from one run to the next, profile §9), `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (a headless session that ends its turn to wait for a background command has to hand in its result at once) and `BASH_DEFAULT_TIMEOUT_MS=1800000` with `BASH_MAX_TIMEOUT_MS=1800000` (so a slow check is waited for, up to half an hour; the default alone does not lift the ten minutes a worker may ask for itself). The rest of its environment is the confinement's (8).
 
-The runtime reads, in this order: the exit code; whether stdout is one JSON object (a refused session id or a SIGTERM leaves it empty); `is_error` and `subtype`; `structured_output`, which can be `null` on `success` and is then a failure. A worker past its time limit gets SIGINT first, which still yields a result; then its process tree is ended, since Claude Code runs shell commands in process groups of their own. bubblewrap passes no signal on, so the SIGINT goes to the program inside.
+**`output.jsonl`**, in the worker's directory, is all a worker printed, over every launch of its round. It can hold code and secrets, so only you can read it, and like all of `.factory/` it is never committed. All runs of a project together keep 2 GB, or what `FACTORY_LOGS_GB` says: when a drive ends, the oldest finished runs lose theirs first, and `output.removed` says so. A run that is not over keeps its own, whatever it takes, and events are never removed. A `--launcher` program has none.
+
+The runtime reads, in this order: the exit code; whether the last line of stdout is a result (a refused session id or a SIGTERM leaves none); `is_error` and `subtype`; `structured_output`, which can be `null` on `success` and is then a failure. A worker past its time limit gets SIGINT first, which still yields a result; then its process tree is ended, since Claude Code runs shell commands in process groups of their own. bubblewrap passes no signal on, so the SIGINT goes to the program inside.
 
 ### What a worker may do
 

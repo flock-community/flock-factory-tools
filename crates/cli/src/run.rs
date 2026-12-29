@@ -1241,6 +1241,7 @@ pub(crate) fn drive_store(
     driving: &Driving<'_>,
 ) -> Result<(Progress, runtime::RunState), Fail> {
     let how = &args.how;
+    let max_logs = max_logs()?;
     let factory = load(&store.factory_dir(state), 2)?;
     let limits = how.limits(state.options.as_ref(), factory.limits);
     let (launcher, write_rules) = workers(command, how, &limits, repo, &factory, &store, state)?;
@@ -1290,7 +1291,23 @@ pub(crate) fn drive_store(
     } else {
         driver.drive_while(&mut wait)?
     };
+    if let Err(error) = runtime::trim_logs(&runs_dir(repo), max_logs) {
+        eprintln!("factory run {command}: can't remove old agent logs: {error}");
+    }
     Ok((progress, driver.state().clone()))
+}
+
+/// What the agents' outputs of all runs of a project may take together, in bytes.
+fn max_logs() -> Result<u64, Fail> {
+    const NAME: &str = "FACTORY_LOGS_GB";
+    let Some(given) = std::env::var_os(NAME) else {
+        return Ok(2_000_000_000);
+    };
+    let gb = given.to_str().and_then(|text| text.parse::<f64>().ok());
+    match gb.filter(|gb| gb.is_finite() && *gb >= 0.0) {
+        Some(gb) => Ok((gb * 1e9) as u64),
+        None => Err(Fail::usage(format!("{NAME} takes a number of gigabytes"))),
+    }
 }
 
 /// DESIGN §3 rule 11: a done run whose branch, review or pull request is not on the remote
@@ -1608,7 +1625,7 @@ fn times(last: usize) -> Result<u8, Fail> {
 }
 
 /// A duration as a person compares it.
-fn took(millis: u64) -> String {
+pub(crate) fn took(millis: u64) -> String {
     let seconds = millis / 1000;
     match seconds {
         0..60 => format!("{seconds} s"),
@@ -1933,6 +1950,11 @@ fn json_word(value: &impl serde::Serialize) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default()
+}
+
+/// A run's status in the word `run.json` has for it.
+pub(crate) fn status_word(run: &runtime::RunState) -> String {
+    json_word(&run.status)
 }
 
 fn node(stage: &Option<String>) -> &str {
@@ -2295,7 +2317,7 @@ fn resumed(stages: &[String], waiting: &[WaitingAt]) -> String {
 /// Characters of an answer's notes on its `item-answered` line; the events keep them whole.
 const NOTES_CHARS: usize = 200;
 
-fn cut(text: &str, chars: usize) -> String {
+pub(crate) fn cut(text: &str, chars: usize) -> String {
     if text.chars().count() > chars {
         text.chars().take(chars - 1).collect::<String>() + "…"
     } else {

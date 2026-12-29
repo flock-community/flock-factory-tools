@@ -185,6 +185,33 @@ pub struct Answered {
     pub notes: Option<String>,
 }
 
+/// The tokens a session used, as the provider bills them.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct Tokens {
+    /// Read, and in no cache.
+    pub input: u64,
+    /// Read for the first time and put in the cache.
+    pub cache_write: u64,
+    /// Read again from the cache.
+    pub cache_read: u64,
+    /// Written.
+    pub output: u64,
+}
+
+impl std::ops::Add for Tokens {
+    type Output = Tokens;
+
+    fn add(self, other: Tokens) -> Tokens {
+        Tokens {
+            input: self.input + other.input,
+            cache_write: self.cache_write + other.cache_write,
+            cache_read: self.cache_read + other.cache_read,
+            output: self.output + other.output,
+        }
+    }
+}
+
 /// How a worker ended.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct LaunchResult {
@@ -205,6 +232,9 @@ pub struct LaunchResult {
     /// How many turns it took.
     #[serde(default)]
     pub turns: Option<u64>,
+    /// The tokens it used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<Tokens>,
     /// How long the session ran, in milliseconds, as the worker reported it.
     #[serde(default)]
     pub millis: Option<u64>,

@@ -34,23 +34,9 @@ impl Times {
             .find(|r| matches!(r.event, Event::RunDone | Event::RunFailed { .. }))?;
         let ended = millis(&ended.at)?;
         times.total = ended.saturating_sub(began);
-        let mut open: Vec<&str> = Vec::new();
-        let mut since = 0;
+        times.waited = waited(records, ended);
         for record in records {
             match &record.event {
-                Event::ItemOpened(item) => {
-                    if open.is_empty() {
-                        since = millis(&record.at)?;
-                    }
-                    open.push(&item.id);
-                }
-                Event::ItemAnswered { id, .. } => {
-                    let waited = !open.is_empty();
-                    open.retain(|o| o != id);
-                    if waited && open.is_empty() {
-                        times.waited += millis(&record.at)?.saturating_sub(since);
-                    }
-                }
                 Event::WorkerExited {
                     stage,
                     round,
@@ -86,9 +72,6 @@ impl Times {
                 _ => {}
             }
         }
-        if !open.is_empty() {
-            times.waited += ended.saturating_sub(since);
-        }
         Some(times)
     }
 
@@ -100,7 +83,36 @@ impl Times {
     }
 }
 
-fn millis(at: &str) -> Option<u64> {
+/// How long a gate, question or escalation was open, up to `until`: items open together are waited
+/// for once.
+pub(crate) fn waited(records: &[Record], until: u64) -> u64 {
+    let mut open: Vec<&str> = Vec::new();
+    let (mut since, mut waited) = (0, 0);
+    for record in records {
+        let at = millis(&record.at).unwrap_or(since);
+        match &record.event {
+            Event::ItemOpened(item) => {
+                if open.is_empty() {
+                    since = at;
+                }
+                open.push(&item.id);
+            }
+            Event::ItemAnswered { id, .. } if !open.is_empty() => {
+                open.retain(|o| o != id);
+                if open.is_empty() {
+                    waited += at.saturating_sub(since);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !open.is_empty() {
+        waited += until.saturating_sub(since);
+    }
+    waited
+}
+
+pub(crate) fn millis(at: &str) -> Option<u64> {
     let at = OffsetDateTime::parse(at, &Rfc3339).ok()?;
     u64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok()
 }

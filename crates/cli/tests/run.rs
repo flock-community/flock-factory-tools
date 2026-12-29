@@ -4264,6 +4264,49 @@ fn watch_for_a_person_follows_a_run_to_its_end() {
     assert!(after.stdout.starts_with(&format!("run {run}: done")));
 }
 
+/// The list beside a run: what waits, what ended, and nothing written to a pipe but text.
+#[test]
+fn flow_shows_where_a_run_is_and_changes_nothing() {
+    let env = Env::new("flow");
+    let none = env.run(&["flow"]);
+    assert_eq!(none.code, 2);
+    assert!(none.stderr.contains("--factory"), "{}", none.stderr);
+    let stages = env.ok(&["flow", "--factory", env.factory.to_str().unwrap()]);
+    assert!(stages.contains("· ticket"), "{stages}");
+
+    env.plays(json!({
+        "choice:start": choice("ticket"),
+        "ticket": [asks(json!(["Which \u{1b}]52;c;x\u{7} stores?"])), done("tickets written")],
+    }));
+    let run = env.start(&[]);
+    let created = env.ok(&["flow", &run]);
+    assert!(created.contains("no driver is running"), "{created}");
+
+    let driver = env.spawn("drive", &run, &[]);
+    env.wait_item(&run, "question", "ticket");
+    let before = fs::read(env.run_dir(&run).join("events.jsonl")).unwrap();
+    let asked = env.ok(&["flow"]);
+    assert!(asked.contains("? ticket"), "{asked}");
+    assert!(asked.contains("needs you: a question"), "{asked}");
+    assert!(
+        asked.contains(&format!("factory run answer {run}.1 ")),
+        "{asked}"
+    );
+    assert!(!asked.contains(['\u{1b}', '\u{7}']), "{asked:?}");
+    let after = fs::read(env.run_dir(&run).join("events.jsonl")).unwrap();
+    assert_eq!(before, after);
+
+    env.answer(&format!("{run}.1"), "all", None);
+    let gate = env.wait_item(&run, "gate", "ticket");
+    env.answer(gate["id"].as_str().unwrap(), "approved", None);
+    assert_eq!(driver.wait().code, 0);
+    let done = env.ok(&["flow", &run]);
+    assert!(done.contains("✓ ticket"), "{done}");
+    assert!(done.contains("   done   "), "{done}");
+    let timeline = env.ok(&["flow", &run, "--timeline"]);
+    assert!(timeline.contains('▏'), "{timeline}");
+}
+
 #[test]
 fn watch_without_a_run_picks_up_new_ones() {
     let env = Env::new("watch-all");

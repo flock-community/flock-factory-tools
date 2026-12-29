@@ -97,7 +97,9 @@ fn read_lines(
     thread::spawn(move || {
         let mut reader = BufReader::new(reader);
         let (mut line, mut last) = (Vec::new(), Vec::new());
-        while reader.read_until(b'\n', &mut line)? > 0 {
+        // A line past the limit comes in pieces, none of them a result.
+        let limit = RESULT.first as u64;
+        while reader.by_ref().take(limit).read_until(b'\n', &mut line)? > 0 {
             if !line.trim_ascii().is_empty() {
                 if watch(&line) {
                     stop.store(true, Ordering::SeqCst);

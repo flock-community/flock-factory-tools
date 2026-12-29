@@ -442,6 +442,20 @@ fn card(ticket: &Ticket, stand: &Stand, seen: &Seen) -> Card {
     }
 }
 
+/// How every ticket that is not merged stands, with its run.
+pub(crate) fn standing(repo: &Path) -> Result<Vec<(Option<String>, String)>, Fail> {
+    let queue = QueueFile::of(repo).read()?;
+    let mut lines = Vec::new();
+    for ticket in &queue.tickets {
+        let seen = Seen::of(repo, ticket);
+        let stand = stand_of(&queue, ticket, seen.as_ref());
+        if stand != Stand::Merged {
+            lines.push((ticket.run.clone(), line(ticket, &stand, seen.as_ref())));
+        }
+    }
+    Ok(lines)
+}
+
 fn list() -> Result<u8, Fail> {
     let repo = product()?;
     let file = QueueFile::of(&repo);

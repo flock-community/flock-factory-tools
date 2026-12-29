@@ -186,6 +186,19 @@ fn a_real_two_stage_run_ends_done_with_the_file_and_the_review() {
         cost += exit["cost_usd"].as_f64().unwrap();
         println!("{exit}");
     }
+    // What its workers printed is kept, and its tokens are in the events.
+    for exit in &exits {
+        assert!(
+            exit["tokens"]["output"].as_u64().is_some_and(|t| t > 0),
+            "{exit}"
+        );
+        let stage = exit["stage"].as_str().unwrap();
+        let shown = smoke.factory(&["logs", &run, stage]);
+        assert!(shown.contains("── ended: success"), "{shown}");
+        assert!(shown.contains("→ "), "{shown}");
+    }
+    smoke.factory(&["stats", &run]);
+    smoke.factory(&["flow", &run]);
     println!("smoke run {run}: done, {cost:.4} USD");
     fs::remove_dir_all(&root).unwrap();
 }

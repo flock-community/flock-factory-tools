@@ -4,12 +4,13 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use runtime::{
-    Denial, LaunchRequest, LaunchResult, Launcher, WorkerProgram, WorkerRun, WriteRules,
+    Denial, LaunchRequest, LaunchResult, Launcher, Tokens, WorkerProgram, WorkerRun, WriteRules,
 };
 use serde_json::{Map, Value};
 
@@ -201,12 +202,11 @@ impl ClaudeLauncher {
             "--json-schema".into(),
             request.result_schema().to_string(),
             "--output-format".into(),
+            "stream-json".into(),
+            "--verbose".into(),
         ]);
-        match self.limits.max_tokens {
-            Some(_) => args.extend(
-                ["stream-json", "--verbose", "--include-partial-messages"].map(String::from),
-            ),
-            None => args.push("json".into()),
+        if self.limits.max_tokens.is_some() {
+            args.push("--include-partial-messages".into());
         }
         if let Some(turns) = self.limits.max_turns {
             args.extend(["--max-turns".into(), turns.to_string()]);
@@ -306,10 +306,7 @@ impl Launcher for ClaudeLauncher {
             &self.confinement,
             &pass,
             network.as_deref(),
-            self.limits.max_tokens.map(|max| {
-                let mut tokens = Tokens::default();
-                Box::new(move |line: &[u8]| tokens.add(line) > max) as runtime::Watch
-            }),
+            Some(watch(request, self.limits.max_tokens)),
         ) {
             Ok(ran) => {
                 let mut result = read_result(&ran, line);
@@ -328,37 +325,56 @@ impl Launcher for ClaudeLauncher {
     }
 }
 
+/// Keeps every line the worker prints in its `output.jsonl`, and stops it past `max` tokens.
+fn watch(request: &LaunchRequest, max: Option<u64>) -> runtime::Watch {
+    // A log is an extra: without one the worker still works.
+    let mut log = runtime::output_log(&request.dir).ok();
+    let mut tokens = Counted::default();
+    Box::new(move |line| {
+        let part = max.and_then(|_| serde_json::from_slice::<Value>(line).ok());
+        let part = part.filter(|value| value["type"] == "stream_event");
+        // The whole message follows its parts.
+        if let (None, Some(file)) = (&part, &mut log) {
+            let line = line.strip_suffix(b"\n").unwrap_or(line);
+            let _ = file.write_all(&[line, b"\n"].concat());
+        }
+        match (part, max) {
+            (Some(part), Some(max)) => tokens.add(&part) > max,
+            _ => false,
+        }
+    })
+}
+
 /// Counts a worker's tokens from what `--output-format stream-json --include-partial-messages`
 /// prints: what each message read for the first time, and what it wrote.
 #[derive(Debug, Default)]
-struct Tokens {
+struct Counted {
     /// Of the messages before the one being written, with what that one read.
     before: u64,
     /// What the message being written has so far.
     written: u64,
 }
 
-impl Tokens {
-    /// The tokens so far, with this line's.
-    fn add(&mut self, line: &[u8]) -> u64 {
-        if let Ok(value) = serde_json::from_slice::<Value>(line)
-            && value["type"] == "stream_event"
-        {
-            let event = &value["event"];
-            let count = |usage: &Value, name: &str| usage[name].as_u64().unwrap_or(0);
-            if event["type"] == "message_start" {
-                let usage = &event["message"]["usage"];
-                self.before += self.written
-                    + count(usage, "input_tokens")
-                    + count(usage, "cache_creation_input_tokens");
-                self.written = 0;
-            } else if event["type"] == "message_delta" {
-                // The count of the whole message so far, not of this part.
-                self.written = self.written.max(count(&event["usage"], "output_tokens"));
-            }
+impl Counted {
+    /// The tokens so far, with this `stream_event`'s.
+    fn add(&mut self, part: &Value) -> u64 {
+        let event = &part["event"];
+        if event["type"] == "message_start" {
+            let usage = &event["message"]["usage"];
+            self.before += self.written
+                + count(usage, "input_tokens")
+                + count(usage, "cache_creation_input_tokens");
+            self.written = 0;
+        } else if event["type"] == "message_delta" {
+            // The count of the whole message so far, not of this part.
+            self.written = self.written.max(count(&event["usage"], "output_tokens"));
         }
         self.before + self.written
     }
+}
+
+fn count(usage: &Value, name: &str) -> u64 {
+    usage[name].as_u64().unwrap_or(0)
 }
 
 /// DESIGN §4's order: the exit code, whether stdout is one JSON object, `is_error` and
@@ -374,10 +390,11 @@ pub fn read_result(ran: &WorkerRun, command_line: String) -> LaunchResult {
     };
     let text = String::from_utf8_lossy(&ran.stdout);
     let fields = match serde_json::from_str::<Value>(text.trim()) {
-        Ok(Value::Object(fields)) => fields,
-        _ => {
-            // A refused session id or a SIGTERM leaves stdout empty; stderr says which.
-            let what = if text.trim().is_empty() {
+        Ok(Value::Object(fields)) if fields.get("type").is_none_or(|t| t == "result") => fields,
+        other => {
+            // A refused session id or a SIGTERM leaves no result, and perhaps what it did until
+            // then; stderr says which.
+            let what = if text.trim().is_empty() || other.is_ok_and(|v| v.is_object()) {
                 "Claude Code printed no result"
             } else {
                 "Claude Code's stdout is not one JSON object"
@@ -407,6 +424,15 @@ pub fn read_result(ran: &WorkerRun, command_line: String) -> LaunchResult {
         .map(str::to_string);
     result.cost_usd = fields.get("total_cost_usd").and_then(Value::as_f64);
     result.turns = fields.get("num_turns").and_then(Value::as_u64);
+    result.tokens = fields
+        .get("usage")
+        .filter(|u| u.is_object())
+        .map(|usage| Tokens {
+            input: count(usage, "input_tokens"),
+            cache_write: count(usage, "cache_creation_input_tokens"),
+            cache_read: count(usage, "cache_read_input_tokens"),
+            output: count(usage, "output_tokens"),
+        });
     result.millis = fields.get("duration_ms").and_then(Value::as_u64);
     result.denials.extend(denials(&fields));
     // With `--json-schema`, `result` repeats the structured output; only other text says more.

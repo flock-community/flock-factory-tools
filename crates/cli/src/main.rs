@@ -13,11 +13,14 @@ mod ask;
 mod board;
 mod doctor;
 mod eval;
+mod flow;
 mod hook;
 mod items;
+mod logs;
 mod queue;
 mod review;
 mod run;
+mod stats;
 mod sync;
 mod view;
 mod watch;
@@ -81,6 +84,22 @@ enum Command {
     /// inside a worker. With `--until-waiting`, for an agent, it prints nothing until something
     /// waits, a run ends or its driver is gone, says which, and exits 0; 2 is an error.
     Watch(watch::WatchArgs),
+    /// Show a run's stages as a list: who does each, where the run is and how long it all takes.
+    ///
+    /// On a terminal it follows the run until `q`; `t` switches to a timeline. Elsewhere it prints
+    /// once. Changes nothing. Exit codes: 0 shown; 1 the factory has errors; 2 another error, also
+    /// inside a worker.
+    Flow(flow::FlowArgs),
+    /// What agents and stages took and cost: starts, time, cost, turns and tokens.
+    ///
+    /// Of one run, or of the last finished ones together. Exit codes: 0 shown; 2 an error, also
+    /// inside a worker.
+    Stats(stats::StatsArgs),
+    /// What a stage's agent said and did.
+    ///
+    /// Exit codes: 0 shown; 1 there is no output, as in runs from before it was kept; 2 another
+    /// error, also inside a worker.
+    Logs(logs::LogsArgs),
     /// Write the workers' files, skills and control room into a product repository.
     ///
     /// Exit codes: 0 synced; 1 the factory or its settings are invalid; 2 anything else.
@@ -166,6 +185,9 @@ fn main() -> ExitCode {
         Command::Queue { command } => queue::run(command),
         Command::Eval(args) => eval::eval(args),
         Command::Watch(args) => watch::run(&args),
+        Command::Flow(args) => flow::run(&args),
+        Command::Stats(args) => stats::run(&args),
+        Command::Logs(args) => logs::run(&args),
         Command::Hook { command } => hook::run(command),
         Command::View { run, port, out } => view::view(run, port, out),
         Command::EnterNetwork { socket, command } => {

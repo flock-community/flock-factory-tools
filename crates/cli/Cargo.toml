@@ -26,6 +26,7 @@ orf-cli.workspace = true
 profile.workspace = true
 runtime.workspace = true
 clap.workspace = true
+crossterm.workspace = true
 ctrlc.workspace = true
 orf.workspace = true
 serde.workspace = true

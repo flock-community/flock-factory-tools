@@ -14,6 +14,9 @@ factory validate     check a factory tree against the specs
 factory queue …      take tickets in and work through them: add, list, run, again, remove
 factory run …        run a ticket or an idea through the factory: start, drive, resume, questions, answer, …
 factory watch        follow a run, and hear when it needs you
+factory flow         a run's stages as a list: where it is, and how long each takes
+factory stats        what agents and stages took and cost
+factory logs         what a stage's agent said and did
 factory sync         put agents, skills and hooks where Claude Code finds them
 factory hook …       entry points for Claude Code hooks
 factory doctor       is this repo factory-ready?

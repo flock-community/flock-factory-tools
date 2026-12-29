@@ -75,7 +75,8 @@ pub fn command(run: &str, skip: &BTreeSet<String>) -> String {
     command
 }
 
-fn watch(args: &WatchArgs) -> Result<u8, Fail> {
+/// A run is not its own workers' to watch.
+pub(crate) fn not_a_worker() -> Result<(), Fail> {
     // Inside a confinement the walk up the parent processes ends before the driver.
     let worker = std::env::var_os(runtime::CONFINED).is_some()
         || crate::review::calling_worker(false)
@@ -86,6 +87,11 @@ fn watch(args: &WatchArgs) -> Result<u8, Fail> {
             "refused: this runs inside a worker, whose run is not its to watch",
         ));
     }
+    Ok(())
+}
+
+fn watch(args: &WatchArgs) -> Result<u8, Fail> {
+    not_a_worker()?;
     let repo = product()?;
     let named = match &args.run {
         Some(run) => Some(resolve(&repo, Some(run.clone()))?),
@@ -197,7 +203,7 @@ impl Runs {
 
 /// Who drives the run. One of the queue that is worked through has a driver, though for a moment
 /// or until there is a place it may have none.
-fn driver(repo: &Path, store: &Store) -> Result<DriverLock, runtime::Error> {
+pub(crate) fn driver(repo: &Path, store: &Store) -> Result<DriverLock, runtime::Error> {
     let id = store
         .dir()
         .file_name()
