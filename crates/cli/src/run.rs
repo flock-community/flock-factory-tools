@@ -951,7 +951,7 @@ fn workers(
     }
     launcher = launcher.with_confinement(confinement.clone(), secrets(factory), networks);
     // `factory review append` in a worker must be this factory, also when it isn't installed.
-    if let Some(dir) = std::env::current_exe()
+    if let Some(dir) = runtime::this_program()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
     {

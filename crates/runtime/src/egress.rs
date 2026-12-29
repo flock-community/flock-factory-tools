@@ -432,7 +432,7 @@ fn prepare(socket: &Path, command: &[OsString]) -> io::Result<Command> {
     // Bound here and handed over open, so `command` never comes before its proxy.
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
-    Command::new(std::env::current_exe()?)
+    Command::new(crate::this_program()?)
         .arg(BRIDGE)
         .arg(socket)
         .stdin(Stdio::from(OwnedFd::from(listener)))

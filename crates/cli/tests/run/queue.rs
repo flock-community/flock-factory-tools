@@ -421,6 +421,54 @@ fn the_queue_waits_for_answers_and_ctrl_c_leaves_everything_to_go_on() {
     assert_eq!(env.of(&run, "run-created").len(), 1);
 }
 
+/// A queue runs for days, and an update puts a new program in place of the one it was started from.
+#[test]
+fn a_queue_goes_on_after_the_factory_was_updated() {
+    let env = env("queue-updated");
+    env.plays(plays(OWN_FILE));
+    env.add("P-1", &[]);
+    let built = env!("CARGO_BIN_EXE_factory");
+    let installed = env.root.join("installed");
+    fs::create_dir(&installed).unwrap();
+    let program = installed.join("factory");
+    // `cp` and not this process: a test next to this one that starts a program while the copy is
+    // still open for writing keeps it open, and then nothing can run it.
+    let copy = |to: &Path| {
+        let copied = Command::new("cp").arg(built).arg(to).status().unwrap();
+        assert!(copied.success());
+    };
+    copy(&program);
+    let (out, err) = (env.root.join("q.out"), env.root.join("q.err"));
+    let queue = Background {
+        child: common::Spawned(
+            env.command(program.to_str().unwrap(), &env.repo)
+                .args(env.queue_args(&["--isolation", "none"]))
+                .stdout(File::create(&out).unwrap())
+                .stderr(File::create(&err).unwrap())
+                .spawn()
+                .unwrap(),
+        ),
+        out: out.clone(),
+        err,
+    };
+    wait_for("the question", || {
+        let text = fs::read_to_string(&out).unwrap();
+        text.contains("factory run answer").then_some(())
+    });
+
+    // As `cargo install` does it: written next to it, then moved over it.
+    let new = installed.join("factory.new");
+    copy(&new);
+    fs::rename(&new, &program).unwrap();
+    env.approve("P-1");
+    wait_for("the queue to go on", || {
+        let text = fs::read_to_string(&out).unwrap();
+        assert!(!text.contains("can't go on"), "{text}");
+        text.contains("P-1 is ready to merge").then_some(())
+    });
+    drop(queue);
+}
+
 #[test]
 fn a_usage_limit_lets_the_whole_queue_wait() {
     let env = env("queue-limit");

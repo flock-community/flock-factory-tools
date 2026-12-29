@@ -60,7 +60,7 @@ pub use input::{
     stage_input, stage_input_with, tag_text,
 };
 pub use markdown::{code, harmless};
-pub use process::{interrupt, spawn_group};
+pub use process::{interrupt, spawn_group, this_program};
 pub use program::{
     CHECK_TIMEOUT, ConfinedCommands, INTERRUPT_GRACE, NETWORK, ProgramLauncher, ShellCommands,
     WORKER_TIMEOUT, Watch, WorkerRun, not_started, run_check, run_worker,

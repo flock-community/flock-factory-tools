@@ -2,8 +2,11 @@
 //! terminal's Ctrl-C reaches the driver only. Ending a worker ends its whole tree: Claude Code
 //! runs shell commands in process groups of their own, which ending the worker's group misses.
 
+use std::ffi::OsStr;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
@@ -33,6 +36,19 @@ pub(crate) fn unlocated(command: &mut Command) -> &mut Command {
 /// Starts the command as the leader of a new process group: the group id is its pid.
 pub fn spawn_group(command: &mut Command) -> io::Result<Child> {
     unlocated(command).process_group(0).spawn()
+}
+
+/// The program this process runs, to start it again. A queue runs for days, and an update moves a new
+/// program over the one it was started from: Linux then names the old one, which is gone. What is
+/// in its place is the one to start.
+pub fn this_program() -> io::Result<PathBuf> {
+    let program = std::env::current_exe()?;
+    if !program.exists()
+        && let Some(path) = program.as_os_str().as_bytes().strip_suffix(b" (deleted)")
+    {
+        return Ok(PathBuf::from(OsStr::from_bytes(path)));
+    }
+    Ok(program)
 }
 
 /// The exit code, with a signal `n` as `128 + n`, as a shell reports it: SIGTERM is 143.

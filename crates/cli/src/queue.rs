@@ -898,7 +898,7 @@ impl Runner<'_> {
             let log = seen.store.dir().join(DRIVE_LOG);
             let log = File::options().create(true).append(true).open(log)?;
             runtime::spawn_group(
-                Command::new(std::env::current_exe()?)
+                Command::new(runtime::this_program()?)
                     .current_dir(&self.repo)
                     .args(["run", command, &state.id, "--no-wait"])
                     .args(self.args.how.as_options())

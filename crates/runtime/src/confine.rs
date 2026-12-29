@@ -605,7 +605,7 @@ fn confined_with(
     if let Some(socket) = &lent.socket {
         // It becomes the command, so no process is added between it and the driver.
         wrapped
-            .arg(std::env::current_exe()?)
+            .arg(crate::this_program()?)
             .arg(ENTER)
             .arg(socket)
             .arg("--");
