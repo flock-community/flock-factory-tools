@@ -383,7 +383,8 @@ fn every_launch_is_without_auto_memory_and_background_commands() {
         ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
         ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
-        ("BASH_DEFAULT_TIMEOUT_MS", "600000"),
+        ("BASH_DEFAULT_TIMEOUT_MS", "1800000"),
+        ("BASH_MAX_TIMEOUT_MS", "1800000"),
     ];
     for (name, _) in told {
         assert!(

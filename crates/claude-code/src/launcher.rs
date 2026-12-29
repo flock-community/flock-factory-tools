@@ -19,14 +19,18 @@ use crate::pattern::WritePolicy;
 use crate::{CLAUDE_CODE_VERSION, worker_dir};
 
 /// What a worker's Claude Code is told by its environment (DESIGN §4).
-pub const WORKER_ENV: [(&str, &str); 4] = [
+pub const WORKER_ENV: [(&str, &str); 5] = [
     // Profile §9: nothing but the product's add-ons carries text from one run to the next.
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
     // A worker that ends its turn to wait for a background command has to hand in its result
     // there and then: a headless session has no later turn.
     ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
-    // So a command is waited for. Ten minutes, the longest a worker may ask for itself.
-    ("BASH_DEFAULT_TIMEOUT_MS", "600000"),
+    // So a command is waited for. Half an hour, as long as a factory gives a project's whole check:
+    // Claude Code's own ten minutes cut that check off just before its end. A command that hangs is
+    // still stopped by the time limit of the worker.
+    ("BASH_DEFAULT_TIMEOUT_MS", "1800000"),
+    // The default alone does not lift what a worker may ask for itself.
+    ("BASH_MAX_TIMEOUT_MS", "1800000"),
     // Its usage reports and update checks. A closed network refuses them, and a refusal on every
     // worker would hide the one that means something.
     ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
