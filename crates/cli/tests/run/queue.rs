@@ -720,3 +720,26 @@ fn a_person_has_a_ticket_split_before_it_is_built() {
     assert_eq!(env.queued("P-1")["split"], Value::Null);
     assert_eq!(env.state(&env.run_of("P-1"))["ticket"], "P-1");
 }
+
+#[test]
+fn a_person_moves_a_ticket_forward() {
+    let env = env("queue-move");
+    env.plays(plays(OWN_FILE));
+    env.add("P-1", &[]);
+    env.add("P-2", &["--after", "P-1"]);
+    env.add("P-3", &["--after", "P-2"]);
+
+    let out = env.ok(&["queue", "move", "P-3", "--after", "P-1"]);
+    assert_eq!(out, "P-3 comes after P-1\n");
+    let out = env.ok(&["queue", "list"]);
+    assert!(out.contains("P-3 waits until P-1 is merged"), "{out}");
+    assert!(out.contains("P-2 waits until P-3 is merged"), "{out}");
+
+    let refused = env.run(&["queue", "move", "P-1", "--after", "P-9"]);
+    assert_eq!(refused.code, 1, "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("P-9 is not in the queue"),
+        "{}",
+        refused.stderr
+    );
+}

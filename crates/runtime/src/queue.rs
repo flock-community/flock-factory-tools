@@ -351,6 +351,69 @@ impl Queue {
         Ok(())
     }
 
+    /// Has a ticket built right after `after`, before what waited for that. What waited for the
+    /// moved ticket waits for what that one waited for. A ticket that has a run stays as it is.
+    pub fn move_after(&mut self, key: &str, after: &str) -> Result<(), Error> {
+        self.known(key)?;
+        self.known(after)?;
+        if key == after {
+            return Err(refused(format!("{key} can't come after itself")));
+        }
+        let ticket = self.ticket(key).expect("it is known");
+        if ticket.end == Some(End::Merged) {
+            return Err(refused(format!("{key} is merged")));
+        }
+        if let Some(run) = &ticket.run {
+            return Err(refused(format!("{key} has a run already: {run}")));
+        }
+        let mut moved = self.clone();
+        let at = moved.tickets.iter().position(|t| t.key == key);
+        let mut ticket = moved.tickets.remove(at.expect("it is known"));
+        let waited_for = std::mem::replace(&mut ticket.after, vec![after.to_string()]);
+        let waiting = |t: &&mut Ticket| t.run.is_none() && t.end.is_none();
+        for other in moved.tickets.iter_mut().filter(waiting) {
+            for keys in [&mut other.after, &mut other.build_after] {
+                put_in_place(keys, key, &waited_for);
+                put_in_place(keys, after, &[key.to_string()]);
+            }
+        }
+        let at = moved.tickets.iter().position(|t| t.key == after);
+        moved.tickets.insert(at.expect("it is known") + 1, ticket);
+        let stuck = moved.never_built();
+        if !stuck.is_empty() {
+            return Err(refused(format!(
+                "{key} can't come after {after}: {} would wait for each other",
+                stuck.join(", ")
+            )));
+        }
+        *self = moved;
+        Ok(())
+    }
+
+    /// The tickets whose turn never comes, also when all others are merged one by one.
+    fn never_built(&self) -> Vec<String> {
+        let mut rest = self.clone();
+        for ticket in &mut rest.tickets {
+            // Closed, or being written out: it can still be merged.
+            ticket.end = ticket.end.filter(|end| *end == End::Merged);
+            ticket.refines = false;
+        }
+        loop {
+            let open = rest.tickets.iter().filter(|t| t.end.is_none());
+            let (free, stuck): (Vec<&Ticket>, Vec<&Ticket>) =
+                open.partition(|t| rest.waits_for(t).is_empty());
+            if free.is_empty() {
+                return stuck.into_iter().map(|t| t.key.clone()).collect();
+            }
+            let free: Vec<String> = free.into_iter().map(|t| t.key.clone()).collect();
+            for ticket in &mut rest.tickets {
+                if free.contains(&ticket.key) {
+                    ticket.end = Some(End::Merged);
+                }
+            }
+        }
+    }
+
     fn known(&self, key: &str) -> Result<(), Error> {
         match self.ticket(key) {
             Some(_) => Ok(()),
@@ -389,6 +452,17 @@ impl Queue {
             self.tickets.insert(at + 1 + n, ticket);
         }
     }
+}
+
+/// Puts `new` where `old` stands in `keys`, each key once.
+fn put_in_place(keys: &mut Vec<String>, old: &str, new: &[String]) {
+    let Some(at) = keys.iter().position(|key| key == old) else {
+        return;
+    };
+    keys.remove(at);
+    let new = new.iter().filter(|key| !keys.contains(key));
+    let new: Vec<String> = new.cloned().collect();
+    keys.splice(at..at, new);
 }
 
 /// `SR-9` before `SR-10`.
@@ -679,6 +753,58 @@ mod tests {
         assert_eq!(steps(&next, 1), [Step::GoOn("J-1".into())]);
         queue.ticket_mut("J-1").unwrap().end = Some(End::Merged);
         assert_eq!(stands(&queue)[2], Stand::Next);
+    }
+
+    #[test]
+    fn a_moved_ticket_leaves_its_chain_whole_and_goes_before_what_waited() {
+        let mut queue = queue(&[
+            ("A-1", &[]),
+            ("A-2", &["A-1"]),
+            ("A-3", &["A-2"]),
+            ("A-4", &["A-3"]),
+            ("A-5", &["A-4"]),
+        ]);
+        queue.move_after("A-4", "A-1").unwrap();
+        assert_eq!(keys(&queue), ["A-1", "A-4", "A-2", "A-3", "A-5"]);
+        let after = |key: &str| queue.ticket(key).unwrap().after.clone();
+        assert_eq!(after("A-4"), ["A-1"]);
+        assert_eq!(after("A-2"), ["A-4"], "what waited for A-1 comes after it");
+        assert_eq!(after("A-3"), ["A-2"]);
+        assert_eq!(
+            after("A-5"),
+            ["A-3"],
+            "what waited for it waits for what it waited for"
+        );
+    }
+
+    #[test]
+    fn a_ticket_being_built_keeps_what_it_waits_for_when_another_is_moved() {
+        let mut queue = queue(&[("A-1", &[]), ("A-2", &["A-1"]), ("A-3", &[])]);
+        queue.ticket_mut("A-2").unwrap().run = Some("r".into());
+        queue.move_after("A-3", "A-1").unwrap();
+        assert_eq!(queue.ticket("A-2").unwrap().after, ["A-1"]);
+    }
+
+    #[test]
+    fn a_move_that_makes_no_sense_changes_nothing() {
+        let mut queue = queue(&[("A-1", &[]), ("A-2", &["A-1"]), ("A-3", &["A-2"])]);
+        queue.ticket_mut("A-1").unwrap().end = Some(End::Merged);
+        queue.made("A-1", vec![ticket("A-7", &[])]);
+        let mut said = |key: &str, after: &str| {
+            let before = queue.clone();
+            let why = queue.move_after(key, after).unwrap_err().to_string();
+            assert_eq!(queue, before);
+            why
+        };
+        assert!(said("A-9", "A-1").contains("A-9 is not in the queue"));
+        assert!(said("A-3", "A-9").contains("A-9 is not in the queue"));
+        assert!(said("A-3", "A-3").contains("after itself"));
+        assert!(said("A-1", "A-3").contains("A-1 is merged"));
+        // A-2 waits for A-1 with all that was made from it, and so for A-7.
+        assert!(said("A-7", "A-2").contains("would wait for each other"));
+        queue.ticket_mut("A-2").unwrap().run = Some("r".into());
+        let why = queue.move_after("A-2", "A-7").unwrap_err().to_string();
+        assert!(why.contains("A-2 has a run"), "{why}");
     }
 
     #[test]

@@ -85,6 +85,17 @@ pub enum QueueCommand {
         /// The ticket.
         key: String,
     },
+    /// Have a ticket built right after another, before what waited for that one.
+    ///
+    /// What waited for the moved ticket waits for what that one waited for. Exit codes: 0 done;
+    /// 1 refused: it has a run or is merged, or tickets would wait for each other.
+    Move {
+        /// The ticket.
+        key: String,
+        /// The ticket that must be merged before it.
+        #[arg(long, value_name = "KEY")]
+        after: String,
+    },
     /// Work through the queue, in the foreground until Ctrl-C.
     ///
     /// Every ticket starts from the latest default branch of `origin`. A run that waits for you
@@ -143,6 +154,14 @@ pub fn run(command: QueueCommand) -> ExitCode {
         QueueCommand::Split { key } => (
             "split",
             no_worker().and_then(|()| change(&key, "will be split", Queue::split_first)),
+        ),
+        QueueCommand::Move { key, after } => (
+            "move",
+            no_worker().and_then(|()| {
+                change(&key, &format!("comes after {after}"), |queue, key| {
+                    queue.move_after(key, &after)
+                })
+            }),
         ),
         QueueCommand::Run(args) => ("run", human().and_then(|()| work(&args))),
     };
