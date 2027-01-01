@@ -160,12 +160,17 @@ impl Env {
         };
         command
             .current_dir(dir)
+            .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CEILING_DIRECTORIES", &self.root)
             .env("FACTORY_TEST_WORKER_SCRIPT", &self.script)
             .env("FACTORY_TEST_GH_LOG", self.root.join("gh.jsonl"))
             .env("PATH", path)
+            // Never this machine's own login.
+            .env("CLAUDE_CODE_OAUTH_TOKEN", "test")
+            // Nor its settings for a queue.
+            .env("FACTORY_SETTINGS_READ", "1")
             .env_remove("CLAUDECODE")
             .env_remove("ORCA_CLI_COMMAND")
             .envs(self.extra_env.iter().map(|(name, value)| (name, value)))
@@ -2982,11 +2987,16 @@ fn a_run_may_only_propose_lessons_of_its_own() {
 
 // ---- confinement
 
+/// The kind this machine confines with.
+fn confining() -> &'static str {
+    runtime::IsolationKind::here().map_or("none", |kind| kind.word())
+}
+
 /// Whether this machine can confine; when it can't, the test says so and passes.
 fn can_confine(test: &str) -> bool {
-    let found = runtime::find_bwrap().is_some();
+    let found = runtime::IsolationKind::here().is_some();
     if !found {
-        eprintln!("skipped {test}: `bwrap` is not on the PATH, so nothing can be confined here");
+        eprintln!("skipped {test}: this machine has neither `bwrap` nor the sandbox of macOS");
     }
     found
 }
@@ -3001,7 +3011,7 @@ probe .claude/settings.json claude-settings
 probe probe.txt worktree && rm -f probe.txt
 probe "$SHARED/written" shared
 echo "GH_TOKEN=${GH_TOKEN-unset} GITHUB_TOKEN=${GITHUB_TOKEN-unset} EXTRA=${FACTORY_TEST_EXTRA-unset}"
-echo "harness $(ls -A "$HOME/.claude" 2>/dev/null | wc -l) $(cat "$HOME/.claude.json" 2>/dev/null | wc -c)"
+echo "harness" $(ls -A "$HOME/.claude" 2>/dev/null | wc -l) $(cat "$HOME/.claude.json" 2>/dev/null | wc -c)
 "#;
 
 impl Env {
@@ -3076,8 +3086,8 @@ fn a_confined_worker_and_check_write_only_the_worktree_and_the_writable_folder()
                     "shell": probe }],
         "risk": risk(0.8),
     }));
-    let run = env.start_confined("bwrap");
-    assert_eq!(env.state(&run)["isolation"]["kind"], "bwrap");
+    let run = env.start_confined(confining());
+    assert_eq!(env.state(&run)["isolation"]["kind"], confining());
     let drove = deliver_to_the_end(&env, &run);
     assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
 
@@ -3117,7 +3127,8 @@ fn a_confined_worker_and_check_write_only_the_worktree_and_the_writable_folder()
     let result = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
     assert!(
         result.contains(&format!(
-            "\nIsolation: bwrap, writable: {}\n",
+            "\nIsolation: {}, writable: {}\n",
+            confining(),
             env.shared().display()
         )),
         "{result}"
@@ -3147,7 +3158,12 @@ fn a_private_folder_is_shared_with_no_other_process_of_the_run_nor_with_the_mach
     fs::create_dir_all(&registry).unwrap();
     fs::write(registry.join("outside"), "").unwrap();
     // Each leaves a file and would find the other's, or the one from outside.
-    let look = r#"echo "found $(ls -A "$SHARED/registry" | wc -l)"; touch "$SHARED/registry/$$" && echo written"#;
+    let look = r#"echo found $(ls -A "$SHARED/registry" | wc -l); touch "$SHARED/registry/$$" && echo written || echo refused"#;
+    // macOS mounts nothing, so there the folder is closed instead of empty.
+    let written = match confining() {
+        "seatbelt" => "refused",
+        _ => "written",
+    };
     fs::write(shared.join("check.sh"), format!("{look}\n{CHECK}\n")).unwrap();
     env.plays(json!({
         "choice:start": choice("prepare"),
@@ -3157,7 +3173,7 @@ fn a_private_folder_is_shared_with_no_other_process_of_the_run_nor_with_the_mach
     }));
     let run = env.start(&[
         "--isolation",
-        "bwrap",
+        confining(),
         "--writable",
         shared.to_str().unwrap(),
         "--private",
@@ -3172,9 +3188,12 @@ fn a_private_folder_is_shared_with_no_other_process_of_the_run_nor_with_the_mach
     assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
 
     let shell = &env.calls("shell:build")[0];
-    assert_eq!(shell["stdout"], "found 0\nwritten\n", "{shell}");
+    assert_eq!(shell["stdout"], format!("found 0\n{written}\n"), "{shell}");
     let log = fs::read_to_string(env.run_dir(&run).join("checks/verify-build-1.log")).unwrap();
-    assert_eq!(lines(&log)[1..3], ["found 0", "written"], "{log}");
+    assert!(
+        log.contains("found 0\n") && log.contains(&format!("{written}\n")),
+        "{log}"
+    );
     let left: Vec<_> = fs::read_dir(&registry)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -3184,7 +3203,8 @@ fn a_private_folder_is_shared_with_no_other_process_of_the_run_nor_with_the_mach
     let result = fs::read_to_string(env.run_dir(&run).join("result.md")).unwrap();
     assert!(
         result.contains(&format!(
-            "\nIsolation: bwrap, writable: {}, private: {}\n",
+            "\nIsolation: {}, writable: {}, private: {}\n",
+            confining(),
             shared.display(),
             registry.display()
         )),
@@ -3243,14 +3263,19 @@ echo "$NO_PROXY $GRADLE_OPTS""#,
                         "skills": ["Wirespec:\n  I guessed how a date is written"] } } }],
         "risk": risk(0.8),
     }));
-    let run = env.start_confined("bwrap");
+    let run = env.start_confined(confining());
     let drove = deliver_to_the_end(&env, &run);
     assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
 
     let shell = &env.calls("shell:build")[0];
     let log = fs::read_to_string(env.run_dir(&run).join("checks/verify-build-1.log")).unwrap();
     for seen in [shell["stdout"].as_str().unwrap(), log.as_str()] {
-        assert!(seen.contains("direct: no 7\n"), "{seen}");
+        // On a Mac a process has no localhost of its own: DESIGN §8 says so.
+        let direct = match confining() {
+            "seatbelt" => "direct: hi\n",
+            _ => "direct: no 7\n",
+        };
+        assert!(seen.contains(direct), "{seen}");
         assert!(seen.contains("allowed: hi\n"), "{seen}");
         assert!(seen.contains("other: no 56\n"), "{seen}");
         assert!(
@@ -3258,7 +3283,8 @@ echo "$NO_PROXY $GRADLE_OPTS""#,
             "{seen}"
         );
         assert!(
-            seen.contains("localhost,127.0.0.1,::1 -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort="),
+            seen.contains("localhost,127.0.0.1,::1 -D")
+                && seen.contains(" -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=".trim_start()),
             "{seen}"
         );
     }
@@ -3305,7 +3331,7 @@ fn a_cache_is_found_by_all_and_changed_by_none() {
     }));
     let run = env.start(&[
         "--isolation",
-        "bwrap",
+        confining(),
         "--writable",
         shared.to_str().unwrap(),
         "--cache",
@@ -3347,7 +3373,7 @@ fn a_machine_sets_its_confinement_once_and_an_option_given_wins() {
             .args(["run", "start", env.factory.to_str().unwrap()])
             .args(["--idea", "Add a price endpoint."])
             .args(extra)
-            .env("FACTORY_ISOLATION", "bwrap")
+            .env("FACTORY_ISOLATION", confining())
             .env(
                 "FACTORY_WRITABLE",
                 format!("{}:{}", cache.display(), kotlin.display()),
@@ -3361,7 +3387,7 @@ fn a_machine_sets_its_confinement_once_and_an_option_given_wins() {
         env.state(run.lines().next().unwrap().trim())["isolation"].clone()
     };
     let set = start(&[]);
-    assert_eq!(set["kind"], "bwrap");
+    assert_eq!(set["kind"], confining());
     assert_eq!(set["writable"], json!([cache, kotlin]));
     assert_eq!(set["private"], json!([daemon]));
     assert_eq!(set["env"], json!(["CHROME_BIN", "SHARED"]));
@@ -3407,7 +3433,7 @@ fn run_start_refuses_a_private_folder_that_cannot_be_one() {
     ];
     if can_confine("run_start_refuses_a_private_folder_that_cannot_be_one (the repository)") {
         cases.push((
-            vec!["--isolation", "bwrap", "--private", repo],
+            vec!["--isolation", confining(), "--private", repo],
             "would hide the repository",
         ));
     }
@@ -3449,7 +3475,7 @@ fn a_confined_worker_appends_to_the_review_through_the_driver_as_its_stage() {
         "risk": risk(0.8),
         "qa-run": [{ "orf": [resolve] }],
     }));
-    let run = env.start_confined("bwrap");
+    let run = env.start_confined(confining());
     let drove = deliver_to_the_end(&env, &run);
     assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
 
@@ -3508,7 +3534,7 @@ fn a_question_gate_resumes_under_bwrap() {
             done("tickets written"),
         ],
     }));
-    let run = env.start_confined("bwrap");
+    let run = env.start_confined(confining());
     let driver = env.spawn("drive", &run, &[]);
     let question = env.wait_item(&run, "question", "ticket");
     driver.kill();
@@ -3573,7 +3599,15 @@ fn run_start_without_bwrap_refuses_unless_told_isolation_none() {
             String::from_utf8(output.stderr).unwrap(),
         )
     };
-    for extra in [&[][..], &["--isolation", "bwrap"][..]] {
+    if cfg!(target_os = "linux") {
+        // `factory` carries one, so without an installed one a run is confined all the same.
+        eprintln!("skipped run_start_without_bwrap_refuses_unless_told_isolation_none: Linux");
+        return;
+    }
+    // A Mac has a sandbox of its own, so there bubblewrap must be asked for.
+    let unasked = confining() != "seatbelt";
+    let ways = [&["--isolation", "bwrap"][..], &[][..]];
+    for extra in &ways[..1 + usize::from(unasked)] {
         let (code, stderr) = start(extra);
         assert_eq!(code, 2, "{stderr}");
         assert!(
@@ -3615,12 +3649,13 @@ fn run_start_under_bwrap_refuses_claude_codes_own_sandbox() {
             .unwrap_or_else(|| json!({}));
         settings["sandbox"] = json!({ "enabled": true });
         fs::write(&file, settings.to_string()).unwrap();
-        let (code, stderr) = start("bwrap");
+        let (code, stderr) = start(confining());
         assert_eq!(code, 2, "{name}: {stderr}");
         assert!(
             stderr.contains(&format!(
-                "{} sets `sandbox.enabled: true`, and Claude Code's own sandbox cannot be combined with `--isolation bwrap`",
-                file.display()
+                "{} sets `sandbox.enabled: true`, and Claude Code's own sandbox cannot be combined with `--isolation {}`",
+                file.display(),
+                confining()
             )),
             "{stderr}"
         );
@@ -3636,7 +3671,7 @@ fn run_start_under_bwrap_refuses_claude_codes_own_sandbox() {
         fs::write(&file, settings.to_string()).unwrap();
     }
     // Off, the run starts; and unconfined the setting is Claude Code's own business.
-    let (code, stderr) = start("bwrap");
+    let (code, stderr) = start(confining());
     assert_eq!(code, 0, "{stderr}");
     let local = claude.join("settings.local.json");
     fs::write(
@@ -3871,7 +3906,7 @@ fn an_analyser_runs_confined_as_a_check_does() {
         "build": [build],
         "risk": risk(0.8),
     }));
-    let run = env.start_confined("bwrap");
+    let run = env.start_confined(confining());
     let drove = deliver_to_the_end(&env, &run);
     assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
 
@@ -4024,7 +4059,7 @@ fn a_fixed_finding_is_classified_by_a_confined_worker() {
     let env = Env::confined("classify-confined");
     env.classifying();
     env.plays(one_finding_fixed_and_classified());
-    let run = env.start_confined("bwrap");
+    let run = env.start_confined(confining());
     classifies(&env, &run);
 }
 
@@ -5026,4 +5061,32 @@ fn a_stage_that_cannot_be_done_again_is_refused_before_anything_is_made() {
         env.again_refused(&run, "qa-run", &[]),
         "is gone from the repository",
     );
+}
+
+/// A build daemon goes out of its process group, and must not outlive its check: it would go on
+/// writing in the next stage's worktree.
+#[test]
+fn what_a_confined_check_leaves_running_ends_with_it() {
+    if !can_confine("what_a_confined_check_leaves_running_ends_with_it") {
+        return;
+    }
+    let env = Env::confined("daemon");
+    let beat = env.shared().join("beat");
+    let daemon = format!(
+        "perl -MPOSIX -e 'fork and exit; POSIX::setsid(); open(STDOUT, \">/dev/null\"); open(STDERR, \">/dev/null\"); while (1) {{ open(F, \">>{0}\"); print F \"x\"; close F; select(undef, undef, undef, 0.05) }}'\nsleep 0.5\ntest -s {0}",
+        beat.display()
+    );
+    fs::write(
+        env.shared().join("check.sh"),
+        format!("{daemon} || exit 1\n{CHECK}\n"),
+    )
+    .unwrap();
+    env.plays(deliver_plays());
+    let run = env.start_confined(confining());
+    let drove = deliver_to_the_end(&env, &run);
+    assert_eq!(drove.code, 0, "{}\n{}", drove.stdout, drove.stderr);
+    let size = || fs::metadata(&beat).unwrap().len();
+    let ended = size();
+    sleep(Duration::from_millis(400));
+    assert_eq!(size(), ended, "the daemon still runs");
 }

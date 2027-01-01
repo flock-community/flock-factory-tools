@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::str::FromStr;
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
 use crate::egress::{ENTER, Egress};
 use crate::process::spawn_group;
+use crate::seatbelt;
 
 /// What keeps a run's processes from the rest of the machine.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -24,14 +26,34 @@ pub enum IsolationKind {
     None,
     /// Bubblewrap: the machine read-only, the environment a list.
     Bwrap,
+    /// The sandbox macOS has: the same, by rules instead of mounts ([`crate::seatbelt`]).
+    Seatbelt,
 }
 
 impl IsolationKind {
+    /// The kind this machine can confine with, without anything asked for.
+    pub fn here() -> Option<IsolationKind> {
+        if crate::seatbelt::available() {
+            return Some(IsolationKind::Seatbelt);
+        }
+        find_bwrap().map(|_| IsolationKind::Bwrap)
+    }
+
+    /// Whether this machine can confine with this kind.
+    pub fn available(self) -> bool {
+        match self {
+            IsolationKind::None => true,
+            IsolationKind::Bwrap => find_bwrap().is_some(),
+            IsolationKind::Seatbelt => crate::seatbelt::available(),
+        }
+    }
+
     /// The word `--isolation` takes and `result.md` shows.
     pub fn word(self) -> &'static str {
         match self {
             IsolationKind::None => "none",
             IsolationKind::Bwrap => "bwrap",
+            IsolationKind::Seatbelt => "seatbelt",
         }
     }
 }
@@ -43,7 +65,10 @@ impl FromStr for IsolationKind {
         match word {
             "none" => Ok(IsolationKind::None),
             "bwrap" => Ok(IsolationKind::Bwrap),
-            other => Err(format!("no isolation kind `{other}`; use bwrap or none")),
+            "seatbelt" => Ok(IsolationKind::Seatbelt),
+            other => Err(format!(
+                "no isolation kind `{other}`; use bwrap (Linux), seatbelt (macOS) or none"
+            )),
         }
     }
 }
@@ -141,7 +166,8 @@ pub const BASE_ENV: [&str; 25] = [
 const BASE_PREFIX: &str = "LC_";
 
 /// Credential folders and files under the home folder, empty inside wherever they exist.
-pub const HIDDEN: [&str; 11] = [
+pub const HIDDEN: [&str; 12] = [
+    ".config/factory",
     ".ssh",
     ".aws",
     ".config/gh",
@@ -159,7 +185,7 @@ pub const HIDDEN: [&str; 11] = [
 pub const HARNESS_SIGN_IN: [&str; 2] = [".claude", ".claude.json"];
 
 /// Claude Code's session folder: a session is written there and `--resume` reads it.
-const SESSIONS: &str = ".claude/projects";
+pub(crate) const SESSIONS: &str = ".claude/projects";
 
 /// A run's confinement, as its launchers and check runner hold it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -368,6 +394,18 @@ pub fn plan(
         OsStr::new("--"),
     ]);
 
+    let env = environment(confinement, process, explicit, host.vars);
+    Plan { args, env }
+}
+
+/// The environment of a confined process: a list, and not the driver's.
+fn environment(
+    confinement: &Confinement,
+    process: &Process<'_>,
+    explicit: &[(OsString, Option<OsString>)],
+    vars: &[(OsString, OsString)],
+) -> Vec<(OsString, OsString)> {
+    let get = |name: &str| crate::seatbelt::value(vars, name);
     let mut env: Vec<(OsString, OsString)> = Vec::new();
     let mut pass = |name: &str| {
         if let Some(value) = get(name) {
@@ -377,7 +415,7 @@ pub fn plan(
     for name in BASE_ENV {
         pass(name);
     }
-    for (name, _) in host.vars {
+    for (name, _) in vars {
         if name.to_string_lossy().starts_with(BASE_PREFIX) {
             pass(&name.to_string_lossy());
         }
@@ -414,7 +452,7 @@ pub fn plan(
             set(RUN_DIR, run_dir.into());
         }
     }
-    Plan { args, env }
+    env
 }
 
 /// `flag path path`: bubblewrap's binds mount a path at the same place.
@@ -422,12 +460,94 @@ fn bind<'a>(flag: &'a str, path: &'a Path) -> [&'a OsStr; 3] {
     [OsStr::new(flag), path.as_os_str(), path.as_os_str()]
 }
 
-/// `bwrap` as found on the driver's `PATH`.
+/// `bwrap` as found on the driver's `PATH`, or the one this program carries, on Linux. That one also
+/// where the installed one is from before layers: a build's cache needs those.
 pub fn find_bwrap() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join("bwrap"))
-        .find(|candidate| candidate.is_file())
+    static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let find = || {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let installed = std::env::split_paths(&path)
+            .map(|dir| dir.join("bwrap"))
+            .find(|candidate| candidate.is_file());
+        match installed {
+            Some(bwrap) if has_layers(&bwrap) => Some(bwrap),
+            other => carried_bwrap().ok().flatten().or(other),
+        }
+    };
+    FOUND.get_or_init(find).clone()
+}
+
+/// Where this program keeps what it can make again, in the user's cache folder.
+pub fn cache_dir() -> io::Result<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let cache = set("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| set("HOME").map(|home| Path::new(&home).join(".cache")))
+        .ok_or_else(|| io::Error::other("HOME is not set"))?;
+    Ok(cache.join("factory"))
+}
+
+/// The bubblewrap in this program, as a file in the user's cache folder; made again when it is not
+/// what this program carries.
+fn carried_bwrap() -> io::Result<Option<PathBuf>> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let Some(program) = bubblewrap::PROGRAM else {
+        return Ok(None);
+    };
+    let cache = cache_dir()?;
+    let path = cache.join("bwrap");
+    let there = std::fs::read(&path).is_ok_and(|found| found == program);
+    if !there {
+        std::fs::create_dir_all(&cache)?;
+        let temp = cache.join(format!("bwrap.{}", std::process::id()));
+        let _ = std::fs::remove_file(&temp);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&temp)?;
+        io::Write::write_all(&mut file, program)?;
+        drop(file);
+        std::fs::rename(&temp, &path)?;
+    }
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    Ok(Some(path))
+}
+
+/// Whether bubblewrap may do its work here, or what to do about it. Ubuntu lets only the programs an
+/// administrator named make a sandbox, and in most containers no program may.
+pub fn bwrap_works() -> Result<(), String> {
+    let bwrap = find_bwrap().ok_or(NO_BWRAP)?;
+    let tried = Command::new(&bwrap)
+        .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
+        .args(["--unshare-pid", "--unshare-net", "--", "true"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("{}: {error}", bwrap.display()))?;
+    if tried.status.success() {
+        return Ok(());
+    }
+    let restricted = std::fs::read_to_string(RESTRICTED).is_ok_and(|text| text.trim() == "1");
+    Err(format!(
+        "this machine lets no sandbox be made, so the agents would not be locked in: {}\n{}",
+        String::from_utf8_lossy(&tried.stderr).trim(),
+        if restricted {
+            allow_bwrap(&bwrap)
+        } else {
+            "in a container this is usual: use a virtual machine or a real one; or pass `--isolation none` to run workers and checks unconfined, as you, with your environment and home".to_string()
+        }
+    ))
+}
+
+/// Ubuntu's switch for it.
+const RESTRICTED: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+
+/// The command by which an administrator allows this one program to make a sandbox.
+fn allow_bwrap(bwrap: &Path) -> String {
+    format!(
+        "Ubuntu allows it per program. Once, as an administrator:\n  printf 'abi <abi/4.0>,\\ninclude <tunables/global>\\nprofile factory-bwrap \"{}\" flags=(unconfined) {{\\n  userns,\\n}}\\n' | sudo tee /etc/apparmor.d/factory-bwrap && sudo apparmor_parser -r /etc/apparmor.d/factory-bwrap",
+        bwrap.display()
+    )
 }
 
 impl IsolationKind {
@@ -437,18 +557,28 @@ impl IsolationKind {
         match self {
             IsolationKind::None => 0,
             IsolationKind::Bwrap => 2,
+            // The sandbox becomes the supervisor.
+            IsolationKind::Seatbelt => 1,
         }
     }
 }
 
 /// What to say when bubblewrap is needed and not there.
-pub const NO_BWRAP: &str = "bubblewrap (`bwrap`) is not on the PATH: install it (`apt install bubblewrap`, `dnf install bubblewrap`), or pass `--isolation none` to run workers and checks unconfined, as you, with your environment and home";
+pub const NO_BWRAP: &str = "bubblewrap (`bwrap`), which confines on Linux, is not here: leave `--isolation` out for what this machine has, or pass `--isolation none` to run workers and checks unconfined, as you, with your environment and home";
+
+/// What to say when a run needs the sandbox of a Mac elsewhere.
+pub const NO_SEATBELT: &str = "`seatbelt` is the sandbox of macOS, which this machine doesn't have; leave `--isolation` out, or pass `--isolation none` to run workers and checks unconfined, as you, with your environment and home";
 
 /// Whether the installed bubblewrap can give a process a layer of its own over a cache.
 pub fn layers_supported() -> bool {
-    find_bwrap()
-        .and_then(|bwrap| Command::new(bwrap).arg("--help").output().ok())
-        .is_some_and(|help| String::from_utf8_lossy(&help.stdout).contains("--overlay-src"))
+    find_bwrap().is_some_and(|bwrap| has_layers(&bwrap))
+}
+
+fn has_layers(bwrap: &Path) -> bool {
+    Command::new(bwrap)
+        .arg("--help")
+        .output()
+        .is_ok_and(|help| String::from_utf8_lossy(&help.stdout).contains("--overlay-src"))
 }
 
 /// What to say when it can't.
@@ -460,6 +590,7 @@ pub struct Confined {
     pub child: Child,
     egress: Option<Egress>,
     _layers: Option<Layers>,
+    _lent: Option<seatbelt::Lent>,
 }
 
 impl Confined {
@@ -505,7 +636,11 @@ impl Layers {
 
 impl Drop for Layers {
     fn drop(&mut self) {
-        remove_layers(&self.0);
+        if cfg!(target_os = "macos") {
+            crate::seatbelt::remove_copies(&self.0);
+        } else {
+            remove_layers(&self.0);
+        }
     }
 }
 
@@ -540,23 +675,40 @@ pub fn spawn_confined(
     process: &Process<'_>,
 ) -> io::Result<Confined> {
     let vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    let (mut command, egress, layers) = match confinement.isolation.kind {
-        IsolationKind::None => (command, None, None),
+    let network = match &process.worker {
+        Some(worker) => worker.network,
+        None => confinement.network.as_deref(),
+    };
+    let egress = network
+        .filter(|_| confinement.isolation.kind != IsolationKind::None)
+        .map(|allowed| Egress::open(allowed.to_vec(), &vars))
+        .transpose()?;
+    let mut seat = None;
+    let (mut command, layers) = match confinement.isolation.kind {
+        IsolationKind::None => (command, None),
+        IsolationKind::Seatbelt => {
+            let (layers, _) = Layers::make(confinement.run_dir.as_deref(), &[])?;
+            let lent = seatbelt::Lent::make(confinement, &layers.0)?;
+            let socket = egress.as_ref().map(Egress::socket);
+            let command = seated(
+                &command,
+                confinement,
+                process,
+                &lent,
+                socket.as_deref(),
+                &vars,
+            )?;
+            seat = Some(lent);
+            (command, Some(layers))
+        }
         IsolationKind::Bwrap => {
-            let network = match &process.worker {
-                Some(worker) => worker.network,
-                None => confinement.network.as_deref(),
-            };
-            let egress = network
-                .map(|allowed| Egress::open(allowed.to_vec(), &vars))
-                .transpose()?;
             let (layers, mut lent) = Layers::make(
                 confinement.run_dir.as_deref(),
                 &confinement.isolation.caches,
             )?;
             lent.socket = egress.as_ref().map(Egress::socket);
             let command = confined_with(&command, confinement, process, &lent, &vars)?;
-            (command, egress, Some(layers))
+            (command, Some(layers))
         }
     };
     let (stdin, stdout, stderr) = stdio;
@@ -567,7 +719,58 @@ pub fn spawn_confined(
         child,
         egress,
         _layers: layers,
+        _lent: seat,
     })
+}
+
+/// `command` inside the sandbox of macOS.
+fn seated(
+    command: &Command,
+    confinement: &Confinement,
+    process: &Process<'_>,
+    lent: &seatbelt::Lent,
+    socket: Option<&Path>,
+    vars: &[(OsString, OsString)],
+) -> io::Result<Command> {
+    let explicit: Vec<(OsString, Option<OsString>)> = command
+        .get_envs()
+        .map(|(name, value)| (name.to_os_string(), value.map(OsStr::to_os_string)))
+        .collect();
+    let home = seatbelt::value(vars, "HOME").map(PathBuf::from);
+    if let (Some(_), Some(home)) = (&process.worker, &home) {
+        std::fs::create_dir_all(home.join(SESSIONS))?;
+    }
+    let mut env = environment(confinement, process, &explicit, vars);
+    let more = seatbelt::variables(lent, socket.is_some(), &|name| seatbelt::value(&env, name));
+    env.extend(more);
+    // Refused and not empty, as it would be under bubblewrap: npm must not look there.
+    if home.is_some_and(|home| home.join(".npmrc").exists()) {
+        let empty = lent.tmp.join("npmrc");
+        std::fs::write(&empty, "")?;
+        env.push(("NPM_CONFIG_USERCONFIG".into(), empty.into()));
+    }
+    let rules = seatbelt::profile(
+        confinement,
+        process,
+        lent,
+        socket,
+        seatbelt::value(vars, "HOME").as_deref().map(Path::new),
+    );
+    let mut wrapped = seatbelt::command(&rules)?;
+    if let Some(socket) = socket {
+        wrapped
+            .arg(crate::this_program()?)
+            .arg(ENTER)
+            .arg(socket.canonicalize()?)
+            .arg("--");
+    }
+    wrapped
+        .arg(command.get_program())
+        .args(command.get_args())
+        .env_clear()
+        .envs(env)
+        .current_dir(process.worktree);
+    Ok(wrapped)
 }
 
 /// `command` inside bubblewrap. Its environment is bwrap's own, so no value is on a command
@@ -624,8 +827,8 @@ fn confined_with(
 /// system's temp folder, reused only while it is this user's, read-only and still empty.
 fn empty_file(run_dir: Option<&Path>) -> io::Result<PathBuf> {
     use std::os::unix::fs::MetadataExt;
-    // Owned by the effective user, as every file this process creates.
-    let uid = std::fs::metadata("/proc/self")?.uid();
+    // As every file this process creates.
+    let uid = nix::unistd::geteuid().as_raw();
     let path = match run_dir {
         Some(run_dir) => run_dir.join("empty"),
         None => std::env::temp_dir().join(format!("factory-empty-{uid}")),
@@ -992,6 +1195,7 @@ mod tests {
                 child,
                 egress,
                 _layers,
+                _lent,
             } = started;
             assert!(egress.is_none());
             let seen = child.wait_with_output().unwrap();

@@ -283,6 +283,8 @@ esac
             .env("FACTORY_TEST_WORKER_SCRIPT", self.root.join("script.json"))
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("PATH", std::env::join_paths(dirs).unwrap())
+            // Never this machine's own login.
+            .env("CLAUDE_CODE_OAUTH_TOKEN", "test")
             .env_remove("CLAUDECODE")
             .env_remove("DOCTOR_TEST_TOKEN")
             .env_remove("DOCTOR_QA_TOKEN")
@@ -329,7 +331,10 @@ esac
         all.extend(args);
         let (code, stdout, stderr) = self.factory(&all);
         assert!(code == 0 || code == 1, "exit {code}: {stdout}\n{stderr}");
-        (code, stdout)
+        // Only a Mac has this item; its own test looks at it.
+        let elsewhere = |line: &&str| !line.contains(" agents sign in");
+        let lines: Vec<&str> = stdout.lines().filter(elsewhere).collect();
+        (code, lines.join("\n") + "\n")
     }
 
     /// `doctor --offline` with one item failing: its line and what follows it.
@@ -405,11 +410,8 @@ fn an_empty_repository_fails_with_every_item_named() {
         line(&stdout, "secrets"),
         Some("ok   secrets: the factory names none")
     );
-    let kind = if runtime::find_bwrap().is_some() {
-        "bwrap: "
-    } else {
-        "none: "
-    };
+    let kind = runtime::IsolationKind::here().map_or("none", |kind| kind.word());
+    let kind = format!("{kind}: ");
     assert!(
         line(&stdout, "isolation").is_some_and(
             |l| l.starts_with(&format!("ok   isolation: a run started here gets {kind}"))
@@ -683,6 +685,33 @@ fn full_classic_protection_does_not_read_the_rules() {
     assert_eq!(code, 0, "{stdout}");
     let calls = fs::read_to_string(env.root.join("gh.log")).unwrap();
     assert!(!calls.contains("rules"), "{calls}");
+}
+
+#[test]
+fn on_a_mac_a_confined_claude_code_has_to_answer() {
+    if !cfg!(target_os = "macos") {
+        eprintln!("skipped on_a_mac_a_confined_claude_code_has_to_answer: no macOS");
+        return;
+    }
+    let env = Env::passing("sign-in");
+    let ask = |token: &str, args: &[&str]| {
+        let mut command = env.command(env!("CARGO_BIN_EXE_factory"));
+        command.arg("doctor").args(args);
+        let output = command.env("CLAUDE_CODE_OAUTH_TOKEN", token).output();
+        String::from_utf8(output.unwrap().stdout).unwrap()
+    };
+    assert!(ask("test", &[]).contains("ok   agents sign in\n"));
+    let refused = ask("refused", &[]);
+    assert!(
+        refused.contains("FAIL agents sign in: Claude Code did not answer"),
+        "{refused}"
+    );
+    assert!(refused.contains("     | Not logged in\n"), "{refused}");
+    for option in ["--offline", "--no-run"] {
+        let line = format!("skip agents sign in ({option})\n");
+        assert!(ask("refused", &[option]).contains(&line));
+    }
+    assert!(!ask("test", &["--no-run", "--isolation", "none"]).contains("agents sign in"));
 }
 
 #[test]

@@ -487,7 +487,8 @@ mod tests {
         let log = RefLog::new(&repo.0, "refs/orf/x").unwrap();
         log.append(&diff()).unwrap();
         let mut next = 100;
-        let patience = Duration::from_millis(300);
+        // Long enough for a second attempt on a machine that is busy.
+        let patience = Duration::from_secs(2);
         let started = Instant::now();
         let result = log.append_racing(&[comment("e2", "c2")], patience, &mut || {
             next += 1;

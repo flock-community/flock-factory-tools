@@ -50,6 +50,9 @@ pub struct Options {
     /// The confinement a run started with the same options would get: each `run` check runs
     /// in it, so a build that cannot run confined is found here and not in a run.
     pub isolation: Isolation,
+    /// What the agents of a run here would sign in with, or why there is nothing; asked for only
+    /// where their own way is closed, on a Mac.
+    pub sign_in: Option<Result<Option<claude_code::SignIn>, String>>,
 }
 
 /// One line of the doctor's report.
@@ -167,6 +170,18 @@ pub fn doctor(
     };
     emit(synced(factory, repo));
     emit(claude_code_version());
+    if let Some(sign_in) = &options.sign_in {
+        emit(if options.offline || options.no_run {
+            let option = if options.offline {
+                "--offline"
+            } else {
+                "--no-run"
+            };
+            Item::skip(SIGNS_IN, option)
+        } else {
+            signs_in(factory, sign_in, &options.isolation)
+        });
+    }
     emit(factory_on_path());
     emit(secrets_set(factory, |name| {
         std::env::var_os(name).is_some_and(|v| !v.is_empty())
@@ -216,7 +231,7 @@ pub fn doctor(
 fn isolation(factory: &Factory, isolation: &Isolation) -> Item {
     const NAME: &str = "isolation";
     match isolation.kind {
-        IsolationKind::Bwrap => {
+        IsolationKind::Bwrap | IsolationKind::Seatbelt => {
             let mut writes = "the worktree".to_string();
             for folder in &isolation.writable {
                 writes.push_str(&format!(", {}", folder.display()));
@@ -250,12 +265,13 @@ fn isolation(factory: &Factory, isolation: &Isolation) -> Item {
             Item::note(
                 NAME,
                 format!(
-                    "a run started here gets bwrap: workers and checks see the machine read-only, write {writes}, and get {env}; {}; the run checks above ran in it; no container or virtual machine",
+                    "a run started here gets {}: workers and checks see the machine read-only, write {writes}, and get {env}; {}; the run checks above ran in it; no container or virtual machine",
+                    isolation.kind.word(),
                     network(factory)
                 ),
             )
         }
-        IsolationKind::None if runtime::find_bwrap().is_none() => Item::note(
+        IsolationKind::None if IsolationKind::here().is_none() => Item::note(
             NAME,
             "a run started here gets none: bubblewrap is not installed, so `run start` refuses without `--isolation none`, and workers then run as this user on this machine",
         ),
@@ -463,6 +479,63 @@ fn claude_code_version() -> Item {
     }
 }
 
+const SIGNS_IN: &str = "agents sign in";
+
+/// One small question to Claude Code, confined and signed in as a worker is. That it runs for the
+/// person says nothing: their login is in the Keychain, which is closed to a worker.
+fn signs_in(
+    factory: &Factory,
+    sign_in: &Result<Option<claude_code::SignIn>, String>,
+    isolation: &Isolation,
+) -> Item {
+    const FIX: &str = "run `claude` in a terminal and sign in with `/login`, or give the agents a token of their own: `claude setup-token`, into `~/.config/factory/claude-token`";
+    let mut env: Vec<(String, std::ffi::OsString)> = claude_code::SIGN_IN
+        .iter()
+        .filter_map(|name| Some((name.to_string(), std::env::var_os(name)?)))
+        .collect();
+    match sign_in
+        .clone()
+        .and_then(|from| from.map(|from| from.token()).transpose())
+    {
+        Ok(Some(token)) => env.push(("CLAUDE_CODE_OAUTH_TOKEN".into(), token.into())),
+        Ok(None) => {}
+        Err(why) => return Item::fail(SIGNS_IN, why, FIX),
+    }
+    let dir = std::env::temp_dir().join(format!("factory-sign-in-{}", std::process::id()));
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        return Item::fail(
+            SIGNS_IN,
+            format!("cannot make {}: {error}", dir.display()),
+            FIX,
+        );
+    }
+    let commands = ConfinedCommands(Confinement {
+        isolation: isolation.clone(),
+        // A closed network has Claude's own hosts besides, as for a worker.
+        network: factory_network(factory).map(|mut hosts| {
+            hosts.extend(claude_code::provider_hosts(
+                std::env::var("ANTHROPIC_BASE_URL").ok().as_deref(),
+            ));
+            hosts
+        }),
+        ..Confinement::default()
+    });
+    let asked = commands.run(&CommandRequest {
+        command: "claude -p 'Answer with the word ready only.' --model haiku --tools '' --setting-sources project --strict-mcp-config --no-session-persistence".into(),
+        timeout: Some(120),
+        worktree: dir.clone(),
+        env,
+        ..CommandRequest::default()
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    match asked {
+        Ok(result) if result.passed => Item::ok(SIGNS_IN),
+        Ok(result) => Item::fail(SIGNS_IN, "Claude Code did not answer a confined agent", FIX)
+            .with_output(&result.output),
+        Err(error) => Item::fail(SIGNS_IN, format!("cannot start Claude Code: {error}"), FIX),
+    }
+}
+
 fn factory_on_path() -> Item {
     const NAME: &str = "factory on PATH";
     match on_path("factory") {
@@ -611,8 +684,8 @@ fn run_check(
                 "it did not pass; the last lines of its output"
             },
             match options.isolation.kind {
-                IsolationKind::Bwrap => format!(
-                    "make it pass on the default branch: every run's checks start from there; it ran in a clean copy of HEAD as a run's check would, in bwrap ({}), so a folder it writes outside the repository needs `--writable` and a variable it reads `--env`, here and at `run start`",
+                IsolationKind::Bwrap | IsolationKind::Seatbelt => format!(
+                    "make it pass on the default branch: every run's checks start from there; it ran in a clean copy of HEAD as a run's check would, in {}, so a folder it writes outside the repository needs `--writable` and a variable it reads `--env`, here and at `run start`",
                     options.isolation.describe()
                 ),
                 IsolationKind::None => {

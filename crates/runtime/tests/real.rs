@@ -582,6 +582,7 @@ fn request(dir: &Path, worktree: &Path) -> LaunchRequest {
         session: "s-1".into(),
         resume: None,
         questions: false,
+        solves: Vec::new(),
         outbox: None,
     }
 }

@@ -26,6 +26,20 @@ pub const WORKER_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// A `run` check's time limit when it sets none.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
+/// How much a worker and what it starts give way to the rest of the machine.
+const BEHIND: i32 = 10;
+
+/// A check has time limits of its own tests, which a build that a worker runs beside it must not
+/// break. An extra: without it the worker still works.
+fn behind_checks(pid: u32) {
+    let pid = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw);
+    if let Some(pid) = pid {
+        let _ = rustix::process::setpriority_process(Some(pid), BEHIND);
+    }
+}
+
 /// How long a worker past its time limit gets, after SIGINT, to print its result.
 pub const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
 
@@ -256,6 +270,7 @@ pub fn run_worker(
     let stdio = (Stdio::piped(), Stdio::piped(), stderr.into());
     let mut started = spawn_confined(command, stdio, confinement, &process)?;
     let child = &mut started.child;
+    behind_checks(child.id());
     let pid_file = request.pid_file();
     // At once, so a worker's first `factory review append` finds it; `ps` comes after.
     let _ = write_whole(&pid_file, &json!({ "pid": child.id() }).to_string());

@@ -19,7 +19,7 @@ use crate::markdown::demote;
 use crate::seam::{LaunchResult, Publication, Resume, WorkerProgram};
 use crate::state::{
     AnswerSource, Cause, ClosedThread, DriveOptions, END, Item, ItemKind, Outcome, Phase, Question,
-    RunState, Status,
+    RECHECKS, RunState, Status, Stuck,
 };
 
 /// DESIGN §3 rule 5: the foreman is asked three times at most.
@@ -243,6 +243,8 @@ pub struct Exit {
     /// For a stage with `x-classify`: which fixed findings its worker did not classify as the
     /// profile asks, and how to. `None` when it owes nothing.
     pub unclassified: Option<String>,
+    /// For the stage that solves a conflict: where it left markers. `None` when nowhere.
+    pub unsolved: Option<String>,
 }
 
 /// What a worker left in the run's review log (DESIGN §3 rule 9).
@@ -678,7 +680,9 @@ fn plan(factory: &Factory, state: &RunState, product: &Product) -> (Vec<Launch>,
             (Phase::Idle, Some(causes))
                 if only.is_some() || (node.escalation.is_none() && join_ready(state, stage)) =>
             {
-                if only.is_none() && node.round + 1 > stage.max_rounds + state.granted {
+                let limit = stage.max_rounds + state.granted;
+                let stuck = state.stuck.is_some() && causes.iter().any(Cause::is_command);
+                if only.is_none() && (stuck || node.round + 1 > limit) {
                     over.push(stage.name.clone());
                 } else {
                     batch.push(Launch {
@@ -988,9 +992,32 @@ pub(crate) fn failure(causes: &[Cause]) -> String {
                 format!("the worker did not start: `{check}` failed")
             }
             Cause::Gate { answer, .. } | Cause::Escalation { answer, .. } => answer.clone(),
+            Cause::Conflict(conflict) => format!("it conflicted with `{}`", conflict.branch),
         })
         .collect();
     why.join("; ")
+}
+
+/// What the ticket writer has to know of a solution that did not work out: every finding of every
+/// round, the build that never passed, and what the person who stopped it said.
+fn went_wrong(state: &RunState, causes: &[Cause], notes: Option<&str>) -> String {
+    // A finding that stayed open was there in every round after it.
+    let mut all: Vec<Cause> = Vec::new();
+    for cause in &state.rejected {
+        let detail = |cause: &Cause| match cause {
+            Cause::CheckFailed { detail, .. } => Some(detail.clone()),
+            _ => None,
+        };
+        if !all.iter().any(|earlier| detail(earlier) == detail(cause)) {
+            all.push(cause.clone());
+        }
+    }
+    all.extend(causes.iter().filter(|cause| cause.is_command()).cloned());
+    let mut text = render_causes(&all);
+    if let Some(notes) = notes {
+        let _ = write!(text, "\n### The person who stopped it said\n\n{notes}\n");
+    }
+    text
 }
 
 enum Why {
@@ -1216,6 +1243,7 @@ impl Turn<'_> {
                                 "`{stage}` ran past its time limit: the ticket is too big and is to be split"
                             ),
                             outgrown: Some(stage),
+                            rethink: None,
                         });
                         continue;
                     }
@@ -1238,6 +1266,14 @@ impl Turn<'_> {
                 Next::Gates(stage) => self.open_gates(&stage),
                 Next::Route(origin) => self.route(&origin, &[]),
                 Next::Escalate(stages) => {
+                    if let Some((reason, wrong)) = self.did_not_work_out(&stages) {
+                        self.emit(Event::RunFailed {
+                            reason,
+                            outgrown: None,
+                            rethink: Some(wrong),
+                        });
+                        continue;
+                    }
                     for stage in stages {
                         self.escalate(&Some(stage), Why::Rounds);
                     }
@@ -1246,6 +1282,7 @@ impl Turn<'_> {
                 Next::Conclude(Err(reason)) => self.emit(Event::RunFailed {
                     reason,
                     outgrown: None,
+                    rethink: None,
                 }),
                 _ => return,
             }
@@ -1283,7 +1320,7 @@ impl Turn<'_> {
             {
                 outcome = Outcome::Failed { reason };
             }
-            if let Some(reason) = exit.unclassified
+            if let Some(reason) = exit.unclassified.or(exit.unsolved)
                 && matches!(outcome, Outcome::Done { .. })
             {
                 outcome = Outcome::Failed { reason };
@@ -1407,8 +1444,33 @@ impl Turn<'_> {
         }
     }
 
+    /// Checks that fail on the commit they failed on before say nothing about the work: who had to
+    /// repair them found nothing to change. They are run again later, [`RECHECKS`] times.
+    fn holds(&self, stage: &str, results: &[CheckResult]) -> Option<String> {
+        let node = self.state.stage(stage);
+        let failed: Vec<&CheckResult> = results.iter().filter(|r| !r.passed).collect();
+        let same = self.state.head.is_some() && node.failed_at == self.state.head;
+        if !same
+            || node.rechecks >= RECHECKS
+            || self.state.again.is_some()
+            || failed.is_empty()
+            || !failed.iter().all(|r| r.is_command())
+        {
+            return None;
+        }
+        let names: Vec<&str> = failed
+            .iter()
+            .map(|r| r.check.trim_start_matches("run: "))
+            .collect();
+        Some(format!(
+            "`{}` failed again on the same commit: nothing in the work was found to repair, so look for the cause on this machine",
+            names.join("`, `")
+        ))
+    }
+
     fn checked(&mut self, stage: &str, results: Vec<CheckResult>) {
         let round = self.state.stage(stage).round;
+        let held = self.holds(stage, &results);
         let causes: Vec<Cause> = results
             .iter()
             .filter(|result| !result.passed)
@@ -1425,6 +1487,14 @@ impl Turn<'_> {
             purpose: CheckPurpose::Checks,
             results,
         });
+        if let Some(reason) = held {
+            self.emit(Event::ChecksHeld {
+                stage: stage.to_string(),
+                round,
+                reason,
+            });
+            return;
+        }
         if !causes.is_empty() {
             let on_fail = self
                 .factory
@@ -1471,6 +1541,7 @@ impl Turn<'_> {
             self.emit(Event::RunFailed {
                 reason: failure(&causes),
                 outgrown: None,
+                rethink: None,
             });
             return;
         }
@@ -1525,7 +1596,7 @@ impl Turn<'_> {
             "`{stage}`, round {}, at commit {}: {summary}",
             self.state.stage(stage).round,
             self.state.head.as_deref().unwrap_or("?"),
-        );
+        ) + &self.taken(stage);
         for gate in gates {
             self.open(Item {
                 gate: Some(gate.name),
@@ -1534,6 +1605,23 @@ impl Turn<'_> {
                 ..self.item(&Some(stage.to_string()), ItemKind::Gate, gate.prompt)
             });
         }
+    }
+
+    /// What the queue settled for a person, who judges it with the work that came of it.
+    fn taken(&self, stage: &str) -> String {
+        let mut text = String::new();
+        for item in &self.state.items {
+            let answer = item.answer.as_ref().filter(|answer| answer.taken);
+            if let Some(answer) = answer
+                && item.kind == ItemKind::Question
+                && item.stage.as_deref() == Some(stage)
+            {
+                let heading = "\n\nNot asked, and settled by the queue:\n";
+                text += if text.is_empty() { heading } else { "" };
+                text += &format!("\n- {}\n  Taken: {}", item.prompt, answer.answer);
+            }
+        }
+        text
     }
 
     /// The targets of the edges that hold, in the list's order, each with whether a condition
@@ -1674,18 +1762,65 @@ impl Turn<'_> {
         }
     }
 
+    /// Whether it is the ticket that did not work out, and there is a stage to think it through
+    /// again.
+    fn rethinks(&self, causes: &[Cause]) -> bool {
+        let failed = causes.iter().any(Cause::is_rejection)
+            || (self.state.stuck == Some(Stuck::Time) && causes.iter().any(Cause::is_command));
+        failed && self.may_rethink()
+    }
+
+    /// Whether there is a ticket that can be written anew.
+    fn may_rethink(&self) -> bool {
+        self.state.ticket.is_some() && self.factory.tickets.is_some() && self.state.again.is_none()
+    }
+
+    /// Why the ticket is to be thought through again, and what went wrong, when that is what these
+    /// stages past their limit say. Nobody is asked: one more round of the same is what the limit
+    /// is there to end, and a person approves the new ticket.
+    fn did_not_work_out(&self, stages: &[String]) -> Option<(String, String)> {
+        stages.iter().find_map(|stage| {
+            let node = self.state.stage(stage);
+            let causes = node.pending.as_deref().unwrap_or_default();
+            if !self.rethinks(causes) {
+                return None;
+            }
+            let what = match causes.iter().any(Cause::is_command) && self.state.stuck.is_some() {
+                true => "repairing the build took longer than a worker may".to_string(),
+                false => format!(
+                    "reviews still sent it back after round {} of `{stage}`",
+                    node.round
+                ),
+            };
+            Some((
+                format!("{what}: the ticket is to be thought through again"),
+                went_wrong(&self.state, causes, None),
+            ))
+        })
+    }
+
     fn escalate(&mut self, origin: &Option<String>, why: Why) {
         let node = self.state.node(origin);
         let name = origin.as_deref().unwrap_or("the start of the run");
+        let causes = node.pending.as_deref().unwrap_or_default();
+        let rounds = match (self.state.stuck, causes.iter().any(Cause::is_command)) {
+            (Some(Stuck::Time), true) => "The build still fails, and repairing it took longer than a worker may; its output is attached. Mostly the ticket's solution is too complex or doesn't fit.".to_string(),
+            (Some(Stuck::Machine), true) => "The build fails again and again on the same commit, and nothing in the work was found to repair; its output is attached. Look for the cause on this machine.".to_string(),
+            _ => format!(
+                "`{name}` has started {} times, which is its limit (`x-max-rounds`); the last start's causes are attached.{}",
+                node.round,
+                match causes.iter().any(Cause::is_rejection) {
+                    true => " Work that reviews keep sending back mostly has a ticket whose solution is too complex or doesn't fit.",
+                    false => "",
+                }
+            ),
+        };
         let (reason, evidence) = match why {
             Why::Rounds => (
-                format!(
-                    "`{name}` has started {} times, which is its limit (`x-max-rounds`); the last start's causes are attached.",
-                    node.round
-                ),
+                rounds,
                 format!(
                     "{}{}",
-                    render_causes(node.pending.as_deref().unwrap_or_default()),
+                    render_causes(causes),
                     last_attempt(&self.state, name)
                 ),
             ),
@@ -1730,20 +1865,33 @@ impl Turn<'_> {
             id: id.clone(),
             answer: answer.clone(),
             notes: notes.clone(),
-            source,
+            source: source.clone(),
         });
         if item.kind != ItemKind::Escalation {
             return Ok(());
         }
         if answer == "stop" {
+            let causes = self.state.node(&item.stage).pending.as_deref();
+            let causes = causes.unwrap_or_default();
+            // One that was asked before reviews ended a run by themselves.
+            // The queue has nobody to ask what to do about it.
+            let queue = source == Some(AnswerSource::Queue);
+            let rethink = (self.rethinks(causes) || (queue && self.may_rethink()))
+                .then(|| went_wrong(&self.state, causes, notes.as_deref()));
             self.emit(Event::RunFailed {
-                reason: format!("stopped by a human at escalation {id}"),
+                reason: match queue {
+                    true => format!("stopped by the queue at escalation {id}"),
+                    false => format!("stopped by a human at escalation {id}"),
+                },
                 outgrown: None,
+                rethink,
             });
             return Ok(());
         }
         let node = self.state.node(&item.stage);
-        let reason = if node.pending.is_some() {
+        let reason = if self.state.stuck.is_some() {
+            "building did not get on"
+        } else if node.pending.is_some() {
             "the round limit was reached"
         } else {
             "no edge could be followed"
@@ -1759,7 +1907,8 @@ impl Turn<'_> {
         // enough for the stage that waits here, whatever opened the gate.
         self.emit(Event::StartAllowed {
             stage: item.stage,
-            granted: self.state.granted + 1,
+            // Repairing a command costs no round, so going on with it needs none.
+            granted: self.state.granted + u64::from(self.state.stuck.is_none()),
             causes: vec![cause],
         });
         Ok(())

@@ -186,6 +186,24 @@ impl GitWorkspace {
     fn git(&self, args: &[&str]) -> SeamResult<String> {
         git(&self.worktree, args)
     }
+
+    /// Removes the locks that a git killed with its machine left on this worktree and its branch;
+    /// every later git would refuse to go on. The driver has the run and has ended what was left of
+    /// its workers, so no git that is alive holds them.
+    fn unlock(&self) -> SeamResult<()> {
+        let branch = format!("refs/heads/{}", self.branch);
+        for name in ["index", "HEAD", &branch] {
+            let path = self.git(&["rev-parse", "--git-path", name])?;
+            let path = self.worktree.join(format!("{}.lock", path.trim_end()));
+            match fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("{}: {error}", path.display()).into());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Workspace for GitWorkspace {
@@ -258,6 +276,7 @@ impl Workspace for GitWorkspace {
     }
 
     fn reset(&self, head: &str) -> SeamResult<()> {
+        self.unlock()?;
         // `-B` moves the branch back and checks it out, from wherever the worker left HEAD.
         self.git(&["checkout", "--quiet", "--force", "-B", &self.branch, head])?;
         self.restore()

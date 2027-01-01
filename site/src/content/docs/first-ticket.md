@@ -19,6 +19,14 @@ factory queue run
 
 Leave with <kbd>Ctrl</kbd>+<kbd>B</kbd>, then <kbd>D</kbd>. Come back with `tmux attach -t factory`. Leave it running: it picks up everything you add.
 
+To stop it once the work in progress is done, with nothing new started:
+
+```bash
+factory queue stop
+```
+
+The rest stays in the queue for the next `factory queue run`. `factory queue stop --undo` takes it back.
+
 ## 2. Give it an idea
 
 In another terminal, in the same folder:
@@ -27,7 +35,7 @@ In another terminal, in the same folder:
 factory queue add --idea "Greet several people in one call"
 ```
 
-The factory reads your product brief, asks what it can't know, and writes the tickets. [Answer](../answer/) its questions and approve the tickets. You get a pull request with them; merge it.
+The factory reads your product brief, asks what it can't know, and writes the tickets. Where it can say what it would choose it goes on with that, and shows it with the tickets; `--ask` has it ask everything. [Answer](../answer/) what it asks and approve the tickets. You get a pull request with them; merge it.
 
 From then on it builds them by itself, one after the other. Each ends with a pull request, and the next one starts when you [merged it](../review-and-merge/).
 
@@ -81,13 +89,33 @@ The factory treats such a ticket as an idea: it checks it against what your proj
 
 When a ticket needs another one, say so, and it waits until that one is merged: `--after PROJ-12`.
 
+## Start it from Claude Code
+
+Type this as a message in a Claude Code session in your project:
+
+```text
+factory start
+```
+
+Or ask Claude to start it: it runs `factory queue start`, which you can type in a terminal too. The queue then runs on its own, also when you close the session. What your machine needs for it goes in `~/.config/factory/queue.env`, one `NAME=value` a line, such as `JAVA_HOME`, `CHROME_BIN` with `FACTORY_ENV=CHROME_BIN`, and `FACTORY_PARALLEL=2`.
+
+## Leave it alone
+
+Type this as a message, or run `factory queue alone`, and it no longer waits for you:
+
+```text
+factory alone
+```
+
+It approves its own tickets and gives a stuck one another try, then has it thought through again. You see a ticket only when it is built. This works while finished tickets go to a branch such as `factory-work`; merging that stays yours. `factory ask me` takes it back.
+
 ## Several at once
 
 ```bash
 factory queue run --parallel 2
 ```
 
-Each ticket has its own copy of the code. Two builds at once need twice the memory, and you reach your Claude limit sooner, so start with one. When two tickets change the same code, the factory builds the second one again after you merged the first, and closes its old pull request.
+Each ticket has its own copy of the code. The agents work at the same time, and the heavy checks wait for each other: one for every 8 cores, or `--checks <n>`. More tickets at once need more memory, and you reach your Claude limit sooner, so start with one. When two tickets change the same code, the second goes back to its builder, who joins both in the same run, and all checks run again.
 
 ## One run at a time, by hand
 

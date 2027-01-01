@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::event::{Event, Record};
 use crate::seam::Tokens;
 use crate::state::{Cause, Outcome};
-use crate::times::{millis, waited};
+use crate::times::{ended, millis, waited};
 
 /// The stage under which the foreman's choices are counted.
 pub const CHOOSING: &str = "(choosing)";
@@ -99,8 +99,7 @@ impl Stats {
     /// Of one run; `now`, in milliseconds since the epoch, ends one that goes on.
     pub fn of(records: &[Record], now: u64) -> Stats {
         let at = |record: &Record| millis(&record.at);
-        let end = |r: &&Record| matches!(r.event, Event::RunDone | Event::RunFailed { .. });
-        let until = records.iter().find(end).and_then(at).unwrap_or(now);
+        let until = ended(records).and_then(at).unwrap_or(now);
         let began = records.first().and_then(at).unwrap_or(until);
         let mut stats = Stats {
             runs: 1,

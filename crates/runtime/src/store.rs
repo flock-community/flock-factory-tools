@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -168,8 +168,9 @@ impl Store {
     /// Every line of `events.jsonl`.
     pub fn events(&self) -> Result<Vec<Record>, Error> {
         let path = self.events_file();
-        let text = fs::read_to_string(&path).map_err(io_error(&path))?;
-        parse_events(&path, &text)
+        let text = fs::read(&path).map_err(io_error(&path))?;
+        let whole = &text[..whole_until(&text)];
+        parse_events(&path, &String::from_utf8_lossy(whole))
     }
 
     /// The whole lines of `events.jsonl`, for a reader beside the driver: it can look in the
@@ -207,7 +208,7 @@ impl Store {
         let (path, temp) = (self.state_file(), self.dir.join("run.json.tmp"));
         let text = serde_json::to_string_pretty(state).map_err(io::Error::from);
         let text = text.map_err(io_error(&path))?;
-        fs::write(&temp, text + "\n").map_err(io_error(&temp))?;
+        write_through(&temp, &(text + "\n")).map_err(io_error(&temp))?;
         fs::rename(&temp, &path).map_err(io_error(&path))
     }
 
@@ -221,7 +222,19 @@ impl Store {
             lines.push('\n');
         }
         let write = || -> io::Result<()> {
-            let mut file = OpenOptions::new().append(true).create(true).open(&path)?;
+            let mut file = OpenOptions::new()
+                .read(true)
+                .append(true)
+                .create(true)
+                .open(&path)?;
+            let mut before = Vec::new();
+            file.read_to_end(&mut before)?;
+            let whole = whole_until(&before);
+            if whole < before.len() {
+                file.set_len(whole as u64)?;
+            } else if !before.is_empty() && !before.ends_with(b"\n") {
+                file.write_all(b"\n")?;
+            }
             file.write_all(lines.as_bytes())?;
             file.sync_data()
         };
@@ -233,7 +246,7 @@ impl Store {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(io_error(parent))?;
         }
-        fs::write(path, text).map_err(io_error(path))
+        write_through(path, text).map_err(io_error(path))
     }
 
     /// Adds one `run` check's or analyser's output to `checks/<stage>-<n>.log`.
@@ -467,6 +480,26 @@ impl Drop for Lock {
         if fs::read_to_string(&path).is_ok_and(|text| text == self.content) {
             let _ = fs::remove_file(&path);
         }
+    }
+}
+
+/// Writes a file and waits until the disk has it: a rename after it must not come first when the
+/// machine loses its power.
+pub(crate) fn write_through(path: &Path, text: &str) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
+}
+
+/// Where the last whole event ends: a machine that lost its power can leave a part of one.
+fn whole_until(events: &[u8]) -> usize {
+    let line = events
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |at| at + 1);
+    match serde_json::from_slice::<serde_json::Value>(&events[line..]) {
+        Ok(_) => events.len(),
+        Err(_) => line,
     }
 }
 

@@ -8,7 +8,7 @@ mod common;
 use std::fs;
 
 use common::{World, done, exit, fixture, graded_last};
-use runtime::{ItemKind, Progress, Status};
+use runtime::{ItemKind, LaunchResult, Progress, Status};
 
 fn section<'a>(input: &'a str, title: &str) -> Option<&'a str> {
     let (_, rest) = input.split_once(&format!("\n## {title}\n\n"))?;
@@ -94,8 +94,9 @@ fn an_escalation_shows_the_workers_last_summary_next_to_the_failed_check() {
         w.commands
             .then("./gradlew check", false, &format!("gradle failure {n}\n"));
     }
-    w.launcher.always("build", |request| {
-        done(&format!(
+    w.launcher.always("build", |request| LaunchResult {
+        millis: Some(1_800_000),
+        ..done(&format!(
             "Round {}. Blocked, needs a decision: the acceptance tests are QA-owned and read-only for me.",
             request.round
         ))
@@ -107,7 +108,7 @@ fn an_escalation_shows_the_workers_last_summary_next_to_the_failed_check() {
     assert_eq!(gate.stage.as_deref(), Some("build"));
     assert!(
         gate.prompt.starts_with(
-            "`build` has started 3 times, which is its limit (`x-max-rounds`); the last start's causes are attached."
+            "The build still fails, and repairing it took longer than a worker may; its output is attached."
         ),
         "{}",
         gate.prompt
@@ -425,15 +426,16 @@ fn a_new_failure_of_the_check_replaces_the_old_output() {
 }
 
 #[test]
-fn a_parallel_on_fail_past_its_round_limit_escalates_and_one_answer_buys_one_whole_attempt() {
+fn a_parallel_on_fail_past_the_time_for_repairs_escalates_and_one_answer_buys_one_whole_attempt() {
     let w = World::with("parallel-on-fail-limit", check_to_parallel(), None);
     w.deliver(0.8);
     for n in 1..=3 {
         w.commands
             .then("./gradlew check", false, &format!("gradle failure {n}\n"));
     }
-    w.launcher.always("build", |request| {
-        done(&format!(
+    w.launcher.always("build", |request| LaunchResult {
+        millis: Some(1_800_000),
+        ..done(&format!(
             "Round {}: blocked, the acceptance tests are QA's.",
             request.round
         ))

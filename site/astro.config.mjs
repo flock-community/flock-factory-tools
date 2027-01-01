@@ -20,7 +20,7 @@ export default defineConfig({
       // Commands are there to be read before they are copied: none may run off the page.
       expressiveCode: { themes: ['vitesse-dark'], defaultProps: { wrap: true, frame: 'none' } },
       sidebar: [
-        { label: 'Set up', items: ['install', 'first-project'] },
+        { label: 'Set up', items: ['install', 'install-mac', 'first-project'] },
         { label: 'Use', items: ['first-ticket', 'follow', 'answer', 'review-and-merge', 'when-it-fails'] },
         { label: 'Make it yours', items: ['how-it-works', 'teach', 'change-the-factory'] },
       ],

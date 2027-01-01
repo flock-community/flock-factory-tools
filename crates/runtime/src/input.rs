@@ -13,7 +13,7 @@ use crate::machine::{review_command, target_name};
 use crate::markdown::{demote, fence};
 use crate::review;
 use crate::seam::Answered;
-use crate::state::{Cause, ItemKind, Route, RunState, Went};
+use crate::state::{Cause, Conflict, ItemKind, Route, RunState, Went};
 
 /// A stage worker's input: the stage prompt, the run's input, the summaries of the stages
 /// before it, and what sent the run here.
@@ -450,6 +450,7 @@ pub fn render_causes(causes: &[Cause]) -> String {
                 "### Gate `{gate}` of `{stage}` was answered `{answer}`\n\n{}",
                 demote(notes.as_deref().unwrap_or("No notes.").trim(), 4)
             ),
+            Cause::Conflict(conflict) => writeln!(text, "{}", conflicted(conflict)),
             Cause::Escalation {
                 reason,
                 answer,
@@ -462,6 +463,33 @@ pub fn render_causes(causes: &[Cause]) -> String {
         };
     }
     text
+}
+
+/// What the stage that solves a conflict is told.
+fn conflicted(conflict: &Conflict) -> String {
+    let Conflict {
+        branch,
+        commit,
+        head,
+        paths,
+        says,
+        ..
+    } = conflict;
+    let paths: String = paths.iter().map(|path| format!("- `{path}`\n")).collect();
+    let marks = fence(says, 3);
+    format!(
+        "### `{branch}` changed the same code\n\n\
+         The run was done, but its work could not be merged: other work went into `{branch}` in the \
+         meantime. That is now merged into this run's branch (`{commit}`), and git could not join \
+         everything:\n\n{marks}\n{says}\n{marks}\n\n\
+         Solve these, in this worktree. For this round you may change every one of them, also a \
+         test that is another worker's:\n\n{paths}\n\
+         In a file, `<<<<<<<` to `=======` is what this run made of \
+         it, and from there to `>>>>>>>` what `{branch}` did. Keep what both are for, and leave no \
+         marker. See this run's side with `git diff {commit}...{head}^1` and the other with \
+         `git diff {head}^1...{commit}`. The ticket is built already: besides the conflicts, change \
+         only what no longer fits the merged code. All checks run again after this."
+    )
 }
 
 /// The run's input and the earlier stages' summaries, their headings moved below the section
@@ -478,6 +506,28 @@ fn context(text: &mut String, state: &RunState) {
             })
             .collect();
         section(text, "Earlier stages", &list);
+    }
+    let solved = state.conflicts.len() - usize::from(state.conflicted);
+    if solved > 0 {
+        let list: String = state.conflicts[..solved]
+            .iter()
+            .map(|c| {
+                format!(
+                    "- `{}` at `{}`, solved by `{}` in: {}\n",
+                    c.branch,
+                    c.commit,
+                    c.stage,
+                    c.paths.join(", ")
+                )
+            })
+            .collect();
+        let told = "Other work changed the same code, and was merged into this run. In these files \
+                    both sides had to be joined: what each was for must still be there, tests included.";
+        section(
+            text,
+            "Conflicts that were solved",
+            &format!("{told}\n\n{list}"),
+        );
     }
 }
 

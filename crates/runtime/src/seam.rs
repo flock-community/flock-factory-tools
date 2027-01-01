@@ -89,6 +89,10 @@ pub struct LaunchRequest {
     /// The stage has `x-questions`: its worker is offered `status: questions`.
     #[serde(default)]
     pub questions: bool,
+    /// The files of a conflict that this start solves: it may change them in this round, also
+    /// where the worker's own rules say otherwise (DESIGN §3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub solves: Vec<String>,
     /// A confined stage start's outbox: its worker's `factory review append` hands events to
     /// the driver there (DESIGN §8). `None` unconfined and for the foreman's choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -569,12 +573,18 @@ impl Processes for PsProcesses {
 
     fn start_time(&self, pid: u32) -> SeamResult<Option<String>> {
         let output = Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "lstart="])
+            .args(["-p", &pid.to_string(), "-o", "stat=", "-o", "lstart="])
             // The lock compares the text, so it must not change with the caller's locale.
             .env("LC_ALL", "C")
             .output()?;
-        let started = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Ok((output.status.success() && !started.is_empty()).then_some(started))
+        let text = String::from_utf8_lossy(&output.stdout);
+        // One that ended and whose parent did not ask how is only a line in the table.
+        let started = text
+            .trim()
+            .split_once(char::is_whitespace)
+            .filter(|(stat, _)| !stat.starts_with('Z'))
+            .map(|(_, started)| started.trim().to_string());
+        Ok(started.filter(|_| output.status.success()))
     }
 
     fn end_tree(&self, pid: u32) -> SeamResult<()> {

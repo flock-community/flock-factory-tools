@@ -1,0 +1,12 @@
+[package]
+name = "bubblewrap"
+description = "Bubblewrap, built with the factory and carried in it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "LGPL-2.0-or-later"
+publish.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true

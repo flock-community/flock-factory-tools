@@ -126,7 +126,7 @@ fn run(
 /// The kind, the writable and private folders and the variable names, as the eval was given them.
 pub(crate) fn describe(isolation: &Isolation) -> String {
     let mut text = isolation.describe();
-    if isolation.kind == runtime::IsolationKind::Bwrap && !isolation.env.is_empty() {
+    if isolation.kind != runtime::IsolationKind::None && !isolation.env.is_empty() {
         text.push_str(&format!(", env: {}", isolation.env.join(", ")));
     }
     text
@@ -156,7 +156,7 @@ fn failure(
         "Isolation: {}.\nGive the build what it needs (`--writable`, `--env`) or fix the task, then run the eval again",
         describe(isolation)
     ));
-    text.push_str(if isolation.kind == runtime::IsolationKind::Bwrap {
+    text.push_str(if isolation.kind != runtime::IsolationKind::None {
         "; `--isolation none` shows whether the confinement is the cause."
     } else {
         "."

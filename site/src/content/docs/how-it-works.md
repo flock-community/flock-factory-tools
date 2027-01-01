@@ -20,7 +20,7 @@ A failed check or a blocking finding goes back to the builder, three times at mo
 
 ## What the agents can reach
 
-They run in a closed box (`bubblewrap`), in the run's own copy of your project. They can't commit, push, answer questions or finish a run. They can't reach your SSH keys or your GitHub login.
+They run in a closed box (`bubblewrap`, or the sandbox of macOS), in the run's own copy of your project. They can't commit, push, answer questions or finish a run. They can't reach your SSH keys or your GitHub login.
 
 They have no internet. An agent that builds can reach a short list of package registries, the others only Claude itself. An agent that misses knowledge says which skill it needed: the pull request lists that under *Skills asked for*, and you decide whether to [teach it](../teach/).
 

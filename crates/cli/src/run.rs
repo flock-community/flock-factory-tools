@@ -164,8 +164,9 @@ pub enum RunCommand {
 /// `/factory` in a Claude Code session has no other way to give it.
 #[derive(Args, Debug, Default, Clone)]
 pub struct IsolationArgs {
-    /// `bwrap`: the machine read-only, the worktree writable, the environment a list; `none`:
-    /// as you, with your environment and home [default: bwrap where bubblewrap is installed].
+    /// `bwrap` (Linux) or `seatbelt` (macOS): the machine read-only, the worktree writable, the
+    /// environment a list; `none`: as you, with your environment and home [default: what this
+    /// machine has of the first two].
     #[arg(long, value_name = "KIND", env = "FACTORY_ISOLATION")]
     isolation: Option<String>,
     /// A folder workers and checks may also write, shared with this machine and every other run.
@@ -178,7 +179,9 @@ pub struct IsolationArgs {
     )]
     writable: Vec<PathBuf>,
     /// A build cache (`~/.gradle`): every worker and check finds it as it is on this machine, and
-    /// what it changes there is gone when it ends. Needs bubblewrap 0.11.
+    /// what it changes there is gone when it ends. Needs bubblewrap 0.11 on Linux. On a Mac:
+    /// `.gradle`, `.m2/repository`, `.npm` and `.cargo`, of which each gets a copy [default:
+    /// those that this project's build uses].
     #[arg(
         long = "cache",
         value_name = "PATH",
@@ -209,7 +212,7 @@ impl IsolationArgs {
     /// As [`resolve`](Self::resolve), but where bubblewrap is missing and no kind was asked
     /// for, `none`: the doctor still reports, and its isolation item says why.
     pub(crate) fn resolve_or_none(&self) -> Result<Isolation, Fail> {
-        if self.isolation.is_none() && runtime::find_bwrap().is_none() {
+        if self.isolation.is_none() && IsolationKind::here().is_none() {
             return Ok(Isolation::default());
         }
         self.resolve()
@@ -219,18 +222,36 @@ impl IsolationArgs {
     pub(crate) fn resolve(&self) -> Result<Isolation, Fail> {
         let kind = match &self.isolation {
             Some(word) => word.parse::<IsolationKind>().map_err(Fail::usage)?,
-            None if runtime::find_bwrap().is_some() => IsolationKind::Bwrap,
-            None => return Err(Fail::usage(runtime::NO_BWRAP)),
+            None => IsolationKind::here().ok_or_else(|| Fail::usage(runtime::NO_BWRAP))?,
         };
-        if kind == IsolationKind::Bwrap && runtime::find_bwrap().is_none() {
-            return Err(Fail::usage(runtime::NO_BWRAP));
+        if !kind.available() {
+            return Err(Fail::usage(match kind {
+                IsolationKind::Seatbelt => runtime::NO_SEATBELT,
+                _ => runtime::NO_BWRAP,
+            }));
+        }
+        if kind == IsolationKind::Bwrap {
+            runtime::bwrap_works().map_err(Fail::usage)?;
         }
         let writable = folders("--writable", &self.writable)?;
-        let caches = folders("--cache", &self.caches)?;
+        let mut caches = folders("--cache", &self.caches)?;
         if kind == IsolationKind::Bwrap && !caches.is_empty() && !runtime::layers_supported() {
             return Err(Fail::usage(format!("--cache {}", runtime::NO_LAYERS)));
         }
-        let private = folders("--private", &self.private)?;
+        if kind == IsolationKind::Seatbelt
+            && let Some(cache) = caches
+                .iter()
+                .find(|cache| runtime::seatbelt::cache_variable(cache).is_none())
+        {
+            return Err(Fail::usage(format!(
+                "--cache {}: on a Mac each worker and check gets a copy, and the factory can point a build at one of `.gradle`, `.m2/repository`, `.npm` and `.cargo` only; give this folder as `--writable`, which every process of every run then shares",
+                cache.display()
+            )));
+        }
+        let mut private = folders("--private", &self.private)?;
+        if caches.is_empty() && writable.is_empty() && private.is_empty() {
+            (caches, private) = usual_caches(kind);
+        }
         for path in &private {
             if let Some(hidden) = writable
                 .iter()
@@ -263,6 +284,46 @@ impl IsolationArgs {
             env: self.env.clone(),
         })
     }
+}
+
+/// The caches of the build tools this product uses, and where their daemons register, for a run that
+/// was given none: a build then works without any option. A daemon outside must not be found, since
+/// what it does is not confined.
+fn usual_caches(kind: IsolationKind) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let able = match kind {
+        IsolationKind::None => false,
+        IsolationKind::Bwrap => runtime::layers_supported(),
+        IsolationKind::Seatbelt => true,
+    };
+    let (Some(home), Ok(repo), true) = (std::env::var_os("HOME"), product(), able) else {
+        return Default::default();
+    };
+    let mut found = (Vec::new(), Vec::new());
+    let there = |name: &str| Path::new(&home).join(name).canonicalize().ok();
+    for (sign, cache, daemons) in [
+        (
+            "gradlew",
+            ".gradle",
+            &[
+                ".gradle/daemon",
+                ".local/share/kotlin/daemon",
+                "Library/Application Support/kotlin/daemon",
+            ][..],
+        ),
+        ("pom.xml", ".m2/repository", &[]),
+        ("package.json", ".npm", &[]),
+        ("Cargo.toml", ".cargo", &[]),
+    ] {
+        if repo.join(sign).is_file()
+            && let Some(cache) = there(cache)
+        {
+            found.0.push(cache);
+            found
+                .1
+                .extend(daemons.iter().filter_map(|name| there(name)));
+        }
+    }
+    found
 }
 
 /// The folders given with `flag`, canonical. Each must be there: a confined process has a
@@ -328,6 +389,10 @@ pub struct LaunchArgs {
     /// this run was given, else `x-limits` of the factory, else no limit].
     #[arg(long, value_name = "USD", conflicts_with = "launcher")]
     pub(crate) max_budget_usd: Option<f64>,
+    /// How many checks may run at once on this machine, over all runs; the others wait for their
+    /// turn [default: one for every 8 cores].
+    #[arg(long, value_name = "N", env = "FACTORY_CHECKS", value_parser = clap::value_parser!(u16).range(1..))]
+    pub(crate) checks: Option<u16>,
 }
 
 /// The limits a drive runs with: given, else the last drive's, else the factory's, else none but
@@ -352,6 +417,7 @@ impl LaunchArgs {
         give("--worker-timeout", self.worker_timeout.map(|n| number(&n)));
         give("--max-turns", self.max_turns.map(|n| number(&n)));
         give("--max-budget-usd", self.max_budget_usd.map(|n| number(&n)));
+        give("--checks", self.checks.map(|n| number(&n)));
         options
     }
 
@@ -706,15 +772,16 @@ pub(crate) struct Starting<'a> {
 /// Creates the run at `repo`'s HEAD, as `run start` does, or where a rerun begins; its id, and
 /// whether the repository was synced.
 pub(crate) fn create_run(repo: &Path, s: &Starting<'_>) -> Result<(String, bool), Fail> {
-    if s.isolation.kind == IsolationKind::Bwrap
+    if s.isolation.kind != IsolationKind::None
         && let Some(file) = claude_sandbox_on(repo)
     {
         return Err(Fail::usage(format!(
-            "{} sets `sandbox.enabled: true`, and Claude Code's own sandbox cannot be combined with `--isolation bwrap`: inside bubblewrap it starts and then fails every command with exit 0. Remove the key or set it to false, or start the run with `--isolation none`",
-            file.display()
+            "{} sets `sandbox.enabled: true`, and Claude Code's own sandbox cannot be combined with `--isolation {}`: inside it every command fails, under bubblewrap with exit 0. Remove the key or set it to false, or start the run with `--isolation none`",
+            file.display(),
+            s.isolation.kind.word()
         )));
     }
-    if s.isolation.kind == IsolationKind::Bwrap
+    if s.isolation.kind != IsolationKind::None
         && let Some(path) = s.isolation.private.iter().find(|p| repo.starts_with(p))
     {
         return Err(Fail::usage(format!(
@@ -881,6 +948,26 @@ const SYNCED_PATHS: [&str; 4] = [
 /// A drive's launcher and the write rules its workers are checked against.
 type Workers = (Box<dyn Launcher>, Box<dyn WriteRules>);
 
+/// Which paths each worker of a run may change, as its drive has them: a given program may
+/// change any.
+pub(crate) fn write_rules(
+    repo: &Path,
+    args: &LaunchArgs,
+    factory: &Factory,
+    store: &Store,
+    state: &runtime::RunState,
+) -> Result<Box<dyn WriteRules>, Fail> {
+    if args.launcher.is_some() {
+        return Ok(Box::new(AnyPath));
+    }
+    let root = synced_root(repo, store, state);
+    let workers = factory.workers.keys().map(String::as_str);
+    let rules = claude_code::SyncedWriteRules::load(&root, workers);
+    Ok(Box::new(
+        rules.map_err(|e| Fail::usage(e.to_string().trim_end()))?,
+    ))
+}
+
 /// The launcher and the write rules of a drive: a given program with no rules, or Claude Code
 /// with the rules `sync` fixed.
 fn workers(
@@ -946,10 +1033,12 @@ fn workers(
         launcher = launcher.with_kept_copy();
     }
     let networks = worker_networks(factory);
-    if state.isolation.kind == IsolationKind::Bwrap && !networks.is_empty() {
+    if state.isolation.kind != IsolationKind::None && !networks.is_empty() {
         reachable(std::env::var("ANTHROPIC_BASE_URL").ok().as_deref())?;
     }
-    launcher = launcher.with_confinement(confinement.clone(), secrets(factory), networks);
+    launcher = launcher
+        .with_confinement(confinement.clone(), secrets(factory), networks)
+        .with_sign_in(sign_in(state.isolation.kind)?);
     // `factory review append` in a worker must be this factory, also when it isn't installed.
     if let Some(dir) = runtime::this_program()
         .ok()
@@ -958,6 +1047,39 @@ fn workers(
         launcher = launcher.with_tools_first(&dir);
     }
     Ok((Box::new(launcher), Box::new(rules)))
+}
+
+/// Where a person can keep a Claude token of the factory's own, used before this machine's login.
+/// No confined process can read it.
+const TOKEN_FILE: &str = ".config/factory/claude-token";
+
+/// What workers sign in with when the environment has nothing: the token in that file, and on a Mac
+/// else the login of this machine, which is in the Keychain and so out of a worker's reach. Read
+/// once here, so that a login that is not there is said before anything starts.
+pub(crate) fn sign_in(kind: IsolationKind) -> Result<Option<claude_code::SignIn>, Fail> {
+    let set = |name: &&str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    let names = [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    ];
+    if names.iter().any(set) {
+        return Ok(None);
+    }
+    let file = std::env::var_os("HOME").map(|home| Path::new(&home).join(TOKEN_FILE));
+    let token = file.and_then(|file| fs::read_to_string(file).ok());
+    let token = token.map(|token| token.trim().to_string());
+    match token.filter(|token| !token.is_empty()) {
+        Some(token) => Ok(Some(claude_code::SignIn::Token(token))),
+        None if kind == IsolationKind::Seatbelt => {
+            let keychain = claude_code::Keychain::new(CLAUDE);
+            keychain
+                .token()
+                .map_err(|why| Fail::usage(format!("the agents have no Claude sign-in: {why}")))?;
+            Ok(Some(claude_code::SignIn::Keychain(keychain)))
+        }
+        None => Ok(None),
+    }
 }
 
 /// A model server a worker with a closed network could not reach: the way out is for https, and
@@ -1027,10 +1149,15 @@ fn confinement(
     state: &runtime::RunState,
     factory: &Factory,
 ) -> Result<Confinement, Fail> {
-    if state.isolation.kind == IsolationKind::Bwrap && runtime::find_bwrap().is_none() {
+    if !state.isolation.kind.available() {
         return Err(Fail::usage(format!(
-            "run {} confines its workers and checks with bubblewrap, and `bwrap` is not on the PATH: install it (`apt install bubblewrap`), or start a new run with `--isolation none`",
-            state.id
+            "run {} confines its workers and checks with {}, which this machine doesn't have{}",
+            state.id,
+            state.isolation.kind.word(),
+            match state.isolation.kind {
+                IsolationKind::Bwrap => ", or not any more: start a new run",
+                _ => ": start a new run",
+            }
         )));
     }
     Ok(Confinement {
@@ -1245,7 +1372,12 @@ pub(crate) fn drive_store(
     let factory = load(&store.factory_dir(state), 2)?;
     let limits = how.limits(state.options.as_ref(), factory.limits);
     let (launcher, write_rules) = workers(command, how, &limits, repo, &factory, &store, state)?;
-    let commands = ConfinedCommands(confinement(repo, &store, state, &factory)?);
+    let commands = runtime::InTurn {
+        commands: ConfinedCommands(confinement(repo, &store, state, &factory)?),
+        dir: runtime::turns_dir().map_err(|e| Fail::usage(e.to_string()))?,
+        places: how.checks.map_or_else(runtime::checks_at_once, usize::from),
+        stop: driving.stop,
+    };
     let layers = store.dir().join(runtime::LAYERS);
     let review = RefReview::new(repo, &state.id).map_err(|e| Fail::usage(e.to_string()))?;
     let workspace = GitWorkspace::open(store.worktree(), &state.branch);
@@ -2203,6 +2335,11 @@ fn describe_with(record: &Record, went: Option<String>) -> String {
                 results.join("; ")
             )
         }
+        Event::ChecksHeld {
+            stage,
+            round,
+            reason,
+        } => format!("checks-held {stage} round {round}: {reason}"),
         Event::StageFailed {
             stage, round, to, ..
         } => format!("stage-failed {stage} round {round}, next {to}"),
@@ -2279,6 +2416,13 @@ fn describe_with(record: &Record, went: Option<String>) -> String {
             None => format!("published: {}", publication.note),
         },
         Event::RunFailed { reason, .. } => format!("run-failed: {reason}"),
+        Event::Conflicted(conflict) => format!(
+            "conflicted with {} at {} in {}; back to {}",
+            conflict.branch,
+            short(&conflict.commit),
+            conflict.paths.join(", "),
+            conflict.stage
+        ),
         Event::Again(again) => format!(
             "again {} round {} of run {}, at {}",
             again.stage,
@@ -2327,11 +2471,11 @@ pub(crate) fn cut(text: &str, chars: usize) -> String {
 
 fn source_text(source: &Option<AnswerSource>) -> String {
     match source {
-        Some(AnswerSource::Terminal) => "from a terminal".to_string(),
         Some(AnswerSource::ControlRoom { session }) => format!(
             "from control-room session {}",
             session.chars().take(8).collect::<String>()
         ),
+        Some(source) => source.to_string(),
         None => "source not recorded".to_string(),
     }
 }

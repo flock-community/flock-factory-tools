@@ -916,11 +916,11 @@ fn every_later_input_lists_the_checks_that_ran_and_what_a_person_said() {
     let qa = w.launcher.stage("qa-run").pop().unwrap();
     let checks = section(&qa.input, "Checks so far").expect("the checks");
     assert!(
-        checks.contains("- `verify-build`, round 4: `run: ./gradlew check` passed"),
+        checks.contains("- `verify-build`, round 3: `run: ./gradlew check` passed"),
         "{checks}"
     );
     assert!(
-        !checks.contains("round 3"),
+        !checks.contains("round 2"),
         "only the last result: {checks}"
     );
     let said = section(&qa.input, "A person said").expect("what a person said");
@@ -1010,59 +1010,273 @@ fn stages_started_together_are_told_they_share_the_worktree() {
 
 // ---- round limit
 
-/// `./gradlew check` fails three times, so `build` would start a fourth time.
+/// Building goes on until its command passes: that is no rework, so the review behind it still
+/// has every round of `build`.
+#[test]
+fn a_failed_command_costs_no_round() {
+    let w = World::new("free");
+    w.deliver(0.8);
+    w.commands.then("./gradlew check", false, "failure 1\n");
+    w.commands.then("./gradlew check", false, "failure 2\n");
+    let review = w.review.clone();
+    w.launcher.then("verify-findings", move |_| {
+        review.blocking("neg-1", "verifier", "The price can be negative.");
+        done("rejected")
+    });
+    assert_eq!(w.drive(), Progress::Waiting);
+    let gate = w.only(ItemKind::Escalation);
+    assert!(gate.evidence.contains("neg-1"), "{}", gate.evidence);
+    assert_eq!(
+        w.launcher.stage("build").len(),
+        5,
+        "two repairs, three rounds"
+    );
+    assert_eq!(w.state().granted, 2);
+    assert!(
+        gate.prompt
+            .contains("solution is too complex or doesn't fit"),
+        "{}",
+        gate.prompt
+    );
+}
+
+/// Three rounds of findings say something about the ticket: whoever thinks it through again gets
+/// all of them, not only the last.
+#[test]
+fn a_ticket_that_reviews_keep_sending_back_is_thought_through_again() {
+    let mut w = World::with("rethink", fixture(), Some("P-1"));
+    w.factory.tickets = Some(profile::Tickets {
+        files: "docs/tickets/*.md".into(),
+        max_examples: 8,
+    });
+    w.deliver(0.8);
+    for n in 1..=3 {
+        let review = w.review.clone();
+        w.launcher.then("qa-run", move |_| {
+            // What an earlier round found is repaired, and something else is wrong.
+            if n > 1 {
+                let id = format!("f-{}", n - 1);
+                review.write(
+                    "qa",
+                    json!({ "type": "status", "comment": id, "status": "resolved" }),
+                );
+            }
+            review.blocking(&format!("f-{n}"), "qa", &format!("Finding {n}."));
+            done("rejected")
+        });
+    }
+    // Nobody is asked for one more round of the same.
+    assert_eq!(w.drive(), Progress::Failed);
+    assert_eq!(w.of("item-opened").len(), 0);
+    assert_eq!(w.launcher.stage("build").len(), 3);
+    let state = w.state();
+    let why = state.failure.expect("why");
+    assert!(why.contains("after round 3 of `build`"), "{why}");
+    let wrong = state.rethink.expect("what went wrong");
+    for part in ["failed in round 1", "f-1", "f-2", "f-3"] {
+        assert!(wrong.contains(part), "{part}: {wrong}");
+    }
+}
+
+/// A build that can't be repaired says the same of the ticket.
+#[test]
+fn a_ticket_whose_build_is_never_repaired_is_thought_through_again() {
+    let mut w = World::with("rethink-build", fixture(), Some("P-1"));
+    w.factory.tickets = Some(profile::Tickets {
+        files: "docs/tickets/*.md".into(),
+        max_examples: 8,
+    });
+    w.deliver(0.8);
+    w.commands.then("./gradlew check", false, "failure 1\n");
+    w.commands.then("./gradlew check", false, "failure 2\n");
+    w.launcher.then("build", |_| done("built"));
+    w.launcher.then("build", |_| LaunchResult {
+        millis: Some(3_600_000),
+        ..done("repaired")
+    });
+    assert_eq!(w.drive(), Progress::Failed);
+    assert_eq!(w.of("item-opened").len(), 0);
+    let wrong = w.state().rethink.expect("what went wrong");
+    assert!(wrong.contains("failure 2"), "{wrong}");
+}
+
+/// A run may have asked before reviews ended one by themselves: `stop` then says the same, and
+/// the person's note goes along.
+#[test]
+fn a_person_who_stops_such_a_run_has_the_ticket_thought_through_again() {
+    let mut w = World::with("rethink-asked", fixture(), Some("P-1"));
+    w.deliver(0.8);
+    let review = w.review.clone();
+    w.launcher.then("qa-run", move |_| {
+        review.blocking("f-1", "qa", "Finding 1.");
+        done("rejected")
+    });
+    assert_eq!(w.drive(), Progress::Waiting);
+    let gate = w.only(ItemKind::Escalation);
+    w.factory.tickets = Some(profile::Tickets {
+        files: "docs/tickets/*.md".into(),
+        max_examples: 8,
+    });
+    w.answer(&gate.id, "stop", Some("Do it without a cache."));
+    assert_eq!(w.drive(), Progress::Failed);
+    let wrong = w.state().rethink.expect("what went wrong");
+    for part in ["f-1", "Do it without a cache."] {
+        assert!(wrong.contains(part), "{part}: {wrong}");
+    }
+}
+
+/// `./gradlew check` fails on a commit and again on the same one.
+fn held(name: &str) -> World {
+    hold(World::new(name))
+}
+
+fn hold(w: World) -> World {
+    w.deliver(0.8);
+    w.commands.then("./gradlew check", false, "EPERM\n");
+    w.commands.then("./gradlew check", false, "EPERM\n");
+    w.launcher.then("build", |_| done("built"));
+    let workspace = w.workspace.clone();
+    w.launcher.then("build", move |_| {
+        workspace.freeze();
+        done("nothing to repair")
+    });
+    assert_eq!(w.drive(), Progress::Interrupted);
+    assert_eq!(w.of("stage-failed").len(), 1);
+    assert_eq!(w.of("checks-held").len(), 1);
+    w
+}
+
+/// The cause is on the machine, so no worker is started for it, and it costs no round.
+#[test]
+fn a_command_that_fails_again_on_an_unchanged_commit_waits_and_costs_no_round() {
+    let w = held("held");
+    let state = w.state();
+    assert!(state.interrupted());
+    let why = state.unserved.unwrap();
+    assert!(why.contains("`./gradlew check` failed again"), "{why}");
+    // Only `resume` goes on.
+    assert_eq!(w.drive(), Progress::Interrupted);
+    assert_eq!(w.commands.calls().len(), 2);
+
+    // The machine is repaired: the check alone runs again.
+    assert_eq!(w.resume(), Progress::Waiting);
+    w.only(ItemKind::Gate);
+    assert_eq!(w.commands.calls().len(), 3);
+    assert_eq!(w.launcher.stage("build").len(), 2);
+    let state = w.state();
+    assert_eq!((state.held, state.unserved), (None, None));
+    assert_eq!(state.granted, 1, "the round between is given back");
+}
+
+#[test]
+fn a_command_that_goes_on_failing_ends_with_a_person() {
+    let w = held("held-on");
+    for _ in 0..20 {
+        w.commands.then("./gradlew check", false, "EPERM\n");
+    }
+    assert_eq!(w.resume(), Progress::Interrupted);
+    assert_eq!(w.resume(), Progress::Interrupted);
+    assert_eq!(w.launcher.stage("build").len(), 2);
+    assert_eq!(w.resume(), Progress::Waiting);
+    let gate = w.only(ItemKind::Escalation);
+    assert!(gate.evidence.contains("EPERM"), "{}", gate.evidence);
+    assert!(
+        gate.prompt.contains("the cause on this machine"),
+        "{}",
+        gate.prompt
+    );
+    assert_eq!(w.state().granted, 1, "once per commit");
+    assert_eq!(w.launcher.stage("build").len(), 2, "no worker for nothing");
+}
+
+/// A person who stops it knows what to do next; the queue has only the ticket to go back to.
+#[test]
+fn a_run_that_the_queue_stops_has_its_ticket_thought_through_again() {
+    for (name, source) in [
+        ("held-queue", AnswerSource::Queue),
+        ("held-person", AnswerSource::Terminal),
+    ] {
+        let mut w = hold(World::with(name, fixture(), Some("P-1")));
+        w.factory.tickets = Some(profile::Tickets {
+            files: "docs/tickets/*.md".into(),
+            max_examples: 8,
+        });
+        for _ in 0..3 {
+            w.commands.then("./gradlew check", false, "EPERM\n");
+            w.resume();
+        }
+        let gate = w.only(ItemKind::Escalation);
+        runtime::answer(&w.store, &gate.id, "stop", None, &source).unwrap();
+        assert_eq!(w.drive(), Progress::Failed);
+        let wrong = w.state().rethink;
+        match source {
+            AnswerSource::Queue => assert!(wrong.unwrap().contains("EPERM")),
+            _ => assert_eq!(wrong, None),
+        }
+    }
+}
+
+/// `./gradlew check` goes on failing, and repairing it takes longer than a worker may.
 fn exhausted(name: &str) -> (World, String) {
     let w = World::new(name);
     w.deliver(0.8);
-    for n in 1..=3 {
+    for n in 1..=2 {
         w.commands
             .then("./gradlew check", false, &format!("failure {n}\n"));
     }
+    w.launcher.then("build", |_| done("built"));
+    w.launcher.then("build", |_| LaunchResult {
+        millis: Some(3_600_000),
+        ..done("repaired")
+    });
     assert_eq!(w.drive(), Progress::Waiting);
     assert_eq!(w.state().status, Status::Escalated);
-    assert_eq!(w.round("build"), 3);
-    assert_eq!(w.round("verify-build"), 3);
+    assert_eq!(w.round("build"), 2);
+    assert_eq!(w.round("verify-build"), 2);
     let gate = w.only(ItemKind::Escalation);
     assert_eq!(gate.stage.as_deref(), Some("build"));
     assert_eq!(gate.answers, ["continue", "rework", "stop"]);
-    assert!(gate.evidence.contains("failure 3"), "{}", gate.evidence);
+    assert!(gate.evidence.contains("failure 2"), "{}", gate.evidence);
     (w, gate.id)
 }
 
 #[test]
-fn past_the_round_limit_continue_allows_one_more_start() {
+fn past_the_time_for_repairs_continue_allows_one_more_start() {
     let (w, gate) = exhausted("limit-continue");
     w.answer(&gate, "continue", Some("not passed on"));
 
-    // The fourth build runs, and so does the fourth `verify-build`: the answer is for the
+    // The third build runs, and so does the third `verify-build`: the answer is for the
     // whole run. Its check passes now, so the run goes on to the merge gate.
     assert_eq!(w.drive(), Progress::Waiting);
     w.only(ItemKind::Gate);
     let build = w.launcher.stage("build");
-    assert_eq!(build.len(), 4);
-    assert_eq!(build[3].round, 4);
-    assert!(build[3].input.contains("failure 3"));
+    assert_eq!(build.len(), 3);
+    assert_eq!(build[2].round, 3);
+    assert!(build[2].input.contains("failure 2"));
     // Only `rework` sends its note as what sent the run here; every answer is in what a
     // person said.
-    let (sent, said) = build[3].input.split_once("## A person said").unwrap();
+    let (sent, said) = build[2].input.split_once("## A person said").unwrap();
     assert!(!sent.contains("not passed on"));
     assert!(said.contains("not passed on"), "{said}");
-    assert_eq!(w.round("verify-build"), 4);
-    assert_eq!(w.state().granted, 1);
+    assert_eq!(w.round("verify-build"), 3);
+    assert_eq!(w.state().granted, 2);
 }
 
 #[test]
-fn one_continue_buys_the_whole_rework_loop_one_more_round() {
+fn one_continue_gives_repairing_its_whole_time_again() {
     let (w, gate) = exhausted("limit-cascade");
-    w.commands.then("./gradlew check", false, "failure 4\n");
+    w.launcher.then("build", |_| LaunchResult {
+        millis: Some(3_600_000),
+        ..done("repaired")
+    });
+    w.commands.then("./gradlew check", false, "failure 3\n");
     w.answer(&gate, "continue", None);
 
-    // `build` and `verify-build` both start once more on the one answer, with no escalation
-    // in between; the failure after that escalates again.
+    // It takes as long again, so the next failure asks again.
     assert_eq!(w.drive(), Progress::Waiting);
-    assert_eq!(w.launcher.stage("build").len(), 4);
-    assert_eq!(w.launcher.stage("verify-build").len(), 4);
-    assert_eq!((w.round("build"), w.round("verify-build")), (4, 4));
+    assert_eq!(w.launcher.stage("build").len(), 3);
+    assert_eq!(w.launcher.stage("verify-build").len(), 3);
+    assert_eq!((w.round("build"), w.round("verify-build")), (3, 3));
     let escalations = |w: &World| {
         w.of("item-opened")
             .iter()
@@ -1072,29 +1286,28 @@ fn one_continue_buys_the_whole_rework_loop_one_more_round() {
     assert_eq!(escalations(&w), 2);
     let again = w.only(ItemKind::Escalation);
     assert_eq!(again.stage.as_deref(), Some("build"));
-    assert!(again.evidence.contains("failure 4"), "{}", again.evidence);
+    assert!(again.evidence.contains("failure 3"), "{}", again.evidence);
     assert_eq!(w.state().status, Status::Escalated);
-    assert_eq!(w.state().granted, 1);
+    assert_eq!(w.state().granted, 3);
 
-    // A second answer buys a second attempt, again for both stages.
     w.answer(&again.id, "rework", Some("Mock the store repository."));
     assert_eq!(w.drive(), Progress::Waiting);
     w.only(ItemKind::Gate);
-    assert_eq!((w.round("build"), w.round("verify-build")), (5, 5));
+    assert_eq!((w.round("build"), w.round("verify-build")), (4, 4));
     assert_eq!(escalations(&w), 2);
-    assert_eq!(w.state().granted, 2);
+    assert_eq!(w.state().granted, 3);
 }
 
 #[test]
-fn past_the_round_limit_rework_adds_the_note() {
+fn past_the_time_for_repairs_rework_adds_the_note() {
     let (w, gate) = exhausted("limit-rework");
     w.answer(&gate, "rework", Some("Mock the store repository."));
 
     assert_eq!(w.drive(), Progress::Waiting);
     let build = w.launcher.stage("build");
-    assert_eq!(build.len(), 4);
-    assert!(build[3].input.contains("Mock the store repository."));
-    assert!(build[3].input.contains("failure 3"));
+    assert_eq!(build.len(), 3);
+    assert!(build[2].input.contains("Mock the store repository."));
+    assert!(build[2].input.contains("failure 2"));
 }
 
 /// An escalation answered `stop` can end a run while another stage's gate is open: nobody reads
@@ -1137,13 +1350,13 @@ fn a_finished_run_takes_no_answer_and_a_half_written_line_is_not_read() {
 }
 
 #[test]
-fn past_the_round_limit_stop_fails_the_run() {
+fn past_the_time_for_repairs_stop_fails_the_run() {
     let (w, gate) = exhausted("limit-stop");
     w.answer(&gate, "stop", None);
 
     assert_eq!(w.drive(), Progress::Failed);
     assert_eq!(w.state().status, Status::Failed);
-    assert_eq!(w.launcher.stage("build").len(), 3);
+    assert_eq!(w.launcher.stage("build").len(), 2);
     assert!(w.publisher.calls().is_empty());
     assert_eq!(w.drive(), Progress::Failed);
 }

@@ -1,0 +1,78 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f3f5f8, #0f1317);
+  --card: light-dark(#ffffff, #181d23);
+  --sunk: light-dark(#eef1f5, #11161b);
+  --rule: light-dark(#dbe0e7, #2c343e);
+  --ink: light-dark(#17212c, #e7ebf0);
+  --soft: light-dark(#4f5b69, #aab4c0);
+  --faint: light-dark(#66717e, #8a96a4);
+  --way: light-dark(#aab4c0, #46515e);
+  --run: light-dark(#1d5fd1, #7db0ff);
+  --run-soft: light-dark(#e6effc, #17263c);
+  --good: light-dark(#17733f, #63c98a);
+  --bad: light-dark(#b9302c, #ff8a80);
+  --bad-soft: light-dark(#fcebea, #351b1a);
+  --ask: light-dark(#7a4b00, #f7c860);
+  --ask-line: light-dark(#e0a320, #a87a1c);
+  --ask-soft: light-dark(#fff3d6, #2c2310);
+}
+
+@theme inline {
+  --color-*: initial;
+  --color-page: var(--page);
+  --color-card: var(--card);
+  --color-sunk: var(--sunk);
+  --color-rule: var(--rule);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-faint: var(--faint);
+  --color-way: var(--way);
+  --color-run: var(--run);
+  --color-run-soft: var(--run-soft);
+  --color-good: var(--good);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-soft);
+  --color-ask: var(--ask);
+  --color-ask-line: var(--ask-line);
+  --color-ask-soft: var(--ask-soft);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+@layer base {
+  body {
+    @apply bg-page text-ink text-sm;
+    font-variant-numeric: tabular-nums;
+  }
+  :focus-visible {
+    outline: 2px solid var(--run);
+    outline-offset: 2px;
+  }
+  button,
+  summary {
+    cursor: pointer;
+  }
+}
+
+@utility said {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* One quiet sign of life; the words say the same. */
+@keyframes breathe {
+  50% {
+    opacity: 0.35;
+  }
+}
+.alive {
+  animation: breathe 2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .alive {
+    animation: none;
+  }
+}

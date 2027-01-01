@@ -130,8 +130,8 @@ fn run(
         "make it hold in the repository, or correct the requirement in the factory: stack `{}` requires it of every product on it; it ran in a worktree of HEAD{}",
         stack.name,
         match options.isolation.kind {
-            IsolationKind::Bwrap => format!(
-                " as a run's check would, in bwrap ({}), so a folder it writes outside the worktree needs `--writable` and a variable it reads `--env`",
+            IsolationKind::Bwrap | IsolationKind::Seatbelt => format!(
+                " as a run's check would, in {}, so a folder it writes outside the worktree needs `--writable` and a variable it reads `--env`",
                 options.isolation.describe()
             ),
             IsolationKind::None => String::new(),

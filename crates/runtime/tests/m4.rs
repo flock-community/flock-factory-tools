@@ -128,6 +128,68 @@ fn a_path_neither_parallel_stage_may_write_fails_both() {
 }
 
 #[test]
+fn who_solves_a_conflict_may_change_what_conflicts_and_nothing_else_of_another() {
+    let w = World::new("conflict-covered");
+    w.deliver(0.8);
+    w.launcher.changes_nothing("verify-build");
+    let (code, test) = ("src/main/Price.kt", "src/acceptanceTest/PriceTest.kt");
+    assert_eq!(w.drive(), Progress::Waiting);
+    w.answer(&w.only(ItemKind::Gate).id, "merge", None);
+    assert_eq!(w.drive(), Progress::Done);
+    let (rounds, tested) = (w.round("build"), w.round("acceptance-tests"));
+
+    // As `send_back` records it once the merge is there.
+    let conflicted = json!({
+        "at": "2026-12-30T10:00:00Z", "type": "conflicted", "branch": "main", "commit": "m1",
+        "head": w.workspace.current(), "stage": "build", "paths": [code, test], "says": "CONFLICT",
+    });
+    let log = w.store.dir().join("events.jsonl");
+    let mut events = std::fs::read_to_string(&log).unwrap();
+    events.push_str(&format!("{conflicted}\n"));
+    std::fs::write(&log, events).unwrap();
+
+    w.write_rules.allow("builder", "src/main/");
+    w.write_rules.allow("qa", "src/acceptanceTest/");
+    let ws = w.workspace.clone();
+    w.launcher.then("build", move |_| {
+        ws.write(test);
+        ws.write("src/acceptanceTest/OtherTest.kt");
+        done("solved it, and one more")
+    });
+    let ws = w.workspace.clone();
+    w.launcher.then("build", move |_| {
+        ws.write(code);
+        ws.write(test);
+        done("solved it")
+    });
+    assert_eq!(w.resume(), Progress::Waiting);
+
+    let rejected = w.of("work-rejected");
+    assert_eq!(rejected.len(), 1, "{rejected:?}");
+    assert_eq!(
+        rejected[0]["paths"],
+        json!(["src/acceptanceTest/OtherTest.kt"])
+    );
+    let builds = w.launcher.stage("build");
+    for build in &builds[builds.len() - 2..] {
+        assert_eq!(build.solves, [code, test]);
+        assert!(build.input.contains("changed the same code"));
+    }
+    assert_eq!(w.round("build"), rounds + 2);
+    assert_eq!(w.round("acceptance-tests"), tested, "one worker solves it");
+    // Everything behind the builder runs again, and knows what to look at.
+    let reviews = w.launcher.stage("review-full");
+    let last = &reviews.last().unwrap().input;
+    assert!(last.contains("## Conflicts that were solved"), "{last}");
+    assert!(!last.contains("changed the same code\n\nThe run was done"));
+    let state = w.state();
+    assert!(!state.conflicted && state.failing.is_empty());
+    assert_eq!(state.base.as_deref(), Some("m1"));
+    assert_eq!(w.review.view()["diff"]["base"], "m1");
+    w.only(ItemKind::Gate);
+}
+
+#[test]
 fn a_worker_that_moves_the_head_fails_and_the_branch_goes_back() {
     let w = World::new("head-moved");
     w.launcher.choose("ticket");
@@ -728,11 +790,16 @@ fn the_pull_request_lists_every_answer_with_its_source_in_order() {
 fn a_failed_run_has_its_result_keeps_its_worktree_and_pushes_nothing() {
     let w = World::new("failed-result");
     w.deliver(0.8);
-    for n in 1..=3 {
+    for n in 1..=2 {
         w.commands
             .then("./gradlew check", false, &format!("failure {n}\n"));
     }
     w.launcher.then("build", |_| done("tried the cache"));
+    // Longer than repairs may take for nothing, so a person is asked.
+    w.launcher.then("build", |_| runtime::LaunchResult {
+        millis: Some(3_600_000),
+        ..done("tried again")
+    });
     assert_eq!(w.drive(), Progress::Waiting);
     let escalation = w.only(ItemKind::Escalation);
     w.answer(&escalation.id, "stop", Some("The ticket is wrong."));
@@ -746,16 +813,16 @@ fn a_failed_run_has_its_result_keeps_its_worktree_and_pushes_nothing() {
         "{result}"
     );
     assert!(
-        result.contains("### `build`, round 3\n\nbuild done\n"),
+        result.contains("### `build`, round 2\n\ntried again\n"),
         "{result}"
     );
     assert!(
-        result.contains("- `verify-build`, round 3: `run: ./gradlew check` failed in 0 s\n"),
+        result.contains("- `verify-build`, round 2: `run: ./gradlew check` failed in 0 s\n"),
         "{result}"
     );
     assert!(
         result.contains(&format!(
-            "- `{}`, escalation of `build`, round 3: stop — notes: The ticket is wrong.",
+            "- `{}`, escalation of `build`, round 2: stop — notes: The ticket is wrong.",
             escalation.id
         )),
         "{result}"

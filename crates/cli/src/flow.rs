@@ -741,10 +741,7 @@ impl Seen {
         if !self.look.run.status.finished() {
             return self.moment.now;
         }
-        let end =
-            |r: &&runtime::Record| matches!(r.event, Event::RunDone | Event::RunFailed { .. });
-        let ended = self.look.events.iter().find(end);
-        ended
+        runtime::ended(&self.look.events)
             .and_then(runtime::Record::at_millis)
             .unwrap_or(self.moment.now)
     }

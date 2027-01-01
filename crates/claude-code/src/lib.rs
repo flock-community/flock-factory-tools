@@ -7,6 +7,7 @@ mod error;
 mod launcher;
 mod lock;
 mod pattern;
+mod sign_in;
 mod skills;
 mod validate;
 mod worker;
@@ -30,6 +31,7 @@ pub use lock::{
     verify_worker,
 };
 pub use pattern::{WritePolicy, matches, write_pattern};
+pub use sign_in::{Keychain, SignIn};
 pub use worker::{RUNTIME_DENY, WORK_RM_ALLOW};
 
 use error::io;

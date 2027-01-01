@@ -20,6 +20,8 @@ mod logs;
 mod queue;
 mod review;
 mod run;
+mod service;
+mod settings;
 mod stats;
 mod sync;
 mod view;
@@ -167,6 +169,11 @@ enum Command {
         #[arg(last = true)]
         command: Vec<std::ffi::OsString>,
     },
+    #[command(hide = true, name = runtime::seatbelt::SUPERVISE)]
+    SuperviseSandbox {
+        #[arg(last = true)]
+        command: Vec<std::ffi::OsString>,
+    },
     #[command(hide = true, name = egress::BRIDGE)]
     BridgeNetwork { socket: PathBuf },
     /// For workers: change the run's worktree where your tools can't.
@@ -177,6 +184,11 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Err(why) = settings::apply(&args) {
+        eprintln!("factory queue run: {why}");
+        return ExitCode::from(2);
+    }
     match Cli::parse().command {
         Command::Orf { command } => orf_cli::run(command),
         Command::Validate { dir } => validate(&dir),
@@ -199,6 +211,17 @@ fn main() -> ExitCode {
             );
             ExitCode::from(127)
         }
+        Command::SuperviseSandbox { command } => match runtime::seatbelt::supervise(&command) {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => {
+                let program = command.first().map(|p| p.to_string_lossy().into_owned());
+                eprintln!(
+                    "factory: cannot start {}: {error}",
+                    program.unwrap_or_default()
+                );
+                ExitCode::from(127)
+            }
+        },
         Command::BridgeNetwork { socket } => match egress::bridge(&socket) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,

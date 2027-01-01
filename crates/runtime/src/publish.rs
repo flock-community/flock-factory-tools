@@ -21,7 +21,7 @@ use crate::markdown::{closed, code, demote, harmless};
 use crate::process::unlocated;
 use crate::review;
 use crate::seam::{Denial, Missing, Publication, PublishRequest, Publisher, SeamResult};
-use crate::state::{AnswerSource, Cause, ItemKind, Outcome, RunState, Status, track_route};
+use crate::state::{Cause, ItemKind, Outcome, RunState, Status, track_route};
 
 /// A title longer than this is cut: GitHub shows titles on one line.
 const TITLE_CHARS: usize = 100;
@@ -1093,10 +1093,7 @@ fn answers(state: &RunState, records: &[Record]) -> String {
             _ => String::new(),
         };
         let source = match source {
-            Some(AnswerSource::Terminal) => "from a terminal".to_string(),
-            Some(AnswerSource::ControlRoom { session }) => {
-                format!("from control-room session {session}")
-            }
+            Some(source) => source.to_string(),
             None => "source not recorded".to_string(),
         };
         let _ = writeln!(
@@ -1108,12 +1105,7 @@ fn answers(state: &RunState, records: &[Record]) -> String {
     }
     for record in records {
         if let Event::ThreadClosed(closed) = &record.event {
-            let source = match &closed.source {
-                AnswerSource::Terminal => "from a terminal".to_string(),
-                AnswerSource::ControlRoom { session } => {
-                    format!("from control-room session {session}")
-                }
-            };
+            let source = &closed.source;
             let _ = writeln!(
                 out,
                 "- Thread `{}` closed as `{}` by a person, {source}: {} — {}",
@@ -1292,6 +1284,31 @@ impl GitPublisher {
         }
     }
 
+    /// Why no pull request can be opened from here, now or in a minute: `gh` is not there, or its
+    /// account can't get at the repository or write to it. `None` as well when GitHub just didn't
+    /// answer: that passes.
+    pub fn unusable(&self) -> Option<String> {
+        match self.api(&[REPOSITORY], None) {
+            Ok(repository) if repository["permissions"]["push"] == false => {
+                Some("the account of `gh` may only read this repository".to_string())
+            }
+            Ok(_) => None,
+            Err(why) => {
+                let lasting = [
+                    "not on the PATH",
+                    "HTTP 401",
+                    "HTTP 403",
+                    "HTTP 404",
+                    "gh auth login",
+                    "none of the git remotes",
+                    "no git remotes",
+                ];
+                let limited = why.contains("rate limit");
+                (!limited && lasting.iter().any(|sign| why.contains(sign))).then_some(why)
+            }
+        }
+    }
+
     /// The pull request of the run's branch, and whether this call opened it.
     fn pull_request(&self, request: &PublishRequest) -> Result<(String, bool), String> {
         let repository = self.api(&[REPOSITORY], None)?;
@@ -1354,18 +1371,6 @@ impl GitPublisher {
             open: pull["state"] == "open",
             head: pull["head"]["sha"].as_str().unwrap_or_default().to_string(),
         })
-    }
-
-    /// Closes the pull request at `url`, saying why. It can be opened again.
-    pub fn close(&self, url: &str, why: &str) -> Result<(), String> {
-        let send = |method: &str, to: &str, body: Value| {
-            let args = ["--method", method, "--input", "-", to];
-            self.api(&args, Some(&body.to_string())).map(drop)
-        };
-        let comments = format!("{}/comments", endpoint(url, "issues")?);
-        send("POST", &comments, json!({ "body": why }))?;
-        let pull = endpoint(url, "pulls")?;
-        send("PATCH", &pull, json!({ "state": "closed" }))
     }
 
     /// `gh api <args>` in the product repository, where `{owner}/{repo}` comes from; its

@@ -66,7 +66,7 @@ pub fn default_branch(repo: &Path) -> Option<String> {
 }
 
 /// `git` with a remote, which must not ask for a password.
-fn online(repo: &Path, args: &[&str]) -> SeamResult<String> {
+pub(crate) fn online(repo: &Path, args: &[&str]) -> SeamResult<String> {
     let output = unlocated(Command::new("git").arg("-C").arg(repo).args(args))
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
@@ -80,7 +80,7 @@ fn online(repo: &Path, args: &[&str]) -> SeamResult<String> {
 }
 
 /// `git … ` that answers with its exit code: 0 yes, 1 no.
-fn asks(repo: &Path, args: &[&str]) -> SeamResult<bool> {
+pub(crate) fn asks(repo: &Path, args: &[&str]) -> SeamResult<bool> {
     let output = unlocated(Command::new("git").arg("-C").arg(repo).args(args))
         .stdin(Stdio::null())
         .output()?;

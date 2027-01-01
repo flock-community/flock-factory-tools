@@ -106,6 +106,10 @@ impl Env {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CEILING_DIRECTORIES", &self.root)
             .env("FACTORY_TEST_WORKER_SCRIPT", &self.script)
+            // Nor its settings for a queue.
+            .env("FACTORY_SETTINGS_READ", "1")
+            // Nor wait for this machine's real checks.
+            .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env_remove("CLAUDECODE")
             .env_remove("CLAUDE_PROJECT_DIR")
             .env_remove("AI_AGENT")
@@ -442,6 +446,74 @@ fn user_prompt_prints_nothing_without_runs_and_caps_its_output() {
 }
 
 // ---- user-prompt: /gate
+
+#[test]
+fn a_typed_start_that_fails_says_why() {
+    let env = Env::new("start");
+    let input = json!({
+        "session_id": "s1", "cwd": env.repo, "hook_event_name": "UserPromptSubmit",
+        "prompt": "factory start",
+    })
+    .to_string();
+    let project = env.repo.to_str().unwrap();
+    for vars in [
+        vec![("CLAUDE_PROJECT_DIR", project), ("AI_AGENT", TOOL_AGENT)],
+        vec![],
+    ] {
+        let out = env.hook_raw("user-prompt", &input, &vars);
+        assert_eq!((out.code, out.stdout.as_str()), (0, ""), "{}", out.stderr);
+        assert!(!env.repo.join(".factory/queue.log").exists());
+    }
+
+    // Never synced, so there is no factory to run.
+    let mut vars = env.hook_vars().to_vec();
+    vars.push(("CLAUDECODE", "1"));
+    let out = env.hook_raw("user-prompt", &input, &vars);
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    assert!(out.stdout.contains("it ended at once"), "{}", out.stdout);
+    assert!(out.stdout.contains("factory sync"), "{}", out.stdout);
+
+    // A session starts it with a command of its own, which says the same; not as `queue run`,
+    // which would end with the call.
+    let start = json!({ "command": "factory queue start" });
+    assert_eq!(env.tool(&env.repo, "Bash", start).code, 0);
+    let run = env.tool(&env.repo, "Bash", json!({ "command": "factory queue run" }));
+    assert_eq!(run.code, 2);
+    assert!(run.stderr.contains("factory queue start"), "{}", run.stderr);
+}
+
+#[test]
+fn only_a_person_leaves_the_queue_alone() {
+    let env = Env::new("alone");
+    let mark = env.repo.join(".factory/queue.alone");
+    let input = |prompt: &str| {
+        json!({
+            "session_id": "s1", "cwd": env.repo, "hook_event_name": "UserPromptSubmit",
+            "prompt": prompt,
+        })
+        .to_string()
+    };
+    let project = env.repo.to_str().unwrap();
+    let tool = [("CLAUDE_PROJECT_DIR", project), ("AI_AGENT", TOOL_AGENT)];
+    env.hook_raw("user-prompt", &input("factory alone"), &tool);
+    assert!(!mark.exists());
+    for (tool, call) in [
+        ("Bash", json!({ "command": "factory queue alone" })),
+        ("Bash", json!({ "command": "claude -p 'factory alone'" })),
+        ("ScheduleWakeup", json!({ "prompt": " Factory alone " })),
+        ("Agent", json!({ "prompt": "factory alone" })),
+    ] {
+        let out = env.tool(&env.repo, tool, call.clone());
+        assert_eq!(out.code, 2, "{call}: {}", out.stderr);
+    }
+
+    let out = env.prompt("s1", "Factory alone");
+    assert!(out.stdout.contains("decides by itself"), "{}", out.stdout);
+    assert!(mark.exists());
+    let out = env.prompt("s1", "factory ask me");
+    assert!(out.stdout.contains("asks you again"), "{}", out.stdout);
+    assert!(!mark.exists());
+}
 
 #[test]
 fn gate_answers_an_open_gate_and_reports_a_refusal_with_the_allowed_answers() {
@@ -1122,6 +1194,18 @@ fn the_box_shows_the_runtimes_questions_and_records_what_the_person_chose() {
     let gate = format!("{run}.5");
     let shown = env.asks(&[&gate]);
     assert_eq!(labels(&shown[0]), ["approved", "revise", "Not now"]);
+    // Also when the session's last command left it in another repository.
+    let elsewhere = env.root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let made = env.command("git", &elsewhere).args(["init", "-q"]).output();
+    assert!(made.unwrap().status.success());
+    let input = json!({
+        "session_id": "s1", "cwd": elsewhere, "hook_event_name": "PreToolUse",
+        "tool_name": "AskUserQuestion", "tool_input": call(&[&gate]),
+    });
+    let out = env.hook_raw("pre-tool", &input.to_string(), &env.hook_vars());
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    assert!(out.stdout.contains(&format!("[{gate}]")), "{}", out.stdout);
     for refused in ["Use the suggestion", "maybe", "Approved"] {
         let said = env.chose(response(&shown, &[json!(refused)]));
         assert!(said.contains("doesn't accept"), "{said}");
@@ -1256,7 +1340,14 @@ fn a_question_hook_that_fails_lets_nothing_through() {
         for (key, value) in extra.as_object().unwrap() {
             input[key] = value.clone();
         }
-        env.hook_raw("pre-tool", &input.to_string(), &env.hook_vars())
+        env.hook_raw(
+            "pre-tool",
+            &input.to_string(),
+            &[
+                ("CLAUDE_PROJECT_DIR", cwd.to_str().unwrap()),
+                ("AI_AGENT", HOOK_AGENT),
+            ],
+        )
     };
     let outside = env.root.join("not-a-repo");
     fs::create_dir_all(&outside).unwrap();
@@ -1284,6 +1375,8 @@ fn a_question_hook_that_fails_lets_nothing_through() {
     let mut elsewhere: Value = serde_json::from_str(&input).unwrap();
     elsewhere["cwd"] = json!(outside);
     let hook = [("CLAUDE_PROJECT_DIR", repo), ("AI_AGENT", HOOK_AGENT)];
+    let mut of_no_repo = hook.to_vec();
+    of_no_repo[0].1 = outside.to_str().unwrap();
     for (stdin, vars) in [
         // A model that runs the hook itself.
         (input.as_str(), vec![]),
@@ -1292,7 +1385,7 @@ fn a_question_hook_that_fails_lets_nothing_through() {
             vec![("CLAUDE_PROJECT_DIR", repo), ("AI_AGENT", TOOL_AGENT)],
         ),
         (&shapeless.to_string(), hook.to_vec()),
-        (&elsewhere.to_string(), hook.to_vec()),
+        (&elsewhere.to_string(), of_no_repo),
         ("not json", hook.to_vec()),
     ] {
         let out = env.hook_raw("post-tool", stdin, &vars);

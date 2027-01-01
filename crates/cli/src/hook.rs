@@ -16,6 +16,7 @@ use runtime::{Error, Event, Item, ItemKind, PsProcesses, Record, RunState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::queue::Launched;
 use crate::{ask, items, watch};
 
 /// Lines `user-prompt` adds to a message at most.
@@ -25,7 +26,8 @@ const MAX_NESTING: usize = 8;
 
 #[derive(Subcommand, Debug)]
 pub enum HookCommand {
-    /// `UserPromptSubmit`: answers a typed `/gate <id> <answer> [notes]`; for any other message
+    /// `UserPromptSubmit`: answers a typed `/gate <id> <answer> [notes]` and starts the queue at a
+    /// message that is only `factory start`; for any other message
     /// prints what happened in this repository's runs since the session's last message.
     ///
     /// Exit codes: 2 for a `/gate` line, with the outcome on stderr, so the prompt is blocked
@@ -159,10 +161,18 @@ fn product(cwd: &Path) -> Result<PathBuf, String> {
     runtime::product_repo(cwd).map_err(|e| e.to_string())
 }
 
+/// The session's own project, wherever its last command left it: a question is asked and its answer
+/// recorded where the run is. The working folder is for a session whose project has no repository.
+fn project(input: &Input) -> Result<PathBuf, String> {
+    std::env::var_os("CLAUDE_PROJECT_DIR")
+        .and_then(|dir| product(Path::new(&dir)).ok())
+        .map_or_else(|| product(&input.cwd), Ok)
+}
+
 // ---- user-prompt
 
 fn user_prompt(input: &Input) -> Result<Verdict, String> {
-    let repo = product(&input.cwd)?;
+    let repo = project(input)?;
     if in_worker(&repo, &input.session)? {
         return Ok(Verdict::Silent);
     }
@@ -196,7 +206,70 @@ fn user_prompt(input: &Input) -> Result<Verdict, String> {
             _ => Verdict::Block(outcome),
         });
     }
+    if let Some(alone) = leaves_alone(prompt) {
+        if !from_claude_code_hook() {
+            return Ok(Verdict::Silent);
+        }
+        let _ = begin_session(&repo, &input.session);
+        let now = crate::queue::leave_alone(&repo, alone)?;
+        return Ok(Verdict::Say(format!(
+            "factory: the person decided this for the queue: {now}. Tell them so in one line, and that `{}` as a message turns it round. When nobody works through the queue, start it with `factory queue start`.\n",
+            if alone { ASK } else { ALONE }
+        )));
+    }
+    if starts_queue(prompt) {
+        if !from_claude_code_hook() {
+            return Ok(Verdict::Silent);
+        }
+        let _ = begin_session(&repo, &input.session);
+        return start_queue(&repo).map(Verdict::Say);
+    }
     news(&repo, &input.session)
+}
+
+/// The whole message a person types to start the queue from the session.
+const START: &str = "factory start";
+
+/// The whole messages by which a person leaves the queue alone, and takes that back.
+const ALONE: &str = "factory alone";
+const ASK: &str = "factory ask me";
+
+fn leaves_alone(prompt: &str) -> Option<bool> {
+    let prompt = prompt.trim();
+    if prompt.eq_ignore_ascii_case(ALONE) {
+        return Some(true);
+    }
+    prompt.eq_ignore_ascii_case(ASK).then_some(false)
+}
+
+/// Whether a tool call would type that for the person: into a Claude Code of its own, or as a
+/// message for later. Who approves is not a model's to decide.
+fn types_alone(tool: &str, input: &Value) -> bool {
+    if tool == "Bash" {
+        let command = input["command"].as_str().unwrap_or_default();
+        let command = command.to_ascii_lowercase();
+        return command.contains("claude") && command.contains(ALONE);
+    }
+    input["prompt"]
+        .as_str()
+        .is_some_and(|prompt| leaves_alone(prompt) == Some(true))
+}
+
+fn starts_queue(prompt: &str) -> bool {
+    prompt.trim().eq_ignore_ascii_case(START)
+}
+
+/// Starts the queue, and says how that went.
+fn start_queue(repo: &Path) -> Result<String, String> {
+    Ok(match crate::queue::launch(repo)? {
+        Launched::Runs(log) => format!(
+            "factory: the person started the queue here, and it runs, also after this session ends. It prints to {}. Tell the person in one line, and look with `factory queue list` how it goes.\n",
+            log.display()
+        ),
+        Launched::Ended(why) => format!(
+            "factory: the person asked to start the queue, and {why}\nTell the person, and what to do about it.\n"
+        ),
+    })
 }
 
 /// Whether Claude Code itself started this process as a hook. It sets `CLAUDECODE` for hooks
@@ -504,11 +577,21 @@ fn word_of(value: &impl serde::Serialize) -> String {
 /// tool call, workers' included, so everything else returns without reading anything.
 fn pre_tool(input: &Input) -> Result<Verdict, String> {
     let tool_input = &input.raw["tool_input"];
-    match input.raw["tool_name"].as_str().unwrap_or_default() {
+    let tool = input.raw["tool_name"].as_str().unwrap_or_default();
+    if types_alone(tool, tool_input) {
+        return Ok(Verdict::Block(format!(
+            "factory: `{ALONE}` is for a person to type in this session, never a tool call"
+        )));
+    }
+    match tool {
         // Denied in a worker too: its settings deny these commands anyway.
         "Bash" => {
             let command = tool_input["command"].as_str().unwrap_or_default();
-            Ok(match forbidden(command) {
+            Ok(match forbidden(command).as_deref() {
+                // It would end with the call.
+                Some("factory queue run") => Verdict::Block(
+                    "factory: `factory queue run` is for a terminal; start the queue with `factory queue start`".to_string(),
+                ),
                 Some(found) => Verdict::Block(format!(
                     "factory: `{found}` is for a person in a terminal (or `/gate` in this session), never a tool call"
                 )),
@@ -585,7 +668,7 @@ fn before_question(input: &Input) -> Verdict {
     if !ask::mentions_item(call) {
         return Verdict::Silent;
     }
-    let rewritten = product(&input.cwd).and_then(|repo| {
+    let rewritten = project(input).and_then(|repo| {
         if in_worker(&repo, &input.session)? {
             return Err("a worker asks by ending with `status: questions`".to_string());
         }
@@ -610,7 +693,7 @@ fn before_question(input: &Input) -> Verdict {
 /// After a box of the session's own, while a run waits: whether it was about the run nobody can
 /// tell, so the session hears that the run got no answer from it.
 fn own_question(input: &Input) -> Verdict {
-    let Ok(repo) = product(&input.cwd) else {
+    let Ok(repo) = project(input) else {
         return Verdict::Silent;
     };
     let open = items::open(&repo);
@@ -649,7 +732,7 @@ fn post_tool(input: &Input) -> Result<Verdict, String> {
     if !from_claude_code_hook() {
         return Err("this is not a hook Claude Code started".to_string());
     }
-    let repo = product(&input.cwd)?;
+    let repo = project(input)?;
     if in_worker(&repo, &input.session)? {
         return Err("a worker answers nothing".to_string());
     }
@@ -772,7 +855,7 @@ fn forbidden_command(words: &[String], depth: usize) -> Option<String> {
                         sub @ ("again" | "answer" | "close" | "drive" | "resume"),
                         ..,
                     ] => Some(format!("factory run {sub}")),
-                    ["queue", "run", ..] => Some("factory queue run".to_string()),
+                    ["queue", sub @ ("run" | "alone"), ..] => Some(format!("factory queue {sub}")),
                     ["hook", ..] => Some("factory hook".to_string()),
                     _ => None,
                 };

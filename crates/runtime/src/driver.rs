@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::addons::{kept_addons, proposal_breaks};
 use crate::analyse;
 use crate::confine::IsolationKind;
+use crate::conflict::has_markers;
 use crate::egress::worker_networks;
 use crate::error::Error;
 use crate::event::{AnalyserRan, CheckResult, Event, Record};
@@ -236,6 +237,12 @@ impl<'a> Driver<'a> {
             .map_err(seam("workspace"))?;
             self.fact(Fact::Resumed)?;
         }
+        if self.state.conflicted
+            && let (Some(base), Some(head)) = (&self.state.base, &self.state.head)
+        {
+            // The review goes on about the merge, also when no worker changes a file after it.
+            self.diff(base, head)?;
+        }
         if self.state.again.is_some() && !self.state.status.finished() {
             // The log begins with the other run's definitions; today's factory may have more.
             self.define_tags()?;
@@ -428,12 +435,17 @@ impl<'a> Driver<'a> {
         let workers = machine::ended_workers(self.factory, &self.state);
         let rules = self.seams.write_rules;
         let changes = workspace.changes().map_err(seam("workspace"))?;
+        // Who solves a conflict may change what conflicts, whoever wrote it.
+        let solves = |stage: &str, path: &String| {
+            let conflict = self.state.solving(stage);
+            conflict.is_some_and(|conflict| conflict.paths.contains(path))
+        };
         let uncovered: Vec<String> = changes
             .iter()
             .filter(|path| {
-                !workers
-                    .iter()
-                    .any(|(stage, worker)| !self.classifies(stage) && rules.covers(worker, path))
+                !workers.iter().any(|(stage, worker)| {
+                    !self.classifies(stage) && (rules.covers(worker, path) || solves(stage, path))
+                })
             })
             .cloned()
             .collect();
@@ -740,6 +752,10 @@ impl<'a> Driver<'a> {
                     },
                     resume: launch.resume.clone(),
                     questions: stage.is_some_and(|stage| stage.questions),
+                    solves: self
+                        .state
+                        .solving(&launch.stage)
+                        .map_or_else(Vec::new, |conflict| conflict.paths.clone()),
                     outbox: confined.then(|| {
                         self.store.dir().join("outbox").join(format!(
                             "{}-{}-{}",
@@ -797,11 +813,13 @@ impl<'a> Driver<'a> {
                 .and_then(|(log, stage)| {
                     findings::unclassified(stage, &findings(self.factory, log))
                 });
+            let unsolved = self.unsolved(&launch.stage)?;
             exits.push(Exit {
                 stage: launch.stage.clone(),
                 result,
                 review,
                 unclassified,
+                unsolved,
             });
         }
         self.fact(if stopped {
@@ -810,6 +828,27 @@ impl<'a> Driver<'a> {
             Fact::Ended(exits)
         })?;
         Ok(())
+    }
+
+    /// Where the stage that solves a conflict left both sides of it.
+    fn unsolved(&self, stage: &str) -> Result<Option<String>, Error> {
+        let Some(conflict) = self.state.solving(stage) else {
+            return Ok(None);
+        };
+        let mut left = Vec::new();
+        for path in &conflict.paths {
+            let files = self.seams.workspace.files(path);
+            let files = files.map_err(seam("workspace"))?;
+            if files.iter().any(|(_, text)| has_markers(text)) {
+                left.push(format!("`{path}`"));
+            }
+        }
+        Ok((!left.is_empty()).then(|| {
+            format!(
+                "conflict markers (`<<<<<<<`, `>>>>>>>`) are still in {}",
+                left.join(", ")
+            )
+        }))
     }
 
     /// The run's diff, base to the head the runtime recorded, parsed. Without a commit beyond
@@ -955,6 +994,7 @@ impl<'a> Driver<'a> {
             session: self.seams.ids.session_id(),
             resume: None,
             questions: false,
+            solves: Vec::new(),
             outbox: None,
         };
         self.store

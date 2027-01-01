@@ -206,6 +206,15 @@ fn play() -> Result<u8, String> {
 /// `--resume` value.
 fn claude(called: &Path) -> Result<u8, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The doctor's question whether an agent is signed in, which has no script.
+    if args.iter().any(|arg| arg == "--no-session-persistence") {
+        if std::env::var("CLAUDE_CODE_OAUTH_TOKEN").as_deref() == Ok("test") {
+            println!("ready");
+            return Ok(0);
+        }
+        println!("Not logged in");
+        return Ok(1);
+    }
     let script_path = std::env::var_os("FACTORY_TEST_WORKER_SCRIPT")
         .map(PathBuf::from)
         .or_else(|| called.parent().map(|dir| dir.join("script.json")))
@@ -456,7 +465,13 @@ impl<'a> Play<'a> {
         if let Some(pid_file) = play["session_child"].as_str() {
             // As Claude Code runs a shell command: in a process group, here a session, of its
             // own, so ending the worker's group misses it.
-            let child = Command::new("setsid")
+            // A Mac has no `setsid`.
+            let mut own = Command::new("setsid");
+            if cfg!(target_os = "macos") {
+                own = Command::new("perl");
+                own.args(["-MPOSIX", "-e", "POSIX::setsid(); exec @ARGV"]);
+            }
+            let child = own
                 .args(["sleep", "60"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

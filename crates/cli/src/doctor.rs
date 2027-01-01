@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use doctor::{Options, Written};
 use profile::Factory;
+use runtime::IsolationKind;
 
 use crate::run::{Fail, IsolationArgs};
 
@@ -64,7 +65,14 @@ pub fn doctor(
             }
         };
         let factory = load(&dir)?;
+        let sign_in = (isolation.kind == IsolationKind::Seatbelt).then(|| {
+            if offline || no_run {
+                return Ok(None);
+            }
+            crate::run::sign_in(isolation.kind).map_err(|Fail(_, why)| why)
+        });
         let options = Options {
+            sign_in,
             offline,
             no_run,
             isolation,

@@ -83,10 +83,15 @@ pub struct RunState {
     /// The stage that ran past the time limit, which ended the run: its ticket is to be split.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outgrown: Option<String>,
+    /// What went wrong with a solution that did not work out: its ticket is to be thought through
+    /// again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rethink: Option<String>,
     /// Why the model's provider ended the workers, until the run is resumed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unserved: Option<String>,
-    /// The commit the run started from (`diff.base`).
+    /// The commit the run's change is counted from (`diff.base`): the one it started from, or the
+    /// last one merged into it for a conflict.
     pub base: Option<String>,
     /// The last commit the driver made or saw (`diff.head`).
     pub head: Option<String>,
@@ -114,6 +119,16 @@ pub struct RunState {
     pub summaries: Vec<Summary>,
     /// Rounds past `x-max-rounds` that escalation answers allowed, for every stage alike.
     pub granted: u64,
+    /// Why the checks that failed wait for `resume` instead of sending the run back: the commit is
+    /// the one they failed on before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+    /// Why building does not go on without a person, though it has rounds left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<Stuck>,
+    /// Everything reviews sent the run back for, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected: Vec<Cause>,
     /// Review threads a person closed with `run close`, in the order the driver saw them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed: Vec<ClosedThread>,
@@ -124,6 +139,12 @@ pub struct RunState {
     /// stage that starts until they do, in the order they failed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failing: Vec<Cause>,
+    /// The conflicts the run was sent back for, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<Conflict>,
+    /// The last of them is not solved yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conflicted: bool,
     /// The last route every edge condition chose, in the order each was first asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<Route>,
@@ -168,6 +189,23 @@ impl Again {
             self.run, self.stage, self.round
         )
     }
+}
+
+/// Work of a finished run that conflicted with the branch it goes to (DESIGN §3).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    /// The branch it goes to.
+    pub branch: String,
+    /// Where that was: the commit merged into the run's branch.
+    pub commit: String,
+    /// The merge, which has the markers in it.
+    pub head: String,
+    /// The stage that solves it.
+    pub stage: String,
+    /// The files that conflict.
+    pub paths: Vec<String>,
+    /// What git says about them.
+    pub says: String,
 }
 
 /// A review thread a person closed (`run close`).
@@ -325,6 +363,22 @@ pub struct StageState {
     /// The head the analysers of `x-analyse` ran at for the start that is due.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysed: Option<String>,
+    /// The head at which a command among the stage's checks failed first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_at: Option<String>,
+    /// How often the checks ran again at that head.
+    #[serde(default, skip_serializing_if = "none")]
+    pub rechecks: u64,
+    /// What repairing the stage's commands took since they failed first, in milliseconds;
+    /// `None` once they pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repairing: Option<u64>,
+    /// The part of it that workers took since the commands failed last.
+    #[serde(default, skip_serializing_if = "none")]
+    pub repair: u64,
+    /// The round after that failure was given back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub given_back: bool,
     /// The head at which `x-analyse.require` held for the start that is due.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required: Option<String>,
@@ -356,7 +410,26 @@ impl StageState {
     }
 }
 
+/// For a run that was not told how long a worker may take: as long as one may by default.
+const REPAIR_LIMIT: u64 = 60 * 60 * 1000;
+
+/// What a repair counts for at least: many quick ones cost as much as a few long ones.
+const LEAST_REPAIR: u64 = 5 * 60 * 1000;
+
+/// How often checks that failed again on an unchanged commit are only run again. After that a
+/// person is asked.
+pub(crate) const RECHECKS: u64 = 3;
+
+fn none(number: &u64) -> bool {
+    *number == 0
+}
+
 static UNTOUCHED: StageState = StageState {
+    failed_at: None,
+    rechecks: 0,
+    repairing: None,
+    repair: 0,
+    given_back: false,
     round: 0,
     finished: 0,
     launches: 0,
@@ -533,6 +606,9 @@ pub struct Answer {
     pub answer: String,
     /// Notes given with it.
     pub notes: Option<String>,
+    /// The queue gave it: no person saw what it answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub taken: bool,
 }
 
 /// Where an answer was given. A hook gets nothing a model couldn't forge, so this is no proof
@@ -547,6 +623,19 @@ pub enum AnswerSource {
         /// The Claude Code session id the hook was given.
         session: String,
     },
+    /// `queue run`: what a question's worker suggested, or its own decision when a person left it
+    /// alone.
+    Queue,
+}
+
+impl std::fmt::Display for AnswerSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Terminal => write!(f, "from a terminal"),
+            Self::ControlRoom { session } => write!(f, "from control-room session {session}"),
+            Self::Queue => write!(f, "by the queue"),
+        }
+    }
 }
 
 /// A stage's summary, for the stages after it.
@@ -622,6 +711,30 @@ pub enum Cause {
         /// The note given with `rework`.
         notes: Option<String>,
     },
+    /// The branch the finished work goes to changed the same code.
+    Conflict(Conflict),
+}
+
+impl Cause {
+    /// A command of a stage's checks failed: building is not done.
+    pub fn is_command(&self) -> bool {
+        matches!(self, Cause::CheckFailed { check, .. } if check.starts_with("run: "))
+    }
+
+    /// A review sent the work back.
+    pub fn is_rejection(&self) -> bool {
+        matches!(self, Cause::CheckFailed { .. }) && !self.is_command()
+    }
+}
+
+/// Why building does not go on without a person.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Stuck {
+    /// Repairing the commands took longer than one worker may.
+    Time,
+    /// The commands go on failing on one commit, in which nobody found anything to repair.
+    Machine,
 }
 
 impl RunState {
@@ -663,27 +776,31 @@ impl RunState {
 
     /// A worker or the foreman was stopped, or was running when its driver died.
     pub fn in_flight(&self) -> bool {
-        self.stages
-            .values()
-            .chain([&self.start])
-            .any(|node| match &node.phase {
-                Phase::Running | Phase::Stopped => true,
-                Phase::Choosing { stopped, .. } => *stopped,
-                _ => false,
-            })
+        self.held.is_some()
+            || self
+                .stages
+                .values()
+                .chain([&self.start])
+                .any(|node| match &node.phase {
+                    Phase::Running | Phase::Stopped => true,
+                    Phase::Choosing { stopped, .. } => *stopped,
+                    _ => false,
+                })
     }
 
     /// A worker or the foreman was stopped and nothing has started it again: only `resume`
     /// goes on, though the status still says `running`.
     pub fn interrupted(&self) -> bool {
-        self.stages
-            .values()
-            .chain([&self.start])
-            .any(|node| match &node.phase {
-                Phase::Stopped => true,
-                Phase::Choosing { stopped, .. } => *stopped,
-                _ => false,
-            })
+        self.held.is_some()
+            || self
+                .stages
+                .values()
+                .chain([&self.start])
+                .any(|node| match &node.phase {
+                    Phase::Stopped => true,
+                    Phase::Choosing { stopped, .. } => *stopped,
+                    _ => false,
+                })
     }
 
     fn has_open(&self, stage: &str, kind: ItemKind) -> bool {
@@ -705,6 +822,22 @@ impl RunState {
             | Event::WorkerProgram { .. } => {}
             Event::DriveStarted { options, .. } => self.options = Some(options.clone()),
             Event::Again(again) => self.again = Some(again.clone()),
+            Event::Conflicted(conflict) => {
+                self.status = Status::Running;
+                self.reached_end = false;
+                self.published = false;
+                self.unpublished.clear();
+                self.base = Some(conflict.commit.clone());
+                self.head = Some(conflict.head.clone());
+                // The rounds the run had were for its own mistakes.
+                self.granted += 1;
+                self.conflicted = true;
+                self.conflicts.push(conflict.clone());
+                let cause = Cause::Conflict(conflict.clone());
+                // A start after a failed one must know it too.
+                self.failing.push(cause.clone());
+                self.request(&conflict.stage, &[cause]);
+            }
             Event::ThreadClosed(closed) => self.closed.push(closed.clone()),
             Event::ChoiceStarted { stage, .. } => self.node_mut(stage).choices += 1,
             Event::RunStarted { base, head } => {
@@ -751,8 +884,14 @@ impl RunState {
                 message,
                 denials,
                 timed_out,
+                millis,
                 ..
             } => {
+                for node in self.stages.values_mut() {
+                    if node.repairing.is_some() {
+                        node.repair += millis.unwrap_or(0);
+                    }
+                }
                 let node = self.stages.entry(stage.clone()).or_default();
                 node.timed_out = *timed_out;
                 node.session = Some(session.clone());
@@ -780,6 +919,10 @@ impl RunState {
                         };
                         self.summaries.retain(|earlier| earlier.stage != name);
                         self.summaries.push(summary);
+                        if self.solving(&name).is_some() {
+                            self.conflicted = false;
+                            self.failing.retain(|c| !matches!(c, Cause::Conflict(_)));
+                        }
                     }
                 }
             }
@@ -798,6 +941,9 @@ impl RunState {
                 if let (Some(stage), CheckPurpose::Require, true) = (stage, purpose, passed) {
                     let head = self.head.clone();
                     self.node_mut(&Some(stage.clone())).required = head;
+                }
+                if let (Some(stage), CheckPurpose::Checks) = (stage, purpose) {
+                    self.judged(stage, results);
                 }
                 // The check ran again: its old output is no longer what the run is sent back for.
                 if *purpose == CheckPurpose::Checks {
@@ -829,6 +975,10 @@ impl RunState {
                     self.node_mut(&origin).analysed = Some(head.clone());
                 }
             }
+            Event::ChecksHeld { reason, .. } => {
+                self.held = Some(reason.clone());
+                self.unserved = Some(reason.clone());
+            }
             Event::StageFailed {
                 stage,
                 round,
@@ -846,6 +996,8 @@ impl RunState {
                         })
                         .cloned(),
                 );
+                let rejected = causes.iter().filter(|cause| cause.is_rejection());
+                self.rejected.extend(rejected.cloned());
                 let origin = Some(stage.clone());
                 let node = self.node_mut(&origin);
                 node.without_worker(*round);
@@ -867,14 +1019,28 @@ impl RunState {
                 self.leave_queue(&item.stage);
             }
             Event::ItemAnswered {
-                id, answer, notes, ..
-            } => self.answered(id, answer, notes),
+                id,
+                answer,
+                notes,
+                source,
+            } => {
+                let taken = *source == Some(AnswerSource::Queue);
+                self.answered(id, answer, notes, taken);
+            }
             Event::StartAllowed {
                 stage,
                 granted,
                 causes,
             } => {
                 self.granted = *granted;
+                if self.stuck.take().is_some() {
+                    // Repairing has its whole time again.
+                    for node in self.stages.values_mut() {
+                        node.repairing = node.repairing.map(|_| 0);
+                        node.repair = 0;
+                        node.rechecks = 0;
+                    }
+                }
                 match stage {
                     Some(stage) => self.request(stage, causes),
                     None => {
@@ -936,8 +1102,13 @@ impl RunState {
                 self.unpublished = publication.missing.clone();
             }
             Event::WorkRejected { .. } => self.uncommitted = false,
-            Event::RunFailed { reason, outgrown } => {
+            Event::RunFailed {
+                reason,
+                outgrown,
+                rethink,
+            } => {
                 self.outgrown = outgrown.clone();
+                self.rethink = rethink.clone();
                 self.status = Status::Failed;
                 self.failure = Some(reason.clone());
             }
@@ -959,6 +1130,7 @@ impl RunState {
         }
         if let Event::Resumed { .. } = event {
             self.unserved = None;
+            self.held = None;
             for node in self.stages.values_mut().chain([&mut self.start]) {
                 if let Phase::Choosing { stopped, .. } = &mut node.phase {
                     *stopped = false;
@@ -966,6 +1138,12 @@ impl RunState {
             }
         }
         self.refresh();
+    }
+
+    /// The conflict this stage is to solve now.
+    pub fn solving(&self, stage: &str) -> Option<&Conflict> {
+        let last = self.conflicts.last().filter(|_| self.conflicted)?;
+        (last.stage == stage).then_some(last)
     }
 
     /// Keeps the last result of a check of a stage.
@@ -991,6 +1169,54 @@ impl RunState {
         }
     }
 
+    /// Building goes on until its commands pass, so a round in which only they failed is given
+    /// back, and once repairing them takes longer than one worker may, a person is asked. So is one after which they
+    /// are judged again on the same commit: nobody changed it, so the work did not fail them.
+    fn judged(&mut self, stage: &str, results: &[CheckResult]) {
+        let head = self.head.clone();
+        let limit = self.repair_limit();
+        let failed: Vec<&CheckResult> = results.iter().filter(|r| !r.passed).collect();
+        let broken = failed.iter().any(|r| r.is_command());
+        let took: u64 = results.iter().filter_map(|r| r.millis).sum();
+        let node = self.node_mut(&Some(stage.to_string()));
+        let (mut give, mut stuck) = (false, None);
+        if head.is_some() && node.failed_at == head {
+            node.rechecks += 1;
+            give = node.rechecks == 1 && !node.given_back;
+            node.given_back |= give;
+            if broken && node.rechecks > RECHECKS {
+                stuck = Some(Stuck::Machine);
+            }
+        } else if broken {
+            node.failed_at = head;
+            node.rechecks = 0;
+            let spent = node
+                .repairing
+                .map_or(0, |spent| spent + (node.repair + took).max(LEAST_REPAIR));
+            node.repairing = Some(spent);
+            give = failed.iter().all(|r| r.is_command());
+            node.given_back = give;
+            if spent >= limit {
+                stuck = Some(Stuck::Time);
+            }
+        }
+        node.repair = 0;
+        if !broken {
+            node.repairing = None;
+        }
+        if give {
+            self.granted += 1;
+        }
+        self.stuck = stuck;
+    }
+
+    /// How long repairing a stage's commands may take before a person is asked, in milliseconds.
+    fn repair_limit(&self) -> u64 {
+        let options = self.options.as_ref();
+        let limit = options.and_then(|options| options.worker_timeout);
+        limit.map_or(REPAIR_LIMIT, |seconds| (seconds * 1000.0) as u64)
+    }
+
     /// Several requests for one stage before it starts give one start with every cause.
     fn request(&mut self, stage: &str, causes: &[Cause]) {
         self.node_mut(&Some(stage.to_string()))
@@ -999,13 +1225,14 @@ impl RunState {
             .extend(causes.iter().cloned());
     }
 
-    fn answered(&mut self, id: &str, answer: &str, notes: &Option<String>) {
+    fn answered(&mut self, id: &str, answer: &str, notes: &Option<String>, taken: bool) {
         let Some(item) = self.items.iter_mut().find(|item| item.id == id) else {
             return;
         };
         item.answer = Some(Answer {
             answer: answer.to_string(),
             notes: notes.clone(),
+            taken,
         });
         let item = item.clone();
         match (item.kind, &item.stage) {
@@ -1098,6 +1325,9 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         status: Status::Created,
         failure: None,
         outgrown: None,
+        rethink: None,
+        stuck: None,
+        rejected: Vec::new(),
         unserved: None,
         base: None,
         head: None,
@@ -1111,10 +1341,13 @@ pub fn rebuild<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<RunSta
         unpublished: Vec::new(),
         items: Vec::new(),
         granted: 0,
+        held: None,
         summaries: Vec::new(),
         closed: Vec::new(),
         checks: Vec::new(),
         failing: Vec::new(),
+        conflicts: Vec::new(),
+        conflicted: false,
         routes: Vec::new(),
         options: None,
         isolation: isolation.clone(),

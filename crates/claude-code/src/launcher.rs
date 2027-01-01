@@ -7,16 +7,17 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use runtime::{
     Denial, LaunchRequest, LaunchResult, Launcher, Tokens, WorkerProgram, WorkerRun, WriteRules,
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::error::Error;
+use crate::error::{Error, io};
 use crate::lock::verify_worker;
-use crate::pattern::WritePolicy;
+use crate::pattern::{WritePolicy, matches, write_pattern};
+use crate::sign_in::SignIn;
 use crate::{CLAUDE_CODE_VERSION, worker_dir};
 
 /// What a worker's Claude Code is told by its environment (DESIGN §4).
@@ -95,6 +96,8 @@ pub struct ClaudeLauncher {
     secrets: BTreeMap<String, Vec<String>>,
     /// The hosts each worker with a `networkPolicy` may reach besides Claude's own.
     networks: BTreeMap<String, Vec<String>>,
+    /// The token workers sign in with, when the driver's environment has none.
+    sign_in: Option<SignIn>,
 }
 
 impl ClaudeLauncher {
@@ -118,7 +121,14 @@ impl ClaudeLauncher {
             confinement: runtime::Confinement::default(),
             secrets: BTreeMap::new(),
             networks: BTreeMap::new(),
+            sign_in: None,
         }
+    }
+
+    /// What workers sign in with.
+    pub fn with_sign_in(mut self, sign_in: Option<SignIn>) -> ClaudeLauncher {
+        self.sign_in = sign_in;
+        self
     }
 
     /// Workers start in `confinement`, the run's, each with the `secrets` the factory names for
@@ -177,7 +187,10 @@ impl ClaudeLauncher {
         let mut args: Vec<String> = vec![
             "-p".into(),
             "--settings".into(),
-            file("settings.json"),
+            match request.solves.is_empty() {
+                true => file("settings.json"),
+                false => solver_settings(&dir, request)?,
+            },
             "--setting-sources".into(),
             "project,local".into(),
             // Both lists hold bare tool names, so a comma never splits a rule.
@@ -231,6 +244,31 @@ impl ClaudeLauncher {
     }
 }
 
+/// The worker's settings for the round in which it solves a conflict: it may edit the files that
+/// conflict. A deny rule can't have an exception, so one that covers such a file is left out; what
+/// else it covers is still refused at the quiet point.
+fn solver_settings(worker_dir: &Path, request: &LaunchRequest) -> Result<String, Error> {
+    let mut settings = read_json(&worker_dir.join("settings.json"))?;
+    let permissions = &mut settings["permissions"];
+    if let Some(deny) = permissions["deny"].as_array_mut() {
+        deny.retain(|rule| {
+            let pattern = rule.as_str().and_then(write_pattern);
+            !pattern.is_some_and(|p| request.solves.iter().any(|path| matches(p, path)))
+        });
+    }
+    let edits = request
+        .solves
+        .iter()
+        .map(|path| json!(format!("Edit({path})")));
+    match permissions["allow"].as_array_mut() {
+        Some(allow) => allow.extend(edits),
+        None => permissions["allow"] = edits.collect(),
+    }
+    let file = request.dir.join("settings.json");
+    fs::write(&file, format!("{settings:#}\n")).map_err(|e| io(&file, e))?;
+    Ok(file.to_string_lossy().into_owned())
+}
+
 impl Launcher for ClaudeLauncher {
     /// DESIGN §4: only a worker whose tools include `Bash` has a shell. A worker whose files
     /// can't be read is not launched at all, so the answer then matters little.
@@ -275,16 +313,93 @@ impl Launcher for ClaudeLauncher {
                 return runtime::not_started(request, &program, &message);
             }
         };
-        let line = self.command_line(&args);
+        let began = Instant::now();
+        let result = self.attempt(request, &args, &request.input, self.timeout);
+        let Some(session) = self.lost_login(&result) else {
+            return result;
+        };
+        // The login lasts some hours and a worker may be busy when it ends. Its session goes on
+        // with a new one: `resume` would throw away what it did since the last commit.
+        let left = self.timeout.saturating_sub(began.elapsed());
+        let again = self.attempt(request, &resumed(&args, &session), GO_ON, left);
+        both(result, again)
+    }
+}
+
+/// What a worker is told whose session goes on after its login ended.
+const GO_ON: &str = "Your sign-in ended while you were working and has been renewed. Nothing you did is lost. Go on where you were, and end with the result you were asked for.";
+
+/// `args`, for going on with `session`.
+fn resumed(args: &[String], session: &str) -> Vec<String> {
+    let mut args = args.to_vec();
+    if let Some(at) = args
+        .iter()
+        .rposition(|arg| arg == "--session-id" || arg == "--resume")
+    {
+        args.truncate(at);
+    }
+    args.extend(["--resume".into(), session.to_string()]);
+    args
+}
+
+/// How a worker ended whose session went on once: as `last` says, with what both used.
+fn both(first: LaunchResult, last: LaunchResult) -> LaunchResult {
+    fn sum<T: std::ops::Add<Output = T>>(a: Option<T>, b: Option<T>) -> Option<T> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(a + b),
+            (a, b) => a.or(b),
+        }
+    }
+    let mut denials = first.denials;
+    denials.extend(last.denials);
+    LaunchResult {
+        cost_usd: sum(first.cost_usd, last.cost_usd),
+        turns: sum(first.turns, last.turns),
+        tokens: sum(first.tokens, last.tokens),
+        millis: sum(first.millis, last.millis),
+        session_id: last.session_id.or(first.session_id),
+        denials,
+        ..last
+    }
+}
+
+impl ClaudeLauncher {
+    /// The session of a worker that this machine's login ended for, while it was working.
+    fn lost_login(&self, result: &LaunchResult) -> Option<String> {
+        let said = result.unserved.as_deref()?;
+        let ended = said.contains("401") || said.contains("token has expired");
+        match self.sign_in {
+            Some(SignIn::Keychain(_)) if ended => result.session_id.clone(),
+            _ => None,
+        }
+    }
+
+    /// One run of Claude Code, with `input` on its stdin and `limit` as its time.
+    fn attempt(
+        &self,
+        request: &LaunchRequest,
+        args: &[String],
+        input: &str,
+        limit: Duration,
+    ) -> LaunchResult {
+        let line = self.command_line(args);
         let mut command = Command::new(&self.program);
-        command
-            .args(&args)
-            .env_remove("CLAUDECODE")
-            .envs(WORKER_ENV);
+        command.args(args).env_remove("CLAUDECODE").envs(WORKER_ENV);
         if let Some(path) = &self.path {
             command.env("PATH", path);
         }
-        let input = request.input.clone().into_bytes();
+        match self.sign_in.as_ref().map(SignIn::token) {
+            Some(Ok(token)) => {
+                command.env("CLAUDE_CODE_OAUTH_TOKEN", token);
+            }
+            // As when the provider refuses: it says nothing about the work, so it costs no round.
+            Some(Err(message)) => {
+                let mut result = runtime::not_started(request, &line, &message);
+                result.unserved = Some(message);
+                return result;
+            }
+            None => {}
+        }
         let mut pass: Vec<String> = SIGN_IN.iter().map(|name| name.to_string()).collect();
         pass.extend(
             self.secrets
@@ -301,8 +416,8 @@ impl Launcher for ClaudeLauncher {
         match runtime::run_worker(
             command,
             request,
-            input,
-            self.timeout,
+            input.as_bytes().to_vec(),
+            limit,
             &self.confinement,
             &pass,
             network.as_deref(),

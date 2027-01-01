@@ -105,6 +105,8 @@ impl Env {
             .env("GIT_CEILING_DIRECTORIES", &self.root)
             .env("FACTORY_TEST_WORKER_SCRIPT", &self.script)
             .env("FACTORY_TEST_GH_LOG", self.root.join("gh.jsonl"))
+            // Nor wait for this machine's real checks.
+            .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("PATH", std::env::join_paths(dirs).unwrap())
             .env_remove("CLAUDECODE")
             .stdin(Stdio::null());

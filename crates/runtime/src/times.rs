@@ -29,10 +29,7 @@ impl Times {
     pub fn of(records: &[Record]) -> Option<Times> {
         let mut times = Times::default();
         let began = millis(&records.first()?.at)?;
-        let ended = records
-            .iter()
-            .find(|r| matches!(r.event, Event::RunDone | Event::RunFailed { .. }))?;
-        let ended = millis(&ended.at)?;
+        let ended = millis(&ended(records)?.at)?;
         times.total = ended.saturating_sub(began);
         times.waited = waited(records, ended);
         for record in records {
@@ -83,8 +80,23 @@ impl Times {
     }
 }
 
+/// The event that ended the run; `None` for one that goes on, also after a conflict sent it back.
+pub fn ended(records: &[Record]) -> Option<&Record> {
+    let ends = |r: &&Record| {
+        matches!(
+            r.event,
+            Event::RunDone | Event::RunFailed { .. } | Event::Conflicted(_)
+        )
+    };
+    let last = records.iter().rev().find(ends)?;
+    (!matches!(last.event, Event::Conflicted(_))).then_some(last)
+}
+
+/// Stands for no item: the run is done.
+const DONE: &str = "";
+
 /// How long a gate, question or escalation was open, up to `until`: items open together are waited
-/// for once.
+/// for once. So is the time between a run's end and the conflict that sent it back.
 pub(crate) fn waited(records: &[Record], until: u64) -> u64 {
     let mut open: Vec<&str> = Vec::new();
     let (mut since, mut waited) = (0, 0);
@@ -96,6 +108,14 @@ pub(crate) fn waited(records: &[Record], until: u64) -> u64 {
                     since = at;
                 }
                 open.push(&item.id);
+            }
+            Event::RunDone => {
+                since = at;
+                open = vec![DONE];
+            }
+            Event::Conflicted(_) => {
+                waited += at.saturating_sub(since);
+                open.clear();
             }
             Event::ItemAnswered { id, .. } if !open.is_empty() => {
                 open.retain(|o| o != id);

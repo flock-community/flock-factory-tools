@@ -100,6 +100,10 @@ impl Env {
             .env("FACTORY_TEST_GH_LOG", self.root.join("gh.jsonl"))
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("PATH", std::env::join_paths(dirs).unwrap())
+            // Never this machine's own login.
+            .env("CLAUDE_CODE_OAUTH_TOKEN", "test")
+            // Nor its settings for a queue.
+            .env("FACTORY_SETTINGS_READ", "1")
             .env_remove("CLAUDECODE")
             .stdin(Stdio::null());
         command
@@ -241,6 +245,7 @@ impl Env {
             session: SESSION.into(),
             resume,
             questions: false,
+            solves: Vec::new(),
             outbox: None,
         }
     }
@@ -263,6 +268,160 @@ fn worker_file(env: &Env, worker: &str, name: &str) -> String {
         .join(name)
         .to_string_lossy()
         .into_owned()
+}
+
+/// This machine's login lasts some hours, and a worker may be busy when it ends.
+#[test]
+fn a_worker_whose_login_ends_goes_on_in_its_session_with_a_new_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new("login-ends");
+    env.synced_in_process();
+    let ends = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        + 3_600_000;
+    let entry = json!({ "claudeAiOauth": { "accessToken": "token", "expiresAt": ends as u64 } });
+    let security = env.bin.join("security");
+    fs::write(&security, format!("#!/bin/sh\necho '{entry}'\n")).unwrap();
+    fs::set_permissions(&security, fs::Permissions::from_mode(0o755)).unwrap();
+    let ended = json!({ "exit": 1, "result": {
+        "is_error": true, "terminal_reason": "api_error", "structured_output": null,
+        "session_id": "the-session", "num_turns": 3, "total_cost_usd": 0.5,
+        "result": "Failed to authenticate. API Error: 401 OAuth access token has expired.",
+    } });
+    let done = json!({ "result": {
+        "structured_output": { "status": "done", "summary": "built" },
+        "session_id": "the-session", "num_turns": 4, "total_cost_usd": 0.25,
+    } });
+    env.plays(json!({ "builder": [ended, done] }));
+    let request = env.request("builder", Purpose::Stage, None);
+
+    let keychain = claude_code::Keychain::new(env.claude()).asking(&security);
+    let launcher = env
+        .launcher(Limits::default())
+        .with_sign_in(Some(claude_code::SignIn::Keychain(keychain)));
+    let result = launcher.launch(&request);
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert_eq!(result.unserved, None);
+    assert_eq!(result.structured_output.unwrap()["summary"], "built");
+    assert_eq!((result.turns, result.cost_usd), (Some(7), Some(0.75)));
+    let calls = env.calls("builder");
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    let line = result.command_line.unwrap();
+    assert!(line.ends_with("--resume the-session"), "{line}");
+    assert!(!line.contains("--session-id"), "{line}");
+
+    // A token of one's own can't be renewed, so the run waits as before.
+    fs::remove_file(&env.calls).unwrap();
+    env.plays(json!({ "builder": [ended, done] }));
+    let token = claude_code::SignIn::Token("mine".into());
+    let launcher = env.launcher(Limits::default()).with_sign_in(Some(token));
+    assert!(launcher.launch(&request).unserved.is_some());
+    assert_eq!(env.calls("builder").len(), 1);
+}
+
+#[test]
+fn who_solves_a_conflict_may_edit_what_conflicts() {
+    let env = Env::new("solver");
+    env.synced_in_process();
+    let file = env.repo.join(".factory/workers/builder/settings.json");
+    let mut own: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let deny = own["permissions"]["deny"].as_array_mut().unwrap();
+    deny.push(json!("Edit(src/acceptanceTest/**)"));
+    fs::write(&file, own.to_string()).unwrap();
+
+    let mut request = env.request("builder", Purpose::Stage, None);
+    request.solves = vec!["src/acceptanceTest/PriceTest.kt".into(), "docs/a.md".into()];
+    fs::create_dir_all(&request.dir).unwrap();
+    let arguments = env.launcher(Limits::default()).arguments(&request).unwrap();
+    let given = &arguments[arguments.iter().position(|a| a == "--settings").unwrap() + 1];
+    assert_eq!(Path::new(given), request.dir.join("settings.json"));
+    let settings: Value = serde_json::from_str(&fs::read_to_string(given).unwrap()).unwrap();
+    let rules = |which: &str| -> Vec<String> {
+        let rules = settings["permissions"][which].as_array().unwrap().iter();
+        rules.map(|r| r.as_str().unwrap().to_string()).collect()
+    };
+    for path in &request.solves {
+        assert!(rules("allow").contains(&format!("Edit({path})")));
+    }
+    assert!(!rules("deny").contains(&"Edit(src/acceptanceTest/**)".to_string()));
+    assert!(rules("deny").contains(&"Edit(.github/**)".to_string()));
+    assert_eq!(settings["hooks"], own["hooks"]);
+}
+
+#[test]
+fn a_person_starts_the_queue_from_the_session_with_two_words() {
+    let env = Env::new("typed-start");
+    env.synced_in_process();
+    let origin = env.root.join("origin.git");
+    let origin = origin.to_str().unwrap();
+    env.git_in(&env.root, &["init", "-q", "--bare", origin]);
+    env.git_in(&env.repo, &["add", "-A"]);
+    env.git_in(
+        &env.repo,
+        &["commit", "-q", "--allow-empty", "-m", "synced"],
+    );
+    env.git_in(&env.repo, &["remote", "add", "origin", origin]);
+    env.git_in(&env.repo, &["push", "-q", "-u", "origin", "HEAD"]);
+    let elsewhere = env.root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    env.git_in(&elsewhere, &["init", "-q"]);
+    // The machine's settings are in the file, and not in the session.
+    let home = env.root.join("home");
+    fs::create_dir_all(home.join(".config/factory")).unwrap();
+    let settings = "FACTORY_PARALLEL=0\n";
+    fs::write(home.join(".config/factory/queue.env"), settings).unwrap();
+    let start = || {
+        let mut hook = env.command(env!("CARGO_BIN_EXE_factory"), &env.repo);
+        hook.args(["hook", "user-prompt"])
+            .env("HOME", &home)
+            .env_remove("FACTORY_SETTINGS_READ")
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_PROJECT_DIR", &env.repo)
+            .env("AI_AGENT", "claude-code_2-1-352_harness")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut hook = hook.spawn().unwrap();
+        // The session's last command was in another repository.
+        let input = json!({ "session_id": "s1", "cwd": elsewhere, "prompt": "Factory start\n" });
+        let mut stdin = hook.stdin.take().unwrap();
+        std::io::Write::write_all(&mut stdin, input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        String::from_utf8(hook.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let refused = start();
+    assert!(refused.contains("ended at once"), "{refused}");
+    assert!(
+        refused.contains("FACTORY_PARALLEL") || refused.contains("--parallel"),
+        "{refused}"
+    );
+
+    fs::write(
+        home.join(".config/factory/queue.env"),
+        "FACTORY_PARALLEL=2\n",
+    )
+    .unwrap();
+    let started = start();
+    assert!(
+        started.contains("the person started the queue here"),
+        "{started}"
+    );
+    // Whoever works through the queue holds this lock.
+    let worked = || {
+        let lock = fs::OpenOptions::new()
+            .append(true)
+            .open(env.repo.join(".factory/queue.lock"));
+        lock.unwrap().try_lock().is_err()
+    };
+    assert!(worked());
+    let mut stop = env.command(env!("CARGO_BIN_EXE_factory"), &env.repo);
+    assert!(stop.args(["queue", "stop"]).status().unwrap().success());
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while worked() {
+        assert!(std::time::Instant::now() < deadline, "it did not stop");
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// Every flag of DESIGN §4, in its order, for `worker` with this model and schema.

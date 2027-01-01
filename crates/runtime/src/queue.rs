@@ -15,11 +15,8 @@ use crate::event::Event;
 use crate::run::Look;
 use crate::seam::Missing;
 use crate::state::{Item, Status};
-use crate::store::{DriverLock, Store, exclusive, from_json};
+use crate::store::{DriverLock, Store, exclusive, from_json, write_through};
 use crate::tickets::unfit;
-
-/// How often a ticket whose pull request conflicts is built again without being asked.
-pub const REBUILDS: u32 = 2;
 
 /// A ticket in the queue.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +38,10 @@ pub struct Ticket {
     /// The run that builds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    /// Set while its run is being created: the newest run there was before. A queue that finds it
+    /// was killed at that moment, and its run may be there without being noted in `run`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting: Option<String>,
     /// The runs before that one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<String>,
@@ -50,15 +51,15 @@ pub struct Ticket {
     /// The stage in which building it ran past the time limit: it is to be split.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outgrew: Option<String>,
+    /// What went wrong with the solution it asked for: it is to be thought through again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rethink: Option<String>,
     /// A person asked to have it split before it is built.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub split: bool,
     /// The tickets that run wrote.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made: Vec<String>,
-    /// How often it was built again because its pull request conflicted.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub rebuilt: u32,
     /// Its pull request conflicts, and that is a person's to solve.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conflicts: bool,
@@ -70,18 +71,23 @@ pub struct Ticket {
     pub end: Option<End>,
 }
 
-fn is_zero(n: &u32) -> bool {
-    *n == 0
-}
-
 /// How a ticket's work left the queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum End {
-    /// It is in the default branch.
+    /// It is in the default branch, or in the branch that gathers tickets.
     Merged,
     /// Its pull request was closed without a merge.
     Closed,
+}
+
+/// Where finished tickets go when a person doesn't merge each.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Onto {
+    /// The branch the queue merges them into.
+    pub branch: String,
+    /// The default branch, which a person merges that one into.
+    pub into: String,
 }
 
 /// The queue: `.factory/queue.json`.
@@ -90,6 +96,9 @@ pub struct Queue {
     /// Its tickets, the first one first.
     #[serde(default)]
     pub tickets: Vec<Ticket>,
+    /// The branch finished tickets are merged into, until a person merges that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onto: Option<Onto>,
 }
 
 /// How a ticket stands.
@@ -341,6 +350,16 @@ impl Queue {
         Ok(())
     }
 
+    /// Sends a ticket whose solution did not work out back to be thought through again, with what
+    /// went wrong.
+    pub fn rethink(&mut self, key: &str, wrong: &str) -> Result<(), Error> {
+        self.again(key)?;
+        let ticket = self.ticket_mut(key).expect("it is known");
+        ticket.refines = true;
+        ticket.rethink = Some(wrong.to_string());
+        Ok(())
+    }
+
     /// Has a ticket split before it is built, as a person asked. Its last run is the caller's to
     /// have looked at.
     pub fn split_first(&mut self, key: &str) -> Result<(), Error> {
@@ -437,6 +456,7 @@ impl Queue {
             ticket.input_file = refined.input_file;
             ticket.refines = false;
             ticket.outgrew = None;
+            ticket.rethink = None;
             ticket.split = false;
             ticket.end = None;
             let run = ticket.run.take();
@@ -520,7 +540,7 @@ impl QueueFile {
             let (path, temp) = (self.path(), self.dir.join("queue.json.tmp"));
             let text = serde_json::to_string_pretty(&queue).map_err(io::Error::from);
             let text = text.map_err(at(&path))?;
-            fs::write(&temp, text + "\n").map_err(at(&temp))?;
+            write_through(&temp, &(text + "\n")).map_err(at(&temp))?;
             fs::rename(&temp, &path).map_err(at(&path))?;
         }
         Ok(result)
@@ -545,6 +565,45 @@ impl QueueFile {
             Err(fs::TryLockError::WouldBlock) => Ok(None),
             Err(fs::TryLockError::Error(source)) => Err(at(source)),
         }
+    }
+
+    fn stop_file(&self) -> PathBuf {
+        self.dir.join("queue.stop")
+    }
+
+    /// Whether a person asked that nothing new starts. It is kept over a restart.
+    pub fn stopping(&self) -> bool {
+        self.stop_file().exists()
+    }
+
+    /// Asks for that, or takes it back.
+    pub fn stop(&self, stop: bool) -> Result<(), Error> {
+        self.mark(self.stop_file(), stop)
+    }
+
+    fn mark(&self, path: PathBuf, set: bool) -> Result<(), Error> {
+        let done = match set {
+            true => fs::create_dir_all(&self.dir).and_then(|()| write_through(&path, "")),
+            false => match fs::remove_file(&path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                removed => removed,
+            },
+        };
+        done.map_err(|source| Error::Io { path, source })
+    }
+
+    fn alone_file(&self) -> PathBuf {
+        self.dir.join("queue.alone")
+    }
+
+    /// Whether a person handed their decisions over to the queue. It is kept over a restart.
+    pub fn alone(&self) -> bool {
+        self.alone_file().exists()
+    }
+
+    /// Hands them over, or takes them back.
+    pub fn leave_alone(&self, alone: bool) -> Result<(), Error> {
+        self.mark(self.alone_file(), alone)
     }
 
     /// Whether a process works through the queue now.

@@ -6,7 +6,8 @@ use crate::confine::Isolation;
 use crate::documents::StartDocuments;
 use crate::seam::{Denial, Publication, Tokens};
 use crate::state::{
-    Again, AnswerSource, Cause, ClosedThread, DriveOptions, FactoryRef, Item, ItemKind, Outcome,
+    Again, AnswerSource, Cause, ClosedThread, Conflict, DriveOptions, FactoryRef, Item, ItemKind,
+    Outcome,
 };
 
 /// One line of `events.jsonl`.
@@ -100,6 +101,13 @@ pub struct CheckResult {
     /// How long it took, in milliseconds; absent in runs from before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub millis: Option<u64>,
+}
+
+impl CheckResult {
+    /// Whether it is a command, which judges the commit alone and not the review too.
+    pub fn is_command(&self) -> bool {
+        self.check.starts_with("run: ")
+    }
 }
 
 /// An open gate, question or escalation, as a resume found it.
@@ -317,6 +325,16 @@ pub enum Event {
         /// One result per check, in order.
         results: Vec<CheckResult>,
     },
+    /// A command failed again on the commit it had failed on: who had to repair it changed nothing,
+    /// so the cause is not in the work. Nobody starts again; `resume` runs the checks again.
+    ChecksHeld {
+        /// The stage whose checks they are.
+        stage: String,
+        /// Its round.
+        round: u64,
+        /// Which commands, in words for a person.
+        reason: String,
+    },
     /// A stage failed; `to` will start with the causes as input.
     StageFailed {
         /// The stage.
@@ -439,10 +457,17 @@ pub enum Event {
         /// The stage that ran past the time limit: the ticket is to be split.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outgrown: Option<String>,
+        /// What the reviews found, or the build that never passed: the ticket's solution is to be
+        /// thought through again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rethink: Option<String>,
     },
     /// The run does one stage start of another run again. The events before this one are that
     /// run's, up to that start; the run's own come after it.
     Again(Again),
+    /// The run was done and its work conflicted with the branch it goes to. That branch is merged
+    /// into the run's, and the run goes on at the stage that solves it.
+    Conflicted(Conflict),
 }
 
 impl Event {

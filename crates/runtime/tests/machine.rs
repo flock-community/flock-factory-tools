@@ -263,6 +263,7 @@ impl Sim {
             result: result.clone(),
             review: None,
             unclassified: None,
+            unsolved: None,
         });
         self.feed(Fact::Ended(exits.collect()));
     }
@@ -972,6 +973,7 @@ fn a_fact_that_does_not_fit_is_refused() {
         result: done(),
         review: None,
         unclassified: None,
+        unsolved: None,
     }])));
     let unknown = sim.try_feed(Fact::Answered {
         id: "run-1.1".into(),
